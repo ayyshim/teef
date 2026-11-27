@@ -765,7 +765,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         >
           <defs>
             <marker
-              id="reef-arrow"
+              id="teef-arrow"
               viewBox="0 0 10 10"
               refX="8"
               refY="5"
@@ -776,7 +776,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#94A0B8" />
             </marker>
             <marker
-              id="reef-arrow-active"
+              id="teef-arrow-active"
               viewBox="0 0 10 10"
               refX="8"
               refY="5"
@@ -822,7 +822,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                   strokeWidth={isHovered ? 2.2 : isFlowActive ? 2.1 : 1.7}
                   strokeDasharray={isContext ? '5 5' : undefined}
                   strokeOpacity={isContext ? 0.65 : 0.85}
-                  markerEnd={isFlowActive ? 'url(#reef-arrow-active)' : 'url(#reef-arrow)'}
+                  markerEnd={isFlowActive ? 'url(#teef-arrow-active)' : 'url(#teef-arrow)'}
                 />
 
                 {isFlowActive && (

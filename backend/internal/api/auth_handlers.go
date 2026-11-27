@@ -98,7 +98,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			"smtpEnabled":   s.mailer.Enabled(),
 			"user": map[string]any{
 				"id":          "dev-operator",
-				"email":       "operator@reef.local",
+				"email":       "operator@teef.local",
 				"displayName": "Operator",
 				"totpEnabled": false,
 			},
@@ -259,7 +259,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"secret":     secret,
-		"otpauthUri": auth.BuildOTPAuthURI("Reef", user.Email, secret),
+		"otpauthUri": auth.BuildOTPAuthURI("Teef", user.Email, secret),
 	})
 }
 

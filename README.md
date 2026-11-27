@@ -1,4 +1,4 @@
-# Reef (`teef` + `teefd`)
+# Teef (`teef` + `teefd`)
 
 Distributed spatial multi-agent orchestration hub with a single-binary Go Hub (`teef`, embedding the spatial React frontend) and cross-platform Go Client Device Daemon (`teefd`).
 
@@ -29,7 +29,7 @@ make build
 ./bin/teef --sidecar --sidecar-redis
 
 # Or connect to an existing PostgreSQL database:
-./bin/teef --db "postgres://reef:reef@localhost:5439/reef?sslmode=disable"
+./bin/teef --db "postgres://teef:teef@localhost:5439/teef?sslmode=disable"
 ```
 
 SMTP environment variables (optional — when unset, single-use Magic Links are logged to stdout and shown in local dev UI):
@@ -40,7 +40,7 @@ SMTP environment variables (optional — when unset, single-use Magic Links are 
 Generate a pairing code in **Hub Studio → Devices & Folders → Pair New Device**, then run:
 
 ```bash
-./bin/teefd pair --hub http://localhost:8080 --token REEF-XXXX-XXXX --name "MacBook Pro"
+./bin/teefd pair --hub http://localhost:8080 --token TEEF-XXXX-XXXX --name "MacBook Pro"
 ./bin/teefd share ~/my-project --label my-project
 ./bin/teefd start
 ```

@@ -38,6 +38,7 @@ interface TopBarProps {
   drawerTab: 'orchestrator' | 'inbox' | 'feed';
   totpEnabled?: boolean;
   userEmail?: string;
+  instanceTitle?: string;
   onSelectBoard: (id: string) => void;
   onCreateBoard: (name: string) => void;
   onResetPresets: () => void;
@@ -67,6 +68,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   drawerTab,
   totpEnabled,
   userEmail,
+  instanceTitle,
   onSelectBoard,
   onCreateBoard,
   onResetPresets,
@@ -101,10 +103,10 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="flex items-center gap-2.5 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
           <span className="w-6 h-6 rounded-md bg-[#E05A47] inline-flex items-center justify-center text-white font-display text-xs font-bold">
-            R
+            T
           </span>
           <span className="font-display text-base font-bold tracking-tight text-[#14171F] dark:text-[#F1F4F9] whitespace-nowrap">
-            Reef
+            {instanceTitle || 'Teef'}
           </span>
         </div>
 

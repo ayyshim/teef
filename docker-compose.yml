@@ -2,15 +2,15 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: reef
-      POSTGRES_PASSWORD: reef
-      POSTGRES_DB: reef
+      POSTGRES_USER: teef
+      POSTGRES_PASSWORD: teef
+      POSTGRES_DB: teef
     ports:
       - "5439:5432"
     volumes:
       - teef_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U reef -d reef"]
+      test: ["CMD-SHELL", "pg_isready -U teef -d teef"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -28,7 +28,7 @@ services:
     environment:
       TEEF_ADDR: ":8080"
       TEEF_PUBLIC_URL: "http://localhost:8080"
-      DATABASE_URL: "postgres://reef:reef@postgres:5432/reef?sslmode=disable"
+      DATABASE_URL: "postgres://teef:teef@postgres:5432/teef?sslmode=disable"
     ports:
       - "8080:8080"
 

@@ -1555,7 +1555,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             window.setTimeout(() => setCopiedToken(false), 2200);
                           })
                           .catch(() => {
-                            const fallback = 'teefd pair --hub http://localhost:8080 --token REEF-LOCAL';
+                            const fallback = 'teefd pair --hub http://localhost:8080 --token TEEF-LOCAL';
                             setLivePairCmd(fallback);
                             navigator.clipboard?.writeText(fallback);
                             setCopiedToken(true);

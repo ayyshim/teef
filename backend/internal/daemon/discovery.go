@@ -98,10 +98,10 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = workDir
 	cmd.Env = append(cmd.Environ(),
-		"REEF_JOB_ID="+job.JobID,
-		"REEF_EFFORT="+job.EffortLevel,
-		"REEF_AGENT_NAME="+job.AgentName,
-		"REEF_AUTONOMY="+job.Autonomy,
+		"TEEF_JOB_ID="+job.JobID,
+		"TEEF_EFFORT="+job.EffortLevel,
+		"TEEF_AGENT_NAME="+job.AgentName,
+		"TEEF_AUTONOMY="+job.Autonomy,
 	)
 	return cmd, nil
 }

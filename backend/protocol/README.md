@@ -1,4 +1,4 @@
-# Reef Wire Protocol
+# Teef Wire Protocol
 
 Shared JSON contracts across:
 - **Hub Backend** (`apps/hub-server`)

@@ -23,7 +23,7 @@ func GenerateToken(numBytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// GeneratePairingCode produces a short human-readable pairing code like "REEF-4K9M-8X2P".
+// GeneratePairingCode produces a short human-readable pairing code like "TEEF-4K9M-8X2P".
 func GeneratePairingCode() (string, error) {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	b := make([]byte, 8)
@@ -31,7 +31,7 @@ func GeneratePairingCode() (string, error) {
 		return "", err
 	}
 	var out strings.Builder
-	out.WriteString("REEF-")
+	out.WriteString("TEEF-")
 	for i, v := range b {
 		if i == 4 {
 			out.WriteByte('-')
@@ -62,7 +62,7 @@ func LoadMailerConfigFromEnv() MailerConfig {
 	}
 	from := os.Getenv("TEEF_SMTP_FROM")
 	if from == "" {
-		from = "noreply@reef.local"
+		from = "noreply@teef.local"
 	}
 	return MailerConfig{
 		Host: strings.TrimSpace(os.Getenv("TEEF_SMTP_HOST")),
@@ -85,9 +85,9 @@ func (c MailerConfig) SendMagicLink(toEmail, link string) error {
 		return nil
 	}
 
-	subject := "Sign in to Reef"
+	subject := "Sign in to Teef"
 	body := fmt.Sprintf(
-		"From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nClick the link below to sign in to Reef (valid for 15 minutes):\r\n\r\n%s\r\n",
+		"From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nClick the link below to sign in to Teef (valid for 15 minutes):\r\n\r\n%s\r\n",
 		c.From, toEmail, subject, link,
 	)
 

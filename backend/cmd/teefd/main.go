@@ -46,7 +46,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Println(`teefd — Reef Client Device Daemon
+	fmt.Println(`teefd — Teef Client Device Daemon
 
 Usage:
   teefd pair --hub <url> --token <code> [--name <label>] [--config <path>]
@@ -58,7 +58,7 @@ Usage:
 
 func cmdPair(args []string) {
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
-	hubURL := fs.String("hub", "http://localhost:8080", "Reef Hub URL")
+	hubURL := fs.String("hub", "http://localhost:8080", "Teef Hub URL")
 	token := fs.String("token", "", "One-time pairing code from Hub Studio")
 	name := fs.String("name", "", "Friendly device name")
 	location := fs.String("location", "Local Machine", "Device location label")

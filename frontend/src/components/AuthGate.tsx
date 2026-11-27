@@ -4,10 +4,15 @@ import { AuthStatus, hubApi } from '../lib/api';
 
 interface AuthGateProps {
   authStatus: AuthStatus;
+  instanceTitle?: string;
   onAuthenticated: () => void;
 }
 
-export const AuthGate: React.FC<AuthGateProps> = ({ authStatus, onAuthenticated }) => {
+export const AuthGate: React.FC<AuthGateProps> = ({
+  authStatus,
+  instanceTitle,
+  onAuthenticated,
+}) => {
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [sentEmail, setSentEmail] = useState<string | null>(null);
@@ -107,10 +112,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ authStatus, onAuthenticated 
       <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151922] border border-[#E5E2D9] dark:border-[#252C3B] shadow-xl p-7 space-y-6">
         <div className="flex items-center gap-3">
           <span className="w-8 h-8 rounded-lg bg-[#E05A47] inline-flex items-center justify-center text-white font-display text-sm font-bold">
-            R
+            T
           </span>
           <div>
-            <h1 className="font-display text-lg font-bold tracking-tight">Reef Spatial Hub</h1>
+            <h1 className="font-display text-lg font-bold tracking-tight">
+              {instanceTitle || 'Teef'}
+            </h1>
             <p className="text-xs text-[#5B6270] dark:text-[#94A0B8]">
               Passwordless Magic Link sign-in · Optional 2FA TOTP
             </p>

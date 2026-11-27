@@ -32,7 +32,7 @@ func NewPostgresPersistence(ctx context.Context, databaseURL string) (*PostgresP
 	// Ensure anchor user exists for hub snapshot storage
 	_, err = pool.Exec(ctx, `
 		INSERT INTO users (id, email, display_name)
-		VALUES ($1, 'system@reef.local', 'Reef System')
+		VALUES ($1, 'system@teef.local', 'Teef System')
 		ON CONFLICT (id) DO NOTHING
 	`, systemUserID)
 	if err != nil {

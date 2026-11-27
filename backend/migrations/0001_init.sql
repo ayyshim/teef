@@ -1,4 +1,4 @@
--- Reef / Teef Hub Server initial PostgreSQL 16 schema
+-- Teef Hub Server initial PostgreSQL 16 schema
 
 -- Users & Authentication (Magic Link + Optional 2FA TOTP)
 CREATE TABLE IF NOT EXISTS users (

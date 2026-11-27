@@ -37,8 +37,8 @@ func TestTOTPGenerateAndVerify(t *testing.T) {
 		t.Fatalf("expected wrong code to fail")
 	}
 
-	uri := BuildOTPAuthURI("Reef", "alice@example.com", secret)
-	if !strings.HasPrefix(uri, "otpauth://totp/Reef:alice@example.com?") || !strings.Contains(uri, "secret="+secret) {
+	uri := BuildOTPAuthURI("Teef", "alice@example.com", secret)
+	if !strings.HasPrefix(uri, "otpauth://totp/Teef:alice@example.com?") || !strings.Contains(uri, "secret="+secret) {
 		t.Fatalf("unexpected otpauth URI: %s", uri)
 	}
 }

@@ -274,7 +274,7 @@ export default function App() {
   if (store.authLoading) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#F7F6F3] dark:bg-[#0F1218] text-xs text-[#5B6270] dark:text-[#94A0B8]">
-        Connecting to Reef Hub…
+        Connecting to Teef Hub…
       </div>
     );
   }

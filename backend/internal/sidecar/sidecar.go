@@ -35,9 +35,9 @@ func DefaultConfig() Config {
 		EnableRedis:    false,
 		PostgresPort:   5439,
 		RedisPort:      6389,
-		PostgresUser:   "reef",
-		PostgresPass:   "reef",
-		PostgresDB:     "reef",
+		PostgresUser:   "teef",
+		PostgresPass:   "teef",
+		PostgresDB:     "teef",
 	}
 }
 

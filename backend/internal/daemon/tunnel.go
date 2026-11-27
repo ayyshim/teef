@@ -65,7 +65,7 @@ func hubWSURL(hubHTTP string) (string, error) {
 	return u.String(), nil
 }
 
-// Run maintains a persistent auto-reconnecting tunnel to the Reef Hub.
+// Run maintains a persistent auto-reconnecting tunnel to the Teef Hub.
 func (t *Tunnel) Run(ctx context.Context) error {
 	wsEndpoint, err := hubWSURL(t.cfg.HubURL)
 	if err != nil {

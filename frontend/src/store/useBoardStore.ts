@@ -35,7 +35,7 @@ import {
   ViewportState,
 } from '../types/board';
 
-const THEME_KEY = 'reef-theme-v1';
+const THEME_KEY = 'teef-theme-v1';
 const MAX_HISTORY = 30;
 
 function uid(prefix: string): string {
@@ -996,7 +996,7 @@ export function useBoardStore() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${activeBoard.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.reef.json`;
+    a.download = `${activeBoard.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.teef.json`;
     a.click();
     URL.revokeObjectURL(url);
     pushToast('Exported workspace snapshot', a.download, 'success');

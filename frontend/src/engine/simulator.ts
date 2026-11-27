@@ -64,7 +64,7 @@ function cliCommandPrefix(cli: RuntimeEngine): string {
       return 'opencode';
     case 'QA Runner':
     default:
-      return 'reef-runner';
+      return 'teef-runner';
   }
 }
 

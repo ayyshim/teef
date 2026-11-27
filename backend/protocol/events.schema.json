@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://reef.local/schemas/events.schema.json",
-  "title": "ReefBrowserEvent",
+  "$id": "https://teef.local/schemas/events.schema.json",
+  "title": "TeefBrowserEvent",
   "type": "object",
   "required": ["type", "workspaceId", "timestamp", "payload"],
   "properties": {

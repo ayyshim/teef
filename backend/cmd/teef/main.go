@@ -98,7 +98,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("[teef] Reef Hub listening on %s (public=%s, auth=%v, sim=%v)", *addr, *publicURL, !*noAuth, *simMode)
+		log.Printf("[teef] Teef Hub listening on %s (public=%s, auth=%v, sim=%v)", *addr, *publicURL, !*noAuth, *simMode)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("[teef] server error: %v", err)
 		}
