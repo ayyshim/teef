@@ -315,7 +315,7 @@ export default function App() {
         activeBoard={activeBoard}
         teams={store.teams}
         onlineDeviceCount={onlineDeviceCount}
-        mountedDirCount={activeBoard.mountedDirectories?.length ?? 0}
+        mountedDirCount={mountedRepoLabels.length}
         diffCount={allDiffs.length}
         archivedGoalCount={archivedGoalCount}
         theme={store.theme}

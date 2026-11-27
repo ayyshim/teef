@@ -33,3 +33,25 @@ func TestNormalizeEliminatesNullSlices(t *testing.T) {
 		t.Fatalf("normalized snapshot still contains null JSON field: %s", string(raw))
 	}
 }
+
+func TestNormalizePrunesOrphanedMountedDirectories(t *testing.T) {
+	snap := WorkspaceSnapshot{
+		Boards: []Board{{
+			ID: "b1",
+			MountedDirectories: []MountedDirectory{
+				{DeviceID: "dev1", DirectoryID: "dir-valid"},
+				{DeviceID: "dev1", DirectoryID: "dir-valid"},   // duplicate
+				{DeviceID: "dev1", DirectoryID: "dir-removed"}, // stale
+				{DeviceID: "dev-gone", DirectoryID: "dir-x"},   // gone device
+			},
+		}},
+		Devices: []ClientDevice{{
+			ID:          "dev1",
+			Directories: []DeviceDirectory{{ID: "dir-valid", Path: "/tmp/repo"}},
+		}},
+	}
+	snap.Normalize()
+	if len(snap.Boards[0].MountedDirectories) != 1 || snap.Boards[0].MountedDirectories[0].DirectoryID != "dir-valid" {
+		t.Fatalf("expected only dir-valid mount remaining, got %+v", snap.Boards[0].MountedDirectories)
+	}
+}

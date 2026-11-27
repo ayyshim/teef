@@ -57,6 +57,29 @@ func (s *WorkspaceSnapshot) Normalize() {
 			s.Devices[i].Directories = []DeviceDirectory{}
 		}
 	}
+
+	// Prune orphaned or duplicate board mounts referencing removed/unshared device directories.
+	validDirs := make(map[string]bool)
+	for _, d := range s.Devices {
+		for _, dir := range d.Directories {
+			validDirs[d.ID+"\x00"+dir.ID] = true
+		}
+	}
+	for i := range s.Boards {
+		if len(s.Boards[i].MountedDirectories) == 0 {
+			continue
+		}
+		seen := make(map[string]bool, len(s.Boards[i].MountedDirectories))
+		cleaned := make([]MountedDirectory, 0, len(s.Boards[i].MountedDirectories))
+		for _, m := range s.Boards[i].MountedDirectories {
+			key := m.DeviceID + "\x00" + m.DirectoryID
+			if validDirs[key] && !seen[key] {
+				seen[key] = true
+				cleaned = append(cleaned, m)
+			}
+		}
+		s.Boards[i].MountedDirectories = cleaned
+	}
 }
 
 func (b *Board) Normalize() {
