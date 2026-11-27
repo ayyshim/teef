@@ -789,10 +789,22 @@ func applyAIDispatchGoal(
 	replyMsg.GoalID = goalID
 	replyMsg.GoalTitle = title
 	actions := []domain.ChatActionRef{{Label: "Goal Card", NodeID: goalID}}
+	var dispatchTrace []string
 	for _, pod := range spawned {
 		actions = append(actions, domain.ChatActionRef{Label: pod.Persona + " Pod", NodeID: pod.ID})
+		state := pod.Status
+		if pod.WaitingOn != "" {
+			state = pod.WaitingOn
+		}
+		line := fmt.Sprintf("Pod %s (%s) · %s · %s/%s · %s · est ~%dm",
+			pod.Persona, pod.RoleLabel, pod.Title, pod.CliRuntime, pod.EffortLevel, state, max(1, (pod.EstimatedSeconds+30)/60))
+		if len(pod.OwnedPaths) > 0 {
+			line += " · owns: " + strings.Join(pod.OwnedPaths, ", ")
+		}
+		dispatchTrace = append(dispatchTrace, line)
 	}
 	replyMsg.Actions = actions
+	replyMsg.ThinkingSteps = dispatchTrace
 	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.Activities = append([]domain.ActivityItem{{
 		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("dispatched %q", title),
@@ -899,6 +911,12 @@ func applyAIDispatchTask(
 		}
 	}
 	replyMsg.Actions = []domain.ChatActionRef{{Label: pod.Persona + " Pod", NodeID: agentID}}
+	taskTrace := fmt.Sprintf("Pod %s (%s) · %s · %s/%s on %s (%s) · est ~%dm",
+		pod.Persona, pod.RoleLabel, pod.Title, pod.CliRuntime, pod.EffortLevel, tgt.DeviceName, tgt.WorkingDir, max(1, (pod.EstimatedSeconds+30)/60))
+	if len(pod.OwnedPaths) > 0 {
+		taskTrace += " · owns: " + strings.Join(pod.OwnedPaths, ", ")
+	}
+	replyMsg.ThinkingSteps = []string{taskTrace}
 	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.Activities = append([]domain.ActivityItem{{
 		ID: uid("act"), Actor: "Orchestrator", Action: "assigned task to " + pod.Persona,

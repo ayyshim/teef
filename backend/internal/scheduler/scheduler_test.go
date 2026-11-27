@@ -170,4 +170,17 @@ func TestHandleJobCompletedPersistsSummarySessionAndUnblocksDownstream(t *testin
 	if pod2.Status != "running" || pod2.WaitingOn != "" {
 		t.Fatalf("expected pod2 unblocked to running, got status=%q waitingOn=%q", pod2.Status, pod2.WaitingOn)
 	}
+	if len(board.ChatMessages) != 1 || !strings.Contains(board.ChatMessages[0].Text, "Finished backend audit cleanly.") || !strings.Contains(board.ChatMessages[0].Text, "Handoff triggered") {
+		t.Fatalf("expected proactive Orchestrator completion + handoff chat update, got %+v", board.ChatMessages)
+	}
+
+	// 3. Completing pod-2 finishes the parent goal and emits Goal Complete wrap-up in Orchestrator chat
+	done2Raw, _ := json.Marshal(protocol.JobStatusPayload{ResultSummary: "Merged audit into system_design.md."})
+	sc.HandleDeviceFrame("dev-1", protocol.DeviceFrame{
+		Type: protocol.FrameJobCompleted, WorkspaceID: "ws-1", NodeID: "pod-2", Payload: done2Raw,
+	})
+	board, _ = st.GetBoard("ws-1")
+	if len(board.ChatMessages) != 3 || !strings.Contains(board.ChatMessages[2].Text, "Goal complete") {
+		t.Fatalf("expected pod-2 completion + Goal complete wrap-up messages, got %d messages: %+v", len(board.ChatMessages), board.ChatMessages)
+	}
 }

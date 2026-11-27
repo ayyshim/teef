@@ -937,7 +937,9 @@ func (s *Server) runDetachedOrchestratorTurn(
 		if len(b.ChatMessages) > prevMsgLen {
 			lastIdx := len(b.ChatMessages) - 1
 			if b.ChatMessages[lastIdx].Sender == "orchestrator" {
-				b.ChatMessages[lastIdx].ThinkingSteps = append([]string{}, trace...)
+				merged := append([]string{}, trace...)
+				merged = append(merged, b.ChatMessages[lastIdx].ThinkingSteps...)
+				b.ChatMessages[lastIdx].ThinkingSteps = merged
 			}
 		}
 		b.OrchestratorThinking = stillThinking

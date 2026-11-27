@@ -369,8 +369,13 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			}
 			// Auto-resume pods paused due to offline device disconnect
 			if frame.Type == protocol.FrameDeviceHello {
+				devName := hello.Name
+				if devName == "" {
+					devName = deviceID
+				}
 				for bi := range snap.Boards {
 					b := &snap.Boards[bi]
+					var boardResumed []domain.CanvasNode
 					for ni := range b.Nodes {
 						if b.Nodes[ni].Type == "agent" && b.Nodes[ni].DeviceID == deviceID && b.Nodes[ni].Status == "paused" {
 							b.Nodes[ni].Status = "running"
@@ -380,7 +385,11 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 								wsID string
 								pod  domain.CanvasNode
 							}{b.ID, b.Nodes[ni]})
+							boardResumed = append(boardResumed, b.Nodes[ni])
 						}
+					}
+					if len(boardResumed) > 0 {
+						emitDeviceStateNotice(b, devName, true, boardResumed)
 					}
 					for ii := range b.InboxItems {
 						if b.InboxItems[ii].Status == "open" && strings.HasPrefix(b.InboxItems[ii].Title, "Device offline:") {
@@ -418,6 +427,9 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					}
 					if p.Message != "" {
 						b.Nodes[i].Logs = append(b.Nodes[i].Logs, p.Message)
+						if strings.HasPrefix(p.Message, "resumed session") {
+							emitPodResumedNotice(b, b.Nodes[i], p.Message)
+						}
 					}
 				}
 			}
@@ -498,6 +510,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			agentName := p.AgentName
+			var targetPod *domain.CanvasNode
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					b.Nodes[i].Status = "needs_you"
@@ -506,6 +519,8 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					if agentName == "" {
 						agentName = b.Nodes[i].Persona
 					}
+					cp := b.Nodes[i]
+					targetPod = &cp
 				}
 			}
 			b.InboxItems = append([]domain.InboxItem{{
@@ -514,6 +529,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 				Options: p.Options, Status: "open", CreatedAt: "Just now",
 			}}, b.InboxItems...)
 			syncWaitingReasons(b)
+			emitPodGateNotice(b, targetPod, p.Title, p.Detail, p.CommandPreview)
 			return nil
 		})
 		if err == nil {
@@ -580,6 +596,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 				ID: uid("act"), Actor: author, Action: "staged diff for " + p.FilePath,
 				Detail: p.Summary, NodeID: diffID, Timestamp: "Just now", Kind: "diff",
 			}}, b.Activities...)
+			emitPodDiffCreatedNotice(b, srcAgent, diffID, p.FilePath, p.Lines)
 			return nil
 		})
 		if err == nil {
@@ -592,6 +609,13 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		_ = json.Unmarshal(frame.Payload, &p)
 		var spawned []domain.CanvasNode
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			wasOrchestrating := make(map[string]bool)
+			for _, n := range b.Nodes {
+				if n.Type == "goal" && n.Status == "orchestrating" {
+					wasOrchestrating[n.ID] = true
+				}
+			}
+			var completedPod *domain.CanvasNode
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					b.Nodes[i].Status = "done"
@@ -626,10 +650,21 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					} else {
 						b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Job completed on client device")
 					}
+					cp := b.Nodes[i]
+					completedPod = &cp
 				}
 			}
 			spawned = unblockReadyPods(b)
 			syncWaitingReasons(b)
+			var newlyCompletedGoals []domain.CanvasNode
+			for _, n := range b.Nodes {
+				if n.Type == "goal" && n.Status == "complete" && wasOrchestrating[n.ID] {
+					newlyCompletedGoals = append(newlyCompletedGoals, n)
+				}
+			}
+			if completedPod != nil {
+				emitPodCompletedNotices(b, *completedPod, spawned, newlyCompletedGoals)
+			}
 			return nil
 		})
 		if err == nil {
@@ -668,6 +703,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 						Kind: "question", Title: "Execution error on " + b.Nodes[i].DeviceName,
 						Detail: errText, Status: "open", CreatedAt: "Just now",
 					}}, b.InboxItems...)
+					emitPodFailedNotice(b, b.Nodes[i], errText)
 				}
 			}
 			syncWaitingReasons(b)
@@ -704,6 +740,7 @@ func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
 		}
 		for bi := range snap.Boards {
 			b := &snap.Boards[bi]
+			var paused []domain.CanvasNode
 			for ni := range b.Nodes {
 				if b.Nodes[ni].Type == "agent" && b.Nodes[ni].DeviceID == deviceID &&
 					(b.Nodes[ni].Status == "running" || b.Nodes[ni].Status == "revising" || b.Nodes[ni].Status == "stuck") {
@@ -718,7 +755,11 @@ func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
 						Detail: fmt.Sprintf("%s disconnected mid-task. Reconnect `teefd` to auto-resume, or steer to another device.", devName),
 						Status: "open", CreatedAt: "Just now",
 					}}, b.InboxItems...)
+					paused = append(paused, b.Nodes[ni])
 				}
+			}
+			if len(paused) > 0 {
+				emitDeviceStateNotice(b, devName, false, paused)
 			}
 		}
 		return nil
@@ -857,10 +898,14 @@ func (s *Scheduler) checkPodHealth() {
 						mins := int(silentFor.Minutes())
 						secs := int(silentFor.Seconds()) % 60
 						waitText := fmt.Sprintf("Stuck? No output for %dm %02ds — inspect session or steer", mins, secs)
-						if n.Status != "stuck" || n.WaitingOn != waitText {
+						newlyStuck := n.Status != "stuck"
+						if newlyStuck || n.WaitingOn != waitText {
 							n.Status = "stuck"
 							n.WaitingOn = waitText
 							changed = true
+						}
+						if newlyStuck {
+							emitPodStuckNotice(board, *n, silentFor)
 						}
 					}
 				}
