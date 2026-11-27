@@ -177,6 +177,110 @@ func ApplyAIDecision(
 		board.UpdatedAt = "Just now"
 		return Result{Board: board, FocusNodeID: memID, ToastTitle: "Pinned to Shared Memory", ToastDetail: memCat, ToastTone: "success"}
 
+	case "clear_memory":
+		filter := strings.ToLower(strings.TrimSpace(decision.TargetID))
+		removedCount := 0
+		keptNodes := make([]domain.CanvasNode, 0, len(board.Nodes))
+		removedMemIDs := make(map[string]bool)
+		for _, n := range board.Nodes {
+			if n.Type != "memory" {
+				keptNodes = append(keptNodes, n)
+				continue
+			}
+			if filter == "" || filter == "all" {
+				removedCount += len(n.Entries)
+				removedMemIDs[n.ID] = true
+				continue
+			}
+			var remEntries []domain.MemoryEntry
+			for _, e := range n.Entries {
+				if strings.Contains(strings.ToLower(e.Text), filter) || strings.Contains(strings.ToLower(e.Category), filter) {
+					removedCount++
+				} else {
+					remEntries = append(remEntries, e)
+				}
+			}
+			if len(remEntries) == 0 {
+				removedMemIDs[n.ID] = true
+			} else {
+				n.Entries = remEntries
+				keptNodes = append(keptNodes, n)
+			}
+		}
+		board.Nodes = keptNodes
+		if len(removedMemIDs) > 0 {
+			keptEdges := make([]domain.CanvasEdge, 0, len(board.Edges))
+			for _, e := range board.Edges {
+				if !removedMemIDs[e.SourceID] && !removedMemIDs[e.TargetID] {
+					keptEdges = append(keptEdges, e)
+				}
+			}
+			board.Edges = keptEdges
+		}
+		appendPair(&board, replyMsg)
+		board.UpdatedAt = "Just now"
+		return Result{
+			Board:       board,
+			ToastTitle:  "Shared Memory updated",
+			ToastDetail: fmt.Sprintf("Removed %d entry(s)", removedCount),
+			ToastTone:   "success",
+		}
+
+	case "clear_canvas":
+		includeMem := strings.Contains(strings.ToLower(decision.TargetID), "memory") || strings.EqualFold(strings.TrimSpace(decision.TargetID), "all")
+		teamName := "Active Team"
+		if activeTeam != nil {
+			teamName = activeTeam.Name
+		}
+		// Archive completed goals cleanly before wiping canvas nodes
+		for _, g := range activeGoals {
+			if g.Status == "complete" {
+				board, _ = CloseGoal(board, g.ID, teamName)
+			}
+		}
+		var disbanded []domain.CanvasNode
+		removedIDs := make(map[string]bool)
+		keptNodes := make([]domain.CanvasNode, 0, len(board.Nodes))
+		for _, n := range board.Nodes {
+			if n.Type == "memory" && !includeMem {
+				keptNodes = append(keptNodes, n)
+				continue
+			}
+			removedIDs[n.ID] = true
+			if n.Type == "agent" && (n.Status == "running" || n.Status == "revising" || n.Status == "stuck" || n.Status == "queued" || n.Status == "needs_you") {
+				disbanded = append(disbanded, n)
+			}
+		}
+		board.Nodes = keptNodes
+		keptEdges := make([]domain.CanvasEdge, 0, len(board.Edges))
+		for _, e := range board.Edges {
+			if !removedIDs[e.SourceID] && !removedIDs[e.TargetID] {
+				keptEdges = append(keptEdges, e)
+			}
+		}
+		board.Edges = keptEdges
+		keptInbox := make([]domain.InboxItem, 0, len(board.InboxItems))
+		for _, item := range board.InboxItems {
+			if item.Status == "open" && removedIDs[item.NodeID] {
+				continue
+			}
+			keptInbox = append(keptInbox, item)
+		}
+		board.InboxItems = keptInbox
+		board.Activities = append([]domain.ActivityItem{{
+			ID: uid("act"), Actor: "Orchestrator", Action: "cleared workspace canvas",
+			Detail: fmt.Sprintf("Removed %d node(s)", len(removedIDs)), Timestamp: "Just now", Kind: "system",
+		}}, board.Activities...)
+		appendPair(&board, replyMsg)
+		board.UpdatedAt = "Just now"
+		return Result{
+			Board:       board,
+			DisbandPods: disbanded,
+			ToastTitle:  "Canvas cleared",
+			ToastDetail: fmt.Sprintf("Removed %d item(s)", len(removedIDs)),
+			ToastTone:   "success",
+		}
+
 	case "close_goal":
 		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
 		if goalID != "" {
@@ -202,25 +306,62 @@ func ApplyAIDecision(
 		return Result{Board: board}
 
 	case "disband_task":
-		targetAgentID := ""
-		want := strings.ToLower(strings.TrimSpace(decision.TargetID))
+		var wants []string
+		for _, id := range decision.TargetIDs {
+			if s := strings.ToLower(strings.TrimSpace(id)); s != "" {
+				wants = append(wants, s)
+			}
+		}
+		if raw := strings.TrimSpace(decision.TargetID); raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if s := strings.ToLower(strings.TrimSpace(part)); s != "" {
+					wants = append(wants, s)
+				}
+			}
+		}
+		var targetIDs []string
+		seenTarget := make(map[string]bool)
 		for _, n := range board.Nodes {
 			if n.Type != "agent" {
 				continue
 			}
-			if want != "" && (strings.ToLower(n.ID) == want || strings.ToLower(n.Persona) == want || strings.Contains(strings.ToLower(n.Title), want)) {
-				targetAgentID = n.ID
-				break
+			matched := false
+			if len(wants) == 0 {
+				matched = false
+			} else {
+				for _, want := range wants {
+					if want == "all" ||
+						((want == "done" || want == "finished" || want == "completed") && (n.Status == "done" || n.Status == "approved")) ||
+						strings.ToLower(n.ID) == want ||
+						strings.ToLower(n.Persona) == want ||
+						strings.Contains(strings.ToLower(n.Title), want) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched && !seenTarget[n.ID] {
+				seenTarget[n.ID] = true
+				targetIDs = append(targetIDs, n.ID)
 			}
 		}
-		if targetAgentID != "" {
-			nextBoard, removed, _ := DisbandTask(board, targetAgentID)
-			appendPair(&nextBoard, replyMsg)
+		if len(targetIDs) > 0 {
+			nextBoard := board
 			var disbanded []domain.CanvasNode
-			if removed != nil {
-				disbanded = append(disbanded, *removed)
+			for _, aid := range targetIDs {
+				var removed *domain.CanvasNode
+				nextBoard, removed, _ = DisbandTask(nextBoard, aid)
+				if removed != nil {
+					disbanded = append(disbanded, *removed)
+				}
 			}
-			return Result{Board: nextBoard, DisbandPods: disbanded, ToastTitle: "Task disbanded", ToastTone: "warning"}
+			appendPair(&nextBoard, replyMsg)
+			return Result{
+				Board:       nextBoard,
+				DisbandPods: disbanded,
+				ToastTitle:  fmt.Sprintf("Removed %d task pod(s)", len(disbanded)),
+				ToastTone:   "warning",
+			}
 		}
 		appendPair(&board, replyMsg)
 		return Result{Board: board}
@@ -505,6 +646,12 @@ func applyAIDispatchGoal(
 		if podEst <= 0 {
 			podEst = defaultEstimatedSeconds(eff)
 		}
+		var ownedPaths []string
+		for _, op := range tp.OwnedPaths {
+			if p := strings.TrimSpace(op); p != "" {
+				ownedPaths = append(ownedPaths, p)
+			}
+		}
 		podID := uid("agent")
 		spawnedIDs = append(spawnedIDs, podID)
 		pod := domain.CanvasNode{
@@ -512,7 +659,7 @@ func applyAIDispatchGoal(
 			Persona: m.Name, RoleLabel: m.Role, Monogram: m.Monogram, AccentHex: m.AccentHex, AvatarURL: m.AvatarURL,
 			CliRuntime: tgt.CliRuntime, Model: m.Model, EffortLevel: eff,
 			DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, m.SkillIDs...),
-			Title: taskTitle, Summary: taskPrompt,
+			Title: taskTitle, Summary: taskPrompt, OwnedPaths: ownedPaths,
 			Status: "running", ElapsedSeconds: 0, EstimatedSeconds: podEst, FilesTouched: 0, Steps: steps,
 			Logs: []string{fmt.Sprintf("Dispatched to %s (%s) via %s", tgt.DeviceName, tgt.WorkingDir, tgt.CliRuntime)},
 			TerminalLines: []domain.TerminalLine{{
@@ -522,6 +669,65 @@ func applyAIDispatchGoal(
 			X: baseX + 34 + float64(idx%2)*388, Y: baseY + 68 + float64(idx/2)*276, Width: 364, Height: 248, ZIndex: 12,
 		}
 		spawned = append(spawned, pod)
+	}
+
+	// Resolve inter-task DAG dependencies (dependsOn) so downstream tasks wait queued until upstream siblings complete.
+	var siblingDepEdges []domain.CanvasEdge
+	hasEdge := make(map[string]bool)
+	for i, tp := range taskPlans {
+		if len(tp.DependsOn) == 0 {
+			continue
+		}
+		var depNames []string
+		for _, rawDep := range tp.DependsOn {
+			want := strings.ToLower(strings.TrimSpace(rawDep))
+			if want == "" {
+				continue
+			}
+			for j := range spawned {
+				if j == i {
+					continue
+				}
+				if strings.ToLower(spawned[j].Persona) == want ||
+					strings.ToLower(spawned[j].Title) == want ||
+					strings.Contains(strings.ToLower(spawned[j].Title), want) {
+					revKey := spawned[i].ID + "->" + spawned[j].ID
+					fwdKey := spawned[j].ID + "->" + spawned[i].ID
+					if hasEdge[fwdKey] || hasEdge[revKey] {
+						break
+					}
+					hasEdge[fwdKey] = true
+					siblingDepEdges = append(siblingDepEdges, domain.CanvasEdge{
+						ID: uid("edge"), SourceID: spawned[j].ID, TargetID: spawned[i].ID, Kind: "dependency", Label: "Handoff",
+					})
+					depNames = append(depNames, spawned[j].Persona)
+					break
+				}
+			}
+		}
+		if len(depNames) > 0 {
+			waitText := "Waiting on " + strings.Join(depNames, ", ")
+			spawned[i].Status = "queued"
+			spawned[i].WaitingOn = waitText
+			spawned[i].Logs = []string{"Queued — " + waitText}
+			spawned[i].TerminalLines = []domain.TerminalLine{{
+				ID: uid("tl"), Time: clockTime(), Kind: "info",
+				Text: fmt.Sprintf("Queued on %s — %s", spawned[i].DeviceName, waitText),
+			}}
+		}
+	}
+
+	// Guard against all-queued cycle: ensure at least one pod is runnable immediately.
+	var readyPods []domain.CanvasNode
+	for i := range spawned {
+		if spawned[i].Status == "running" {
+			readyPods = append(readyPods, spawned[i])
+		}
+	}
+	if len(readyPods) == 0 && len(spawned) > 0 {
+		spawned[0].Status = "running"
+		spawned[0].WaitingOn = ""
+		readyPods = append(readyPods, spawned[0])
 	}
 
 	count := len(spawned)
@@ -541,11 +747,17 @@ func applyAIDispatchGoal(
 	if plan != nil && plan.EstimatedSeconds > 0 {
 		goalEst = plan.EstimatedSeconds
 	} else {
+		var maxRunning, maxQueued int
 		for _, p := range spawned {
-			if p.EstimatedSeconds > goalEst {
-				goalEst = p.EstimatedSeconds
+			if p.Status == "queued" {
+				if p.EstimatedSeconds > maxQueued {
+					maxQueued = p.EstimatedSeconds
+				}
+			} else if p.EstimatedSeconds > maxRunning {
+				maxRunning = p.EstimatedSeconds
 			}
 		}
+		goalEst = maxRunning + maxQueued
 	}
 	goalNode := domain.CanvasNode{
 		ID: goalID, Type: "goal", Title: title, Prompt: rawText, Status: "orchestrating",
@@ -562,6 +774,7 @@ func applyAIDispatchGoal(
 	for _, pod := range spawned {
 		board.Edges = append(board.Edges, domain.CanvasEdge{ID: uid("edge"), SourceID: goalID, TargetID: pod.ID, Kind: "dependency", Label: pod.RoleLabel})
 	}
+	board.Edges = append(board.Edges, siblingDepEdges...)
 	for _, n := range board.Nodes {
 		if n.Type == "memory" && len(spawned) > 0 {
 			board.Edges = append(board.Edges, domain.CanvasEdge{ID: uid("edge"), SourceID: n.ID, TargetID: spawned[0].ID, Kind: "context"})
@@ -583,15 +796,15 @@ func applyAIDispatchGoal(
 	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.Activities = append([]domain.ActivityItem{{
 		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("dispatched %q", title),
-		Detail: fmt.Sprintf("%d pod(s) on %s", len(spawned), firstTarget.DeviceName), NodeID: goalID, Timestamp: "Just now", Kind: "handoff",
+		Detail: fmt.Sprintf("%d pod(s) (%d running, %d queued) on %s", len(spawned), len(readyPods), len(spawned)-len(readyPods), firstTarget.DeviceName), NodeID: goalID, Timestamp: "Just now", Kind: "handoff",
 	}}, board.Activities...)
 	board.UpdatedAt = "Just now"
 	return Result{
 		Board:       board,
 		FocusNodeID: goalID,
-		SpawnedPods: spawned,
+		SpawnedPods: readyPods,
 		ToastTitle:  "Goal dispatched",
-		ToastDetail: fmt.Sprintf("%d pod(s) running on %s", len(spawned), firstTarget.DeviceName),
+		ToastDetail: fmt.Sprintf("%d pod(s) running on %s", len(readyPods), firstTarget.DeviceName),
 		ToastTone:   "success",
 	}
 }
@@ -658,13 +871,19 @@ func applyAIDispatchTask(
 	if podEst <= 0 {
 		podEst = defaultEstimatedSeconds(eff)
 	}
+	var ownedPaths []string
+	for _, op := range tp.OwnedPaths {
+		if p := strings.TrimSpace(op); p != "" {
+			ownedPaths = append(ownedPaths, p)
+		}
+	}
 	agentID := uid("agent")
 	pod := domain.CanvasNode{
 		ID: agentID, Type: "agent", MemberID: chosen.ID, PersonaID: chosen.PersonaID, PersonaName: findPersonaName(personas, chosen.PersonaID),
 		Persona: chosen.Name, RoleLabel: chosen.Role, Monogram: chosen.Monogram, AccentHex: chosen.AccentHex, AvatarURL: chosen.AvatarURL,
 		CliRuntime: tgt.CliRuntime, Model: chosen.Model, EffortLevel: eff,
 		DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, chosen.SkillIDs...),
-		Title: taskTitle, Summary: taskPrompt, Status: "running", EstimatedSeconds: podEst, Steps: steps,
+		Title: taskTitle, Summary: taskPrompt, OwnedPaths: ownedPaths, Status: "running", EstimatedSeconds: podEst, Steps: steps,
 		Logs: []string{fmt.Sprintf("Dispatched to %s · %s (%s)", tgt.DeviceName, tgt.CliRuntime, eff), "Working dir: " + tgt.WorkingDir},
 		TerminalLines: []domain.TerminalLine{{
 			ID: uid("tl"), Time: clockTime(), Kind: "info",
@@ -716,12 +935,14 @@ func applyAISteerPods(
 		if len(targetSet) > 0 {
 			match = targetSet[strings.ToLower(board.Nodes[i].Persona)]
 		} else {
-			match = board.Nodes[i].Status == "running" || board.Nodes[i].Status == "revising"
+			match = board.Nodes[i].Status == "running" || board.Nodes[i].Status == "revising" || board.Nodes[i].Status == "stuck"
 		}
 		if match {
 			if board.Nodes[i].Status != "needs_you" {
 				board.Nodes[i].Status = "revising"
 			}
+			board.Nodes[i].WaitingOn = ""
+			board.Nodes[i].ErrorMessage = ""
 			board.Nodes[i].Steps = append(board.Nodes[i].Steps, domain.AgentStep{ID: uid("st"), Label: "Apply steering: " + shortDir, Done: false})
 			board.Nodes[i].Logs = append(board.Nodes[i].Logs, "Orchestrator steered: "+shortDir)
 			board.Nodes[i].TerminalLines = append(board.Nodes[i].TerminalLines, domain.TerminalLine{

@@ -77,11 +77,12 @@ func TestParseAIDecisionAndApplyChatVsDispatch(t *testing.T) {
 		t.Fatalf("unexpected device routing: device=%q dir=%q", pod.DeviceID, pod.WorkingDir)
 	}
 
-	// 5. BuildOrchestratorPrompts includes elapsed time, estimates, progress %, and benchmarks
+	// 5. BuildOrchestratorPrompts includes elapsed time, estimates, progress %, result summary, and benchmarks
 	resDispatch.Board.Nodes = append(resDispatch.Board.Nodes, domain.CanvasNode{
 		ID: "agent-done", Type: "agent", Persona: "David", RoleLabel: "QA", Title: "Audit",
 		Status: "done", ElapsedSeconds: 135, EstimatedSeconds: 120,
-		Steps: []domain.AgentStep{{ID: "s1", Label: "Done", Done: true}},
+		ResultSummary: "Audited 14 endpoints; zero auth regressions.",
+		Steps:         []domain.AgentStep{{ID: "s1", Label: "Done", Done: true}},
 	})
 	_, userPrompt := BuildOrchestratorPrompts(domain.OrchestratorConfig{}, ThinkInput{
 		Board:    resDispatch.Board,
@@ -89,9 +90,76 @@ func TestParseAIDecisionAndApplyChatVsDispatch(t *testing.T) {
 		Teams:    teams,
 		Devices:  devices,
 	})
-	for _, want := range []string{"elapsed=2m 15s", "est=4m 00s", "Completed Pod Timing Benchmarks", "Remaining steps:"} {
+	for _, want := range []string{"elapsed=2m 15s", "est=4m 00s", "Completed Pod Timing Benchmarks", "Remaining steps:", "Result summary: Audited 14 endpoints"} {
 		if !strings.Contains(userPrompt, want) {
 			t.Fatalf("expected prompt to include %q; got:\n%s", want, userPrompt)
 		}
+	}
+
+	// 6. DAG dependsOn queues downstream pods until upstream siblings finish
+	teams[0].Members = append(teams[0].Members, domain.TeamMember{
+		ID: "mem-2", Name: "Mateo", Role: "Tech Lead", Monogram: "MA", AccentHex: "#2563EB",
+		CliRuntime: "Claude Code", Model: "opus", EffortLevel: "high", Autonomy: "ask_risky",
+	})
+	dagDec := ParseAIDecision(`{
+		"reply": "Ada will audit first, then Mateo will synthesize.",
+		"intentTag": "Goal",
+		"action": "dispatch_goal",
+		"goal": {
+			"title": "Spec Sync",
+			"tasks": [
+				{
+					"memberName": "Ada",
+					"title": "Audit backend",
+					"prompt": "Audit backend endpoints",
+					"ownedPaths": ["docs/backend-audit.md"],
+					"estimatedSeconds": 120
+				},
+				{
+					"memberName": "Mateo",
+					"title": "Update system design doc",
+					"prompt": "Merge audits into system_design.md",
+					"ownedPaths": ["system_design.md"],
+					"dependsOn": ["Ada"],
+					"estimatedSeconds": 180
+				}
+			]
+		}
+	}`)
+	resDAG := ApplyAIDecision(board, "sync spec", dagDec, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	if len(resDAG.SpawnedPods) != 1 || resDAG.SpawnedPods[0].Persona != "Ada" {
+		t.Fatalf("expected only Ada to dispatch immediately, got %+v", resDAG.SpawnedPods)
+	}
+	var mateoNode *domain.CanvasNode
+	for i := range resDAG.Board.Nodes {
+		if resDAG.Board.Nodes[i].Type == "agent" && resDAG.Board.Nodes[i].Persona == "Mateo" {
+			mateoNode = &resDAG.Board.Nodes[i]
+		}
+	}
+	if mateoNode == nil || mateoNode.Status != "queued" || !strings.Contains(mateoNode.WaitingOn, "Ada") {
+		t.Fatalf("expected Mateo queued waiting on Ada, got %+v", mateoNode)
+	}
+	if len(mateoNode.OwnedPaths) != 1 || mateoNode.OwnedPaths[0] != "system_design.md" {
+		t.Fatalf("expected Mateo OwnedPaths=[system_design.md], got %+v", mateoNode.OwnedPaths)
+	}
+
+	// 7. clear_canvas removes independent finished task pods while preserving Shared Team Memory
+	bWithTasks := store.CreateBlankBoard("Main", "team-1")
+	bWithTasks.Nodes = []domain.CanvasNode{
+		{ID: "agent-1", Type: "agent", Persona: "Ada", Title: "Standalone 1", Status: "done"},
+		{ID: "agent-2", Type: "agent", Persona: "Mateo", Title: "Standalone 2", Status: "done"},
+		{ID: "mem-1", Type: "memory", Title: "Shared Team Memory", Entries: []domain.MemoryEntry{{ID: "m1", Category: "Decision", Text: "Use Go"}}},
+	}
+	clearDec := ParseAIDecision(`{"reply":"Cleared both finished task pods from canvas.","intentTag":"Workspace","action":"clear_canvas"}`)
+	resClear := ApplyAIDecision(bWithTasks, "clear canvas", clearDec, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	if len(resClear.Board.Nodes) != 1 || resClear.Board.Nodes[0].Type != "memory" {
+		t.Fatalf("expected only memory node preserved after clear_canvas, got %+v", resClear.Board.Nodes)
+	}
+
+	// 8. disband_task with targetId="done" clears all finished independent pods
+	disbandDoneDec := ParseAIDecision(`{"reply":"Removed finished pods.","intentTag":"Disband","action":"disband_task","targetId":"done"}`)
+	resDisbandDone := ApplyAIDecision(bWithTasks, "remove finished pods", disbandDoneDec, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	if len(resDisbandDone.DisbandPods) != 2 {
+		t.Fatalf("expected 2 finished pods removed, got %d", len(resDisbandDone.DisbandPods))
 	}
 }

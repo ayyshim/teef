@@ -202,6 +202,9 @@ type CanvasNode struct {
 	WaitingOn        string         `json:"waitingOn,omitempty"`
 	ErrorMessage     string         `json:"errorMessage,omitempty"`
 	LastActivityAt   string         `json:"lastActivityAt,omitempty"`
+	SessionID        string         `json:"sessionId,omitempty"`
+	ResultSummary    string         `json:"resultSummary,omitempty"`
+	OwnedPaths       []string       `json:"ownedPaths,omitempty"`
 
 	// Diff fields
 	FilePath      string        `json:"filePath,omitempty"`
@@ -269,6 +272,7 @@ type ChatMessage struct {
 	ParentMessageID string          `json:"parentMessageId,omitempty"`
 	IntentTag       string          `json:"intentTag,omitempty"`
 	Actions         []ChatActionRef `json:"actions,omitempty"`
+	ThinkingSteps   []string        `json:"thinkingSteps,omitempty"`
 }
 
 type ArchivedGoal struct {
@@ -306,9 +310,10 @@ type Board struct {
 	InboxItems         []InboxItem        `json:"inboxItems"`
 	Activities         []ActivityItem     `json:"activities"`
 	ChatMessages         []ChatMessage      `json:"chatMessages"`
-	ArchivedGoals        []ArchivedGoal     `json:"archivedGoals,omitempty"`
-	OrchestratorThinking bool               `json:"orchestratorThinking,omitempty"`
-	SimulationRunning    bool               `json:"simulationRunning"`
+	ArchivedGoals             []ArchivedGoal     `json:"archivedGoals,omitempty"`
+	OrchestratorThinking      bool               `json:"orchestratorThinking,omitempty"`
+	OrchestratorThinkingSteps []string           `json:"orchestratorThinkingSteps,omitempty"`
+	SimulationRunning         bool               `json:"simulationRunning"`
 	UpdatedAt            string             `json:"updatedAt"`
 }
 

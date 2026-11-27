@@ -68,11 +68,8 @@ func uid(prefix string) string {
 	return prefix + "-" + uuid.NewString()[:8]
 }
 
-// DispatchPod sends a real DISPATCH_JOB frame to the target connected teefd daemon if online.
-func (s *Scheduler) DispatchPod(workspaceID string, pod domain.CanvasNode) bool {
-	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
-		return false
-	}
+// buildDispatchPayload assembles the full structured task brief (goal, guardrails, steps, siblings, handoffs, session).
+func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNode) protocol.DispatchJobPayload {
 	snap := s.store.Snapshot()
 	var board domain.Board
 	for _, b := range snap.Boards {
@@ -110,18 +107,123 @@ func (s *Scheduler) DispatchPod(workspaceID string, pod domain.CanvasNode) bool 
 	}
 
 	autonomy := "ask_risky"
+	var teamGuardrails []string
 	for _, t := range snap.Teams {
+		if t.ID == board.ActiveTeamID && len(teamGuardrails) == 0 {
+			teamGuardrails = append(teamGuardrails, t.Guardrails...)
+		}
 		for _, m := range t.Members {
 			if m.ID == pod.MemberID {
-				autonomy = m.Autonomy
+				if m.Autonomy != "" {
+					autonomy = m.Autonomy
+				}
 				if m.CustomInstructions != "" {
 					personaInstr = strings.TrimSpace(personaInstr + "\n" + m.CustomInstructions)
+				}
+				if len(t.Guardrails) > 0 {
+					teamGuardrails = append([]string{}, t.Guardrails...)
 				}
 			}
 		}
 	}
 
-	payload := protocol.DispatchJobPayload{
+	nodeMap := make(map[string]domain.CanvasNode, len(board.Nodes))
+	for _, n := range board.Nodes {
+		nodeMap[n.ID] = n
+	}
+
+	// Find parent Goal and sibling pods in the same goal
+	var parentGoal *domain.CanvasNode
+	for i := range board.Nodes {
+		g := &board.Nodes[i]
+		if g.Type != "goal" {
+			continue
+		}
+		for _, tid := range g.SpawnedTaskIDs {
+			if tid == pod.ID {
+				parentGoal = g
+				break
+			}
+		}
+		if parentGoal != nil {
+			break
+		}
+	}
+	if parentGoal == nil {
+		for _, e := range board.Edges {
+			if e.TargetID == pod.ID {
+				if src, ok := nodeMap[e.SourceID]; ok && src.Type == "goal" {
+					g := src
+					parentGoal = &g
+					break
+				}
+			}
+		}
+	}
+
+	var goalTitle, goalPrompt, targetBranch string
+	var siblingTasks []string
+	if parentGoal != nil {
+		goalTitle = parentGoal.Title
+		goalPrompt = parentGoal.Prompt
+		targetBranch = parentGoal.TargetBranch
+		for _, tid := range parentGoal.SpawnedTaskIDs {
+			if tid == pod.ID {
+				continue
+			}
+			if sib, ok := nodeMap[tid]; ok && sib.Type == "agent" {
+				line := fmt.Sprintf("%s (%s): %s [status=%s]", sib.Persona, sib.RoleLabel, sib.Title, sib.Status)
+				if len(sib.OwnedPaths) > 0 {
+					line += fmt.Sprintf(" — owns: %s", strings.Join(sib.OwnedPaths, ", "))
+				}
+				siblingTasks = append(siblingTasks, line)
+			}
+		}
+	}
+
+	// Collect completed upstream dependency handoffs (summaries + touched diffs)
+	var upstreamHandoffs []string
+	seenUpstream := make(map[string]bool)
+	for _, e := range board.Edges {
+		if e.TargetID != pod.ID || e.Kind != "dependency" || seenUpstream[e.SourceID] {
+			continue
+		}
+		src, ok := nodeMap[e.SourceID]
+		if !ok || src.Type != "agent" || (src.Status != "done" && src.Status != "approved") {
+			continue
+		}
+		seenUpstream[e.SourceID] = true
+		var diffPaths []string
+		for _, n := range board.Nodes {
+			if n.Type == "diff" && n.SourceAgentID == src.ID && n.FilePath != "" {
+				diffPaths = append(diffPaths, n.FilePath)
+			}
+		}
+		summary := strings.TrimSpace(src.ResultSummary)
+		if summary == "" && len(src.Logs) > 0 {
+			summary = strings.Join(src.Logs, " | ")
+		}
+		if len(summary) > 1500 {
+			summary = summary[:1500] + "…"
+		}
+		entry := fmt.Sprintf("%s (%s — %s)", src.Persona, src.RoleLabel, src.Title)
+		if len(diffPaths) > 0 {
+			entry += fmt.Sprintf(" [files: %s]", strings.Join(diffPaths, ", "))
+		}
+		if summary != "" {
+			entry += ": " + summary
+		}
+		upstreamHandoffs = append(upstreamHandoffs, entry)
+	}
+
+	var stepLabels []string
+	for _, st := range pod.Steps {
+		if lbl := strings.TrimSpace(st.Label); lbl != "" {
+			stepLabels = append(stepLabels, lbl)
+		}
+	}
+
+	return protocol.DispatchJobPayload{
 		JobID:               "job-" + pod.ID,
 		WorkspaceID:         workspaceID,
 		NodeID:              pod.ID,
@@ -134,11 +236,28 @@ func (s *Scheduler) DispatchPod(workspaceID string, pod domain.CanvasNode) bool 
 		WorkingDir:          pod.WorkingDir,
 		Title:               pod.Title,
 		Prompt:              pod.Summary,
+		GoalTitle:           goalTitle,
+		GoalPrompt:          goalPrompt,
+		TargetBranch:        targetBranch,
 		PersonaInstructions: personaInstr,
+		TeamGuardrails:      teamGuardrails,
 		SkillChecklists:     checklists,
 		AllowedTools:        allowedTools,
 		SharedMemory:        sharedMem,
+		Steps:               stepLabels,
+		OwnedPaths:          append([]string{}, pod.OwnedPaths...),
+		SiblingTasks:        siblingTasks,
+		UpstreamHandoffs:    upstreamHandoffs,
+		SessionID:           pod.SessionID,
 	}
+}
+
+// DispatchPod sends a real DISPATCH_JOB frame to the target connected teefd daemon if online.
+func (s *Scheduler) DispatchPod(workspaceID string, pod domain.CanvasNode) bool {
+	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
+		return false
+	}
+	payload := s.buildDispatchPayload(workspaceID, pod)
 	frame, err := protocol.NewDeviceFrame(protocol.FrameDispatchJob, pod.DeviceID, payload.JobID, workspaceID, pod.ID, payload)
 	if err != nil {
 		return false
@@ -154,12 +273,20 @@ func (s *Scheduler) SteerPod(workspaceID string, pod domain.CanvasNode, directiv
 	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
 		return
 	}
+	resumeJob := s.buildDispatchPayload(workspaceID, pod)
+	resumeJob.Prompt = directive
 	frame, err := protocol.NewDeviceFrame(
 		protocol.FrameSteerPod, pod.DeviceID, "job-"+pod.ID, workspaceID, pod.ID,
-		protocol.SteerPodPayload{Directive: directive},
+		protocol.SteerPodPayload{
+			Directive:    directive,
+			SharedMemory: resumeJob.SharedMemory,
+			ResumeJob:    &resumeJob,
+		},
 	)
 	if err == nil {
-		s.hub.SendToDevice(pod.DeviceID, frame)
+		if s.hub.SendToDevice(pod.DeviceID, frame) {
+			s.touchPod(pod.ID)
+		}
 	}
 }
 
@@ -277,11 +404,16 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
-					b.Nodes[i].Status = "running"
+					if b.Nodes[i].Status != "revising" {
+						b.Nodes[i].Status = "running"
+					}
 					b.Nodes[i].ErrorMessage = ""
 					b.Nodes[i].WaitingOn = ""
 					b.Nodes[i].LastActivityAt = time.Now().Format("15:04:05")
-					if len(b.Nodes[i].Steps) > 0 {
+					if p.SessionID != "" {
+						b.Nodes[i].SessionID = p.SessionID
+					}
+					if len(b.Nodes[i].Steps) > 0 && !b.Nodes[i].Steps[0].Done && p.Message != "" {
 						b.Nodes[i].Steps[0].Done = true
 					}
 					if p.Message != "" {
@@ -456,6 +588,8 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 
 	case protocol.FrameJobCompleted:
 		s.clearPodActivity(frame.NodeID)
+		var p protocol.JobStatusPayload
+		_ = json.Unmarshal(frame.Payload, &p)
 		var spawned []domain.CanvasNode
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			for i := range b.Nodes {
@@ -463,10 +597,35 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					b.Nodes[i].Status = "done"
 					b.Nodes[i].WaitingOn = ""
 					b.Nodes[i].ErrorMessage = ""
+					b.Nodes[i].LastActivityAt = time.Now().Format("15:04:05")
+					if p.SessionID != "" {
+						b.Nodes[i].SessionID = p.SessionID
+					}
+					if summary := strings.TrimSpace(p.ResultSummary); summary != "" {
+						if len(summary) > 4000 {
+							summary = summary[:4000] + "…"
+						}
+						b.Nodes[i].ResultSummary = summary
+					}
 					for si := range b.Nodes[i].Steps {
 						b.Nodes[i].Steps[si].Done = true
 					}
-					b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Job completed on client device")
+					if len(p.PermissionDenials) > 0 {
+						warnTxt := "Permission denials reported: " + strings.Join(p.PermissionDenials, "; ")
+						b.Nodes[i].Logs = append(b.Nodes[i].Logs, warnTxt)
+						b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, domain.TerminalLine{
+							ID: uid("tl"), Time: time.Now().Format("15:04:05"), Kind: "warn", Text: warnTxt,
+						})
+					}
+					if b.Nodes[i].ResultSummary != "" {
+						firstLine := strings.Split(b.Nodes[i].ResultSummary, "\n")[0]
+						if len(firstLine) > 140 {
+							firstLine = firstLine[:140] + "…"
+						}
+						b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Completed: "+firstLine)
+					} else {
+						b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Job completed on client device")
+					}
 				}
 			}
 			spawned = unblockReadyPods(b)
@@ -496,6 +655,9 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					b.Nodes[i].PendingGateID = gateID
 					b.Nodes[i].ErrorMessage = errText
 					b.Nodes[i].WaitingOn = "Error encountered — inspect session or resolve in Inbox"
+					if p.SessionID != "" {
+						b.Nodes[i].SessionID = p.SessionID
+					}
 					b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Execution error: "+errText)
 					b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, domain.TerminalLine{
 						ID: uid("tl"), Time: time.Now().Format("15:04:05"), Kind: "warn",
@@ -753,10 +915,11 @@ func unblockReadyPods(b *domain.Board) []domain.CanvasNode {
 		}
 		if incoming > 0 && ready {
 			n.Status = "running"
+			n.WaitingOn = ""
 			n.Logs = append(n.Logs, "Upstream gates cleared — starting execution...")
 			n.TerminalLines = append(n.TerminalLines, domain.TerminalLine{
 				ID: uid("tl"), Time: time.Now().Format("15:04:05"), Kind: "cmd",
-				Text: fmt.Sprintf("[%s] $ %s --effort %s --upstream-gates=verified", n.DeviceName, n.CliRuntime, n.EffortLevel),
+				Text: fmt.Sprintf("[%s] Upstream handoffs ready — dispatching %s (%s)", n.DeviceName, n.CliRuntime, n.EffortLevel),
 			})
 			b.Activities = append([]domain.ActivityItem{{
 				ID: uid("act"), Actor: n.Persona, Action: "started via Orchestrator handoff",
@@ -775,7 +938,7 @@ func unblockReadyPods(b *domain.Board) []domain.CanvasNode {
 		allDone := true
 		for _, cid := range g.SpawnedTaskIDs {
 			c, ok := nodeMap[cid]
-			if !ok || c.Type != "agent" || c.Status != "done" {
+			if !ok || c.Type != "agent" || (c.Status != "done" && c.Status != "approved") {
 				allDone = false
 				break
 			}

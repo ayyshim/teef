@@ -47,6 +47,8 @@ type AITaskPlan struct {
 	DeviceHandle     string   `json:"deviceHandle,omitempty"`
 	WorkingDir       string   `json:"workingDir,omitempty"`
 	Steps            []string `json:"steps,omitempty"`
+	OwnedPaths       []string `json:"ownedPaths,omitempty"`
+	DependsOn        []string `json:"dependsOn,omitempty"`
 	EstimatedSeconds int      `json:"estimatedSeconds,omitempty"`
 }
 
@@ -79,13 +81,14 @@ type AIMemoryPlan struct {
 type AIDecision struct {
 	Reply     string           `json:"reply"`
 	IntentTag string           `json:"intentTag,omitempty"`
-	Action    string           `json:"action"` // chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | close_goal | disband_goal | disband_task | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky
+	Action    string           `json:"action"` // chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | clear_memory | close_goal | disband_goal | disband_task | clear_canvas | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky
 	Goal      *AIGoalPlan      `json:"goal,omitempty"`
 	Task      *AITaskPlan      `json:"task,omitempty"`
 	Steer     *AISteerPlan     `json:"steer,omitempty"`
 	AddMember *AIAddMemberPlan `json:"addMember,omitempty"`
 	Memory    *AIMemoryPlan    `json:"memory,omitempty"`
 	TargetID  string           `json:"targetId,omitempty"`
+	TargetIDs []string         `json:"targetIds,omitempty"`
 }
 
 type ThinkMeta struct {
@@ -109,6 +112,38 @@ func Think(
 	}
 	decision := ParseAIDecision(raw)
 	return decision, meta, nil
+}
+
+// DescribeBackend returns a human-readable label for the AI backend that will execute the next Orchestrator turn.
+func DescribeBackend(cfg domain.OrchestratorConfig, devices []domain.ClientDevice) string {
+	provider, _, model, baseURL := resolveDirectProvider(cfg)
+	switch provider {
+	case "anthropic":
+		return "Anthropic · " + model
+	case "openai":
+		if baseURL != "" {
+			return "OpenAI-Compatible · " + model
+		}
+		return "OpenAI · " + model
+	case "gemini":
+		return "Gemini · " + model
+	default:
+		cli := strings.TrimSpace(cfg.CliRuntime)
+		if cli == "" || strings.EqualFold(cli, "auto") {
+			cli = "Auto CLI"
+		}
+		devName := "paired device"
+		for _, d := range devices {
+			if d.Status == "online" && len(d.InstalledClis) > 0 {
+				devName = d.Name
+				break
+			}
+		}
+		if model != "" {
+			return fmt.Sprintf("%s · %s (%s)", devName, cli, model)
+		}
+		return fmt.Sprintf("%s · %s", devName, cli)
+	}
 }
 
 // TestBrain runs a quick diagnostic prompt against the configured AI Orchestrator backend.
@@ -436,10 +471,16 @@ CRITICAL DECISION RULES:
 2. ONLY MUTATE OR DISPATCH WHEN EXPLICITLY INSTRUCTED OR APPROVED.
    - Use "dispatch_goal" or "dispatch_task" ONLY when the Operator clearly asks to build, implement, fix, refactor, test, review/audit as a task, run, start, dispatch, or approves a plan you just proposed (e.g., "yes, go ahead", "dispatch it", "run that").
    - When dispatching, decompose smart, role-specific tasks tailored to the ACTUAL members in the Active Team roster, using real shared directories from the paired devices.
+   - PARALLEL OWNERSHIP & DEPENDENCIES:
+     * When spawning 2+ parallel pods in the same folder, assign disjoint "ownedPaths" (relative file/dir paths) to each pod so they never overwrite each other's edits.
+     * Whenever a task depends on outputs from earlier sibling tasks (e.g. synthesizing audit reports into a final spec, integrating frontend+backend, or running final QA after implementation), set "dependsOn": ["<Upstream MemberName or Task Title>"]! Upstream pods will run in parallel and the dependent pod will wait in "queued" state and automatically receive their completed Result Summaries on handoff.
    - If the Operator is replying inside a thread (threadReply=true), answer in "chat" unless they explicitly ask to execute a command.
 3. BE CONCISE, DIRECT, AND INSIGHTFUL — AND ESTIMATE TIME FOR GOALS & TASKS.
    - Never fabricate file contents, diffs, or agent outputs that are not in the workspace context below.
    - If a needed team member or shared folder is missing, explain clearly what is missing and offer to add the member or share a folder.
+   - CANVAS & CLEANUP CONTROL:
+     * When asked to "clear canvas", "wipe board", "clean up finished pods", or remove multiple independent task pods, ALWAYS act directly using "clear_canvas" (clears all goals, agent pods — including standalone task pods — diffs, frames, and stickies; keeps Shared Team Memory unless targetId="include_memory") or "disband_task" (accepts a single targetId, "all", "done", or targetIds: ["id-1", "id-2"]).
+     * When asked to remove or clear notes from Shared Team Memory, use "clear_memory" (targetId="" clears all memory entries; targetId="<phrase>" removes matching entries).
    - TIME ESTIMATION:
      * When proposing a plan ("intentTag": "Plan") or dispatching ("dispatch_goal" / "dispatch_task"), ALWAYS include realistic "estimatedSeconds" per task (typically 60-180s for focused audits/docs/edits, 180-420s for multi-file features/refactors/tests, factoring in CLI model & effort) and total goal "estimatedSeconds" (parallel max + overhead, or sequential sum), and mention the ETA in your reply.
      * When asked how long an active goal or task will take (ETA), ALWAYS provide a concrete, data-grounded remaining time range (e.g. "~1-3 min remaining") using each pod's elapsed time, initial estimate, steps done/total, files touched, recent terminal output, last activity time, and completed-pod timing benchmarks in the context below. Briefly state the basis (and flag if a pod is stuck, errored, or waiting on a gate).
@@ -449,7 +490,7 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 {
   "reply": "Your clear, helpful response to the Operator.",
   "intentTag": "Chat | Plan | Goal | Task | Steering | Team | Memory | Control | Workspace | Archive | Disband",
-  "action": "chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | close_goal | disband_goal | disband_task | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky",
+  "action": "chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | clear_memory | close_goal | disband_goal | disband_task | clear_canvas | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky",
   "goal": {
     "title": "Short goal title (only for dispatch_goal)",
     "estimatedSeconds": 240,
@@ -461,6 +502,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
         "deviceHandle": "optional paired device name",
         "workingDir": "optional shared folder path on that device",
         "steps": ["Concrete step 1", "Concrete step 2", "Concrete step 3"],
+        "ownedPaths": ["optional/relative/path/this-pod-owns"],
+        "dependsOn": ["optional upstream MemberName or Task Title"],
         "estimatedSeconds": 180
       }
     ]
@@ -472,6 +515,7 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
     "deviceHandle": "optional device name",
     "workingDir": "optional shared folder path",
     "steps": ["Step 1", "Step 2"],
+    "ownedPaths": ["optional/relative/path"],
     "estimatedSeconds": 180
   },
   "steer": {
@@ -490,7 +534,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
     "category": "Decision | Convention | Constraint",
     "text": "Rule to pin to Shared Team Memory (only for pin_memory)"
   },
-  "targetId": "Optional target name/id (team name for switch_team, goal id/title for close/disband_goal, agent name for disband_task, title for create_frame, text for create_sticky)"
+  "targetId": "Optional target name/id (team name for switch_team, goal id/title for close/disband_goal, agent name/id/'all'/'done' for disband_task, 'include_memory' for clear_canvas, phrase or empty for clear_memory, title for create_frame, text for create_sticky)",
+  "targetIds": ["Optional list of multiple node/pod ids or member names for disband_task"]
 }`)
 	if extra := strings.TrimSpace(cfg.CustomSystemPrompt); extra != "" {
 		sys.WriteString("\n\nOPERATOR CUSTOM INSTRUCTIONS:\n")
@@ -630,10 +675,20 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		if a.ErrorMessage != "" {
 			fmt.Fprintf(&user, " | error=%q", a.ErrorMessage)
 		}
+		if len(a.OwnedPaths) > 0 {
+			fmt.Fprintf(&user, " | owns=[%s]", strings.Join(a.OwnedPaths, ", "))
+		}
 		if lastLog != "" {
 			fmt.Fprintf(&user, " | latest=%q", lastLog)
 		}
 		user.WriteString("\n")
+		if a.ResultSummary != "" {
+			sum := strings.TrimSpace(a.ResultSummary)
+			if len(sum) > 480 {
+				sum = sum[:480] + "…"
+			}
+			fmt.Fprintf(&user, "    Result summary: %s\n", strings.ReplaceAll(sum, "\n", " "))
+		}
 		if len(pendingLabels) > 0 && a.Status != "done" && a.Status != "approved" {
 			fmt.Fprintf(&user, "    Remaining steps: %s\n", strings.Join(pendingLabels, " -> "))
 		}
@@ -800,7 +855,7 @@ func extractJSONObject(s string) string {
 func normalizeAIAction(action string) string {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "chat", "dispatch_goal", "dispatch_task", "steer_pods", "add_member",
-		"switch_team", "pin_memory", "close_goal", "disband_goal", "disband_task",
+		"switch_team", "pin_memory", "clear_memory", "close_goal", "disband_goal", "disband_task", "clear_canvas",
 		"approve_all", "pause_pods", "resume_pods", "tidy_board", "create_frame", "create_sticky":
 		return strings.ToLower(strings.TrimSpace(action))
 	default:
@@ -818,7 +873,7 @@ func defaultIntentTag(action string) string {
 		return "Steering"
 	case "add_member", "switch_team":
 		return "Team"
-	case "pin_memory":
+	case "pin_memory", "clear_memory":
 		return "Memory"
 	case "close_goal":
 		return "Archive"
@@ -828,7 +883,7 @@ func defaultIntentTag(action string) string {
 		return "Approval"
 	case "pause_pods", "resume_pods":
 		return "Control"
-	case "tidy_board", "create_frame", "create_sticky":
+	case "clear_canvas", "tidy_board", "create_frame", "create_sticky":
 		return "Workspace"
 	default:
 		return "Chat"

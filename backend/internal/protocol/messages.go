@@ -111,15 +111,25 @@ type DispatchJobPayload struct {
 	WorkingDir          string   `json:"workingDir"`
 	Title               string   `json:"title"`
 	Prompt              string   `json:"prompt"`
+	GoalTitle           string   `json:"goalTitle,omitempty"`
+	GoalPrompt          string   `json:"goalPrompt,omitempty"`
+	TargetBranch        string   `json:"targetBranch,omitempty"`
 	PersonaInstructions string   `json:"personaInstructions"`
+	TeamGuardrails      []string `json:"teamGuardrails,omitempty"`
 	SkillChecklists     []string `json:"skillChecklists"`
 	AllowedTools        []string `json:"allowedTools"`
 	SharedMemory        []string `json:"sharedMemory"`
+	Steps               []string `json:"steps,omitempty"`
+	OwnedPaths          []string `json:"ownedPaths,omitempty"`
+	SiblingTasks        []string `json:"siblingTasks,omitempty"`
+	UpstreamHandoffs    []string `json:"upstreamHandoffs,omitempty"`
+	SessionID           string   `json:"sessionId,omitempty"`
 }
 
 type SteerPodPayload struct {
-	Directive    string   `json:"directive"`
-	SharedMemory []string `json:"sharedMemory,omitempty"`
+	Directive    string              `json:"directive"`
+	SharedMemory []string            `json:"sharedMemory,omitempty"`
+	ResumeJob    *DispatchJobPayload `json:"resumeJob,omitempty"`
 }
 
 type GateRequestedPayload struct {
@@ -162,8 +172,11 @@ type CancelExecutionPayload struct {
 }
 
 type JobStatusPayload struct {
-	Message string `json:"message,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Message           string   `json:"message,omitempty"`
+	Error             string   `json:"error,omitempty"`
+	SessionID         string   `json:"sessionId,omitempty"`
+	ResultSummary     string   `json:"resultSummary,omitempty"`
+	PermissionDenials []string `json:"permissionDenials,omitempty"`
 }
 
 type ListFilesReqPayload struct {
