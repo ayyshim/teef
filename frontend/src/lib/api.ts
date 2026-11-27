@@ -30,6 +30,17 @@ export interface AuthStatus {
 }
 
 export type EmailProvider = 'none' | 'smtp' | 'ses' | 'resend' | 'postmark';
+export type OrchestratorProvider = 'auto' | 'device_cli' | 'anthropic' | 'openai' | 'gemini';
+
+export interface OrchestratorConfigInput {
+  provider: OrchestratorProvider;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  cliRuntime?: string;
+  effortLevel?: string;
+  customSystemPrompt?: string;
+}
 
 export interface EmailConfigInput {
   provider: EmailProvider;
@@ -84,6 +95,15 @@ export interface HubSettingsMasked {
     notifyDisband: boolean;
     notifyDevice: boolean;
   };
+  orchestrator?: {
+    provider: OrchestratorProvider;
+    model?: string;
+    hasApiKey?: boolean;
+    baseUrl?: string;
+    cliRuntime?: string;
+    effortLevel?: string;
+    customSystemPrompt?: string;
+  };
 }
 
 export interface SetupPayload {
@@ -93,6 +113,7 @@ export interface SetupPayload {
   adminName?: string;
   email: EmailConfigInput;
   discord: DiscordConfigInput;
+  orchestrator?: OrchestratorConfigInput;
 }
 
 export interface WorkspaceSnapshot {
@@ -172,6 +193,11 @@ export const hubApi = {
       duringSetup ? '/api/setup/test-discord' : '/api/settings/test-discord',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+  testOrchestrator: (payload: { orchestrator: OrchestratorConfigInput }) =>
+    request<{ ok: boolean; backend: string; reply: string }>('/api/settings/test-orchestrator', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Auth (Magic Link + Optional TOTP)
   authMe: () => request<AuthStatus>('/api/auth/me'),
@@ -270,6 +296,7 @@ export const hubApi = {
       board: Board;
       teams: AgentTeam[];
       focusNodeId?: string;
+      aiBackend?: string;
       toast?: { title?: string; detail?: string; tone?: 'default' | 'success' | 'warning' };
     }>(`/api/workspaces/${id}/orchestrator/messages`, {
       method: 'POST',

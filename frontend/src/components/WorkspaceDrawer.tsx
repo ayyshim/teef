@@ -852,7 +852,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             {orchestratorThinking && (
               <div className="flex items-center gap-2 text-xs text-[#5B6270] dark:text-[#94A0B8] py-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E05A47]" />
-                <span>Orchestrator routing across connected client devices…</span>
+                <span>Orchestrator thinking…</span>
               </div>
             )}
             <div ref={chatEndRef} />

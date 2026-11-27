@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
+  Bot,
   Check,
   Copy,
   Loader2,
@@ -11,6 +12,7 @@ import {
   Shield,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -20,6 +22,8 @@ import {
   EmailProvider,
   hubApi,
   HubSettingsMasked,
+  OrchestratorConfigInput,
+  OrchestratorProvider,
 } from '../lib/api';
 
 interface SecurityModalProps {
@@ -37,13 +41,21 @@ const EMAIL_PROVIDERS: { id: EmailProvider; label: string }[] = [
   { id: 'postmark', label: 'Postmark' },
 ];
 
+const ORCHESTRATOR_PROVIDERS: { id: OrchestratorProvider; label: string; hint: string }[] = [
+  { id: 'auto', label: 'Auto (Recommended)', hint: 'Uses API key / env key if configured, otherwise your connected teefd CLI' },
+  { id: 'device_cli', label: 'Device CLI (teefd)', hint: 'Runs flagship Claude Code / Antigravity / Gemini / Codex CLI on your paired machine' },
+  { id: 'anthropic', label: 'Anthropic API', hint: 'Direct Messages API (claude-opus-4-1, claude-sonnet-4-5)' },
+  { id: 'openai', label: 'OpenAI / Compatible', hint: 'OpenAI, OpenRouter, Ollama, or any /v1/chat/completions endpoint' },
+  { id: 'gemini', label: 'Google Gemini API', hint: 'Direct Gemini API (gemini-2.5-pro, gemini-2.5-flash)' },
+];
+
 export const SecurityModal: React.FC<SecurityModalProps> = ({
   open,
   authStatus,
   onClose,
   onAuthChanged,
 }) => {
-  const [tab, setTab] = useState<'security' | 'hub'>('security');
+  const [tab, setTab] = useState<'security' | 'orchestrator' | 'hub'>('orchestrator');
 
   // 2FA state
   const [setupData, setSetupData] = useState<{ secret: string; otpauthUri: string } | null>(null);
@@ -77,6 +89,15 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
     notifySteer: true,
     notifyDisband: true,
     notifyDevice: true,
+  });
+  const [orchestratorCfg, setOrchestratorCfg] = useState<OrchestratorConfigInput>({
+    provider: 'auto',
+    model: '',
+    apiKey: '',
+    baseUrl: '',
+    cliRuntime: 'auto',
+    effortLevel: 'high',
+    customSystemPrompt: '',
   });
 
   const [busy, setBusy] = useState(false);
@@ -117,6 +138,17 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
           notifyDisband: s.discord.notifyDisband,
           notifyDevice: s.discord.notifyDevice,
         });
+        if (s.orchestrator) {
+          setOrchestratorCfg({
+            provider: s.orchestrator.provider || 'auto',
+            model: s.orchestrator.model || '',
+            apiKey: '',
+            baseUrl: s.orchestrator.baseUrl || '',
+            cliRuntime: s.orchestrator.cliRuntime || 'auto',
+            effortLevel: s.orchestrator.effortLevel || 'high',
+            customSystemPrompt: s.orchestrator.customSystemPrompt || '',
+          });
+        }
       })
       .catch(() => {
         // offline local preview
@@ -190,12 +222,28 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
         adminEmail,
         email,
         discord,
+        orchestrator: orchestratorCfg,
       });
       setLoadedSettings(updated);
+      setOrchestratorCfg((prev) => ({ ...prev, apiKey: '' }));
       setNotice('Hub settings saved.');
       onAuthChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save Hub settings');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestOrchestrator = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await hubApi.testOrchestrator({ orchestrator: orchestratorCfg });
+      setNotice(`Connected (${res.backend}): ${res.reply}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Orchestrator AI test failed');
     } finally {
       setBusy(false);
     }
@@ -273,6 +321,18 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
         <div className="px-5 border-b border-[#ECEAE3] dark:border-[#232A38] flex items-center gap-6 text-xs font-medium shrink-0">
           <button
             type="button"
+            onClick={() => setTab('orchestrator')}
+            className={`inline-flex items-center gap-1.5 py-2.5 border-b-2 transition-colors cursor-pointer ${
+              tab === 'orchestrator'
+                ? 'border-[#E05A47] text-[#14171F] dark:text-[#F1F4F9]'
+                : 'border-transparent text-[#5B6270] dark:text-[#94A0B8]'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Orchestrator AI</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('security')}
             className={`inline-flex items-center gap-1.5 py-2.5 border-b-2 transition-colors cursor-pointer ${
               tab === 'security'
@@ -307,6 +367,175 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
             <div className="px-3 py-2 rounded-lg bg-[#F0FDF4] dark:bg-[#12261C] text-xs text-[#15803D] dark:text-[#86EFAC]">
               {notice}
             </div>
+          )}
+
+          {tab === 'orchestrator' && (
+            <form onSubmit={handleSaveHubSettings} className="space-y-4">
+              <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#10141D] border border-[#E5E2D9] dark:border-[#232A38] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#14171F] dark:text-[#F1F4F9]">
+                    <Sparkles className="w-3.5 h-3.5 text-[#E05A47]" />
+                    <span>Lead Orchestrator Brain</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleTestOrchestrator}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E05A47] hover:underline disabled:opacity-45 cursor-pointer"
+                  >
+                    <Send className="w-3 h-3" />
+                    Test Orchestrator AI
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] leading-relaxed">
+                  Powers Hub Orchestrator conversations, architectural planning, live <code className="font-mono">@device&gt;/path</code> file reading, and intelligent task decomposition across your team.
+                </p>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {ORCHESTRATOR_PROVIDERS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setOrchestratorCfg((c) => ({ ...c, provider: p.id }))}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
+                        orchestratorCfg.provider === p.id
+                          ? 'border-[#E05A47] bg-[#E05A47]/15 text-[#E05A47] font-medium'
+                          : 'border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-[#8D93A0]">
+                  {ORCHESTRATOR_PROVIDERS.find((p) => p.id === orchestratorCfg.provider)?.hint}
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                      Model Override (leave blank for flagship default)
+                    </label>
+                    <input
+                      value={orchestratorCfg.model || ''}
+                      onChange={(e) => setOrchestratorCfg((c) => ({ ...c, model: e.target.value }))}
+                      placeholder={
+                        orchestratorCfg.provider === 'anthropic'
+                          ? 'claude-opus-4-1'
+                          : orchestratorCfg.provider === 'gemini'
+                            ? 'gemini-2.5-pro'
+                            : orchestratorCfg.provider === 'openai'
+                              ? 'gpt-5'
+                              : 'opus / gemini-4-neon-high'
+                      }
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+
+                  {(orchestratorCfg.provider === 'auto' || orchestratorCfg.provider === 'device_cli') && (
+                    <div>
+                      <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                        Preferred Device CLI
+                      </label>
+                      <select
+                        value={orchestratorCfg.cliRuntime || 'auto'}
+                        onChange={(e) =>
+                          setOrchestratorCfg((c) => ({ ...c, cliRuntime: e.target.value }))
+                        }
+                        className={inputCls}
+                      >
+                        <option value="auto">Auto (smartest installed CLI)</option>
+                        <option value="Claude Code">Claude Code</option>
+                        <option value="Antigravity CLI">Antigravity CLI</option>
+                        <option value="Gemini CLI">Gemini CLI</option>
+                        <option value="Codex CLI">Codex CLI</option>
+                        <option value="OpenCode">OpenCode</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {(orchestratorCfg.provider === 'auto' || orchestratorCfg.provider === 'device_cli') && (
+                    <div>
+                      <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                        Reasoning Effort
+                      </label>
+                      <select
+                        value={orchestratorCfg.effortLevel || 'high'}
+                        onChange={(e) =>
+                          setOrchestratorCfg((c) => ({ ...c, effortLevel: e.target.value }))
+                        }
+                        className={inputCls}
+                      >
+                        <option value="medium">Medium</option>
+                        <option value="high">High (Recommended)</option>
+                        <option value="xhigh">Extra High</option>
+                        <option value="max">Max</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {orchestratorCfg.provider !== 'device_cli' && (
+                    <div className={orchestratorCfg.provider === 'openai' ? '' : 'sm:col-span-2'}>
+                      <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                        API Key {orchestratorCfg.provider === 'auto' ? '(optional — overrides Device CLI)' : ''}
+                      </label>
+                      <input
+                        type="password"
+                        value={orchestratorCfg.apiKey || ''}
+                        onChange={(e) => setOrchestratorCfg((c) => ({ ...c, apiKey: e.target.value }))}
+                        placeholder={
+                          loadedSettings?.orchestrator?.hasApiKey
+                            ? '•••••••• (saved — leave blank to keep)'
+                            : 'Paste provider API key (or set env var)'
+                        }
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+                  )}
+
+                  {orchestratorCfg.provider === 'openai' && (
+                    <div>
+                      <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                        Base URL (optional — OpenRouter / Ollama)
+                      </label>
+                      <input
+                        value={orchestratorCfg.baseUrl || ''}
+                        onChange={(e) => setOrchestratorCfg((c) => ({ ...c, baseUrl: e.target.value }))}
+                        placeholder="https://api.openai.com/v1"
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                    Custom Orchestrator Guidelines (optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={orchestratorCfg.customSystemPrompt || ''}
+                    onChange={(e) =>
+                      setOrchestratorCfg((c) => ({ ...c, customSystemPrompt: e.target.value }))
+                    }
+                    placeholder="e.g. Always propose a short architecture plan before dispatching backend changes..."
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E05A47] hover:bg-[#C94937] disabled:opacity-45 text-white text-xs font-medium cursor-pointer"
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Save Orchestrator Settings</span>
+                </button>
+              </div>
+            </form>
           )}
 
           {tab === 'security' && (
