@@ -981,7 +981,8 @@ export function computeContextAwareSuggestions(
   activeTeam: AgentTeam | undefined,
   personas: PersonaProfile[],
   skills: Skill[],
-  devices: ClientDevice[]
+  devices: ClientDevice[],
+  simMode = false
 ): {
   agentSuggestions: SuggestedAgentProfile[];
   actionSuggestions: ContextActionSuggestion[];
@@ -1153,7 +1154,7 @@ export function computeContextAwareSuggestions(
         kind: 'disband',
       });
     }
-  } else if (activeTeam && devices.some((d) => d.status !== 'offline')) {
+  } else if (simMode && activeTeam) {
     actionSuggestions.push({
       id: 'act-new-goal',
       label: 'Launch new goal',

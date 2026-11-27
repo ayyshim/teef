@@ -653,6 +653,7 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		result = orchestrator.ProcessMessage(*b, body.Text, snap.Teams, snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
 			ReplyToMessageID: replyTo,
 			GoalID:           goalID,
+			SimMode:          s.cfg.SimMode,
 		})
 		*b = result.Board
 		if result.UpdatedTeams != nil {
@@ -669,8 +670,33 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 	for _, pod := range result.DisbandPods {
 		s.scheduler.CancelPod(id, pod, "Operator disbanded mid-flight")
 	}
+	var undispatched []string
 	for _, pod := range result.SpawnedPods {
-		s.scheduler.DispatchPod(id, pod)
+		if ok := s.scheduler.DispatchPod(id, pod); !ok && !s.cfg.SimMode {
+			undispatched = append(undispatched, pod.ID)
+		}
+	}
+	if len(undispatched) > 0 {
+		missed := make(map[string]bool, len(undispatched))
+		for _, pid := range undispatched {
+			missed[pid] = true
+		}
+		if nextBoard, mErr := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range b.Nodes {
+				if missed[b.Nodes[i].ID] {
+					b.Nodes[i].Status = "paused"
+					b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, domain.TerminalLine{
+						ID:   uid("tl"),
+						Time: time.Now().Format("15:04:05"),
+						Kind: "warn",
+						Text: fmt.Sprintf("Device %s is not connected over WebSocket — run `teefd start` to execute this pod.", b.Nodes[i].DeviceName),
+					})
+				}
+			}
+			return nil
+		}); mErr == nil {
+			updated = nextBoard
+		}
 	}
 	for _, pod := range result.SteeredPods {
 		s.scheduler.SteerPod(id, pod, result.SteerText)
@@ -742,7 +768,7 @@ func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
 	if team == nil && len(snap.Teams) > 0 {
 		team = &snap.Teams[0]
 	}
-	resp := orchestrator.ComputeContextAwareSuggestions(board, team, snap.Personas, snap.Skills, snap.Devices)
+	resp := orchestrator.ComputeContextAwareSuggestions(board, team, snap.Personas, snap.Skills, snap.Devices, s.cfg.SimMode)
 	writeJSON(w, http.StatusOK, resp)
 }
 

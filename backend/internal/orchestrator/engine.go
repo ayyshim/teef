@@ -33,6 +33,7 @@ func IsNodeInsideFrame(node, frame domain.CanvasNode) bool {
 type Options struct {
 	ReplyToMessageID string
 	GoalID           string
+	SimMode          bool
 }
 
 type Result struct {
@@ -50,14 +51,14 @@ type Result struct {
 }
 
 var (
-	reMutationVerb = regexp.MustCompile(`\b(create|new goal|launch goal|start a goal|add a? ?task|add a? ?(new )?(team )?(member|agent|crew)|hire|pivot|steer|switch team|change team|activate|set .*effort|change .*effort|switch .*to|mount|unmount|approve|pause|stop all|halt|resume|unpause|close( this| the| active)? goal|archive( this| the| active)? goal|disband|cancel( the| this| active)? (goal|task|pod)|abort( the| this| active)? (goal|task|pod)|scrap( the| this)? (goal|task)|kill( the| this)? (goal|task|pod)|terminate|drop( the| this)? (goal|task|pod)|auto-?tidy|tidy|create a? ?frame|add a? ?sticky|pin to memory|draft a new|build a new|implement a new|assign|spin up)\b`)
+	reMutationVerb = regexp.MustCompile(`\b(create|new goal|launch goal|start a goal|add a? ?task|add (?:a |an )?(?:new |senior |staff |lead )?(?:team )?(?:member|agent|crew|engineer|developer|dev|designer|qa|tester|architect|reviewer|analyst|researcher|specialist)|hire|pivot|steer|switch team|change team|activate|set .*effort|change .*effort|switch .*to|mount|unmount|approve|pause|stop all|halt|resume|unpause|close( this| the| active)? goal|archive( this| the| active)? goal|disband|cancel( the| this| active)? (goal|task|pod)|abort( the| this| active)? (goal|task|pod)|scrap( the| this)? (goal|task)|kill( the| this)? (goal|task|pod)|terminate|drop( the| this)? (goal|task|pod)|auto-?tidy|tidy|create a? ?frame|add a? ?sticky|pin to memory|draft a new|build a new|implement a new|assign|spin up)\b`)
 	reInquiryStart = regexp.MustCompile(`^(what|why|how|who|when|where|which|explain|compare|summarize|tell me|can you explain|is |are |do |does |did |list |show me|standup|status|summary|progress|report|what'?s left)\b`)
 	reCloseGoal    = regexp.MustCompile(`\b(close( this| the| active)? goal|archive( this| the| active)? goal|finish and close)\b`)
 	reDisband      = regexp.MustCompile(`\b(disband|abort|scrap|terminate|cancel( the| this| active)? (goal|task|pod)|kill( the| this)? (goal|task|pod)|drop( the| this)? (goal|task|pod)|remove( the| this)? (goal|task|pod))\b`)
 	reTidy         = regexp.MustCompile(`\b(auto-?tidy|tidy( the)? (board|canvas|workspace|layout)|clean up layout|organize( the)? board)\b`)
 	reApproveAll   = regexp.MustCompile(`\b(approve all|approve pending|approve drafts|approve diffs|approve gates|clear inbox)\b`)
 	reSwitchTeam   = regexp.MustCompile(`\b(switch team|change team|use( the)? .*team|activate( the)? .*team|switch to( the)? .*squad|switch to( the)? .*crew)\b`)
-	reAddMember    = regexp.MustCompile(`\b(add a? ?(new )?(team )?(member|agent|crew)|hire a?)\b`)
+	reAddMember    = regexp.MustCompile(`\b(add (?:a |an )?(?:new )?(?:team )?(?:member|agent|crew)|add (?:a |an )?[a-z0-9/+\-\s]{0,36}\b(?:engineer|developer|dev|designer|qa|tester|architect|reviewer|analyst|researcher|specialist|director|producer)\b|hire (?:a |an )?)\b`)
 	reMount        = regexp.MustCompile(`\b(mount|unmount|connect folder|disconnect folder|attach folder)\b`)
 	reFrame        = regexp.MustCompile(`\b(create a? ?frame|add a? ?frame|new frame|create a? ?zone)\b`)
 	reSticky       = regexp.MustCompile(`\b(add a? ?sticky|create a? ?sticky|sticky note)\b`)
@@ -1173,28 +1174,62 @@ func ProcessMessage(
 	}
 
 	// 5. ADD NEW TEAM MEMBER
-	if reAddMember.MatchString(lower) && activeTeam != nil {
+	if reAddMember.MatchString(lower) {
+		if activeTeam == nil {
+			reply := domain.ChatMessage{
+				ID:        uid("chat"),
+				Sender:    "orchestrator",
+				Category:  "workspace",
+				IntentTag: "Team",
+				Timestamp: "Just now",
+				Text:      "No team is active on this workspace yet. Open Studio → Teams to create a team first, then you can add members here or in Studio.",
+			}
+			board.ChatMessages = append(board.ChatMessages, opMsg, reply)
+			return Result{Board: board, ToastTitle: "Create a team first", ToastDetail: "Open Studio → Teams", ToastTone: "warning"}
+		}
 		newName := "Taylor"
 		if m := reNameExtract.FindStringSubmatch(text); len(m) > 1 {
 			newName = strings.ToUpper(m[1][:1]) + m[1][1:]
 		}
-		newRole := "Specialist Contributor"
+		newRole := ""
 		if m := reRoleExtract.FindStringSubmatch(text); len(m) > 1 {
 			newRole = strings.TrimSpace(m[1])
 		}
 		cli := parseCLI(lower)
 		if cli == "" {
-			cli = "Gemini CLI"
+			for _, d := range devices {
+				if d.Status != "offline" && len(d.InstalledClis) > 0 {
+					cli = d.InstalledClis[0]
+					break
+				}
+			}
+			if cli == "" {
+				cli = "Claude Code"
+			}
 		}
 		effort := parseEffort(lower)
 		if effort == "" {
 			effort = "high"
 		}
 		var matchedPersona *domain.PersonaProfile
+		bestScore := 0
 		for i := range personas {
-			if strings.Contains(lower, strings.ToLower(personas[i].Name)) || strings.Contains(lower, strings.ToLower(personas[i].Archetype)) {
+			pName := strings.ToLower(personas[i].Name)
+			pArch := strings.ToLower(personas[i].Archetype)
+			if strings.Contains(lower, pName) || strings.Contains(lower, pArch) {
 				matchedPersona = &personas[i]
+				bestScore = 100
 				break
+			}
+			score := 0
+			for _, tok := range reSlugClean.Split(pName+" "+pArch, -1) {
+				if len(tok) >= 2 && strings.Contains(lower, tok) {
+					score++
+				}
+			}
+			if score > bestScore {
+				bestScore = score
+				matchedPersona = &personas[i]
 			}
 		}
 		if matchedPersona == nil {
@@ -1203,6 +1238,13 @@ func ProcessMessage(
 					matchedPersona = &personas[i]
 					break
 				}
+			}
+		}
+		if newRole == "" {
+			if matchedPersona != nil {
+				newRole = matchedPersona.Name
+			} else {
+				newRole = "Specialist Contributor"
 			}
 		}
 		var fallbackSkills []string
@@ -1450,12 +1492,12 @@ func ProcessMessage(
 		}
 	}
 	if reNewGoal.MatchString(lower) || agentCount == 0 {
-		return createAndDecomposeGoal(board, opMsg, text, activeTeam, personas, skills, devices)
+		return createAndDecomposeGoal(board, opMsg, text, activeTeam, personas, skills, devices, opts.SimMode)
 	}
 
 	// 11. ADD SINGLE TASK
 	if reAddTask.MatchString(lower) {
-		return addSingleTask(board, opMsg, text, activeTeam, personas, skills, devices)
+		return addSingleTask(board, opMsg, text, activeTeam, personas, skills, devices, opts.SimMode)
 	}
 
 	// 12. DEFAULT: MID-FLIGHT STEERING
@@ -1470,6 +1512,7 @@ func createAndDecomposeGoal(
 	personas []domain.PersonaProfile,
 	skills []domain.Skill,
 	devices []domain.ClientDevice,
+	simMode bool,
 ) Result {
 	title := strings.TrimSpace(regexp.MustCompile(`(?i)^(please\s+)?(create a goal to|new goal:?|launch goal:?|start a goal to|draft a new|plan a new|build|implement)\s+`).ReplaceAllString(text, ""))
 	if title == "" {
@@ -1480,6 +1523,152 @@ func createAndDecomposeGoal(
 	}
 	title = strings.ToUpper(title[:1]) + title[1:]
 	slug := slugify(title, 26)
+
+	if !simMode {
+		if team == nil || len(team.Members) == 0 {
+			reply := domain.ChatMessage{
+				ID:        uid("chat"),
+				Sender:    "orchestrator",
+				Category:  "workspace",
+				IntentTag: "Team",
+				Timestamp: "Just now",
+				Text:      "No active team with members is configured on this workspace yet. Create a team and add at least one member in Studio → Teams before dispatching work.",
+			}
+			board.ChatMessages = append(board.ChatMessages, opMsg, reply)
+			return Result{Board: board, ToastTitle: "No team configured", ToastDetail: "Open Studio → Teams to add members", ToastTone: "warning"}
+		}
+		firstTarget := resolveDeviceTarget(board, &team.Members[0], devices, text)
+		if firstTarget.DeviceID == "" {
+			reply := domain.ChatMessage{
+				ID:        uid("chat"),
+				Sender:    "orchestrator",
+				Category:  "workspace",
+				IntentTag: "Workspace",
+				Timestamp: "Just now",
+				Text:      "No online device with a shared folder is available. Run `teefd share <path>` and `teefd start` on your machine, then mount the folder in Studio → Devices.",
+			}
+			board.ChatMessages = append(board.ChatMessages, opMsg, reply)
+			return Result{Board: board, ToastTitle: "No mounted device folder", ToastDetail: "Share a folder with teefd and mount it in Studio", ToastTone: "warning"}
+		}
+
+		maxBottom := 60.0
+		frameCount := 0
+		for _, n := range board.Nodes {
+			if n.Y+n.Height > maxBottom {
+				maxBottom = n.Y + n.Height
+			}
+			if n.Type == "frame" {
+				frameCount++
+			}
+		}
+		goalY := 120.0
+		if len(board.Nodes) > 2 {
+			goalY = maxBottom + 76
+		}
+		goalID := uid("goal")
+		frameID := uid("frame")
+		baseX, baseY := 96.0+356.0+90.0, math.Max(60, goalY-68)
+
+		count := len(team.Members)
+		if count > 3 {
+			count = 3
+		}
+		spawned := make([]domain.CanvasNode, 0, count)
+		spawnedIDs := make([]string, 0, count)
+		for idx := 0; idx < count; idx++ {
+			m := team.Members[idx]
+			tgt := resolveDeviceTarget(board, &m, devices, text)
+			if tgt.DeviceID == "" {
+				tgt = firstTarget
+			}
+			eff := m.EffortLevel
+			if eff == "" {
+				eff = "high"
+			}
+			podID := uid("agent")
+			spawnedIDs = append(spawnedIDs, podID)
+			pod := domain.CanvasNode{
+				ID: podID, Type: "agent", MemberID: m.ID, PersonaID: m.PersonaID, PersonaName: findPersonaName(personas, m.PersonaID),
+				Persona: m.Name, RoleLabel: m.Role, Monogram: m.Monogram, AccentHex: m.AccentHex, AvatarURL: m.AvatarURL,
+				CliRuntime: tgt.CliRuntime, Model: m.Model, EffortLevel: eff,
+				DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, m.SkillIDs...),
+				Title: title, Summary: text,
+				Status: "running", ElapsedSeconds: 0, FilesTouched: 0,
+				Steps: []domain.AgentStep{
+					{ID: uid("st"), Label: "Dispatch to " + tgt.DeviceName, Done: false},
+					{ID: uid("st"), Label: "Execute task via " + tgt.CliRuntime, Done: false},
+					{ID: uid("st"), Label: "Verify & complete output", Done: false},
+				},
+				Logs: []string{fmt.Sprintf("Dispatched to %s (%s) via %s", tgt.DeviceName, tgt.WorkingDir, tgt.CliRuntime)},
+				TerminalLines: []domain.TerminalLine{{
+					ID: uid("tl"), Time: clockTime(), Kind: "info",
+					Text: fmt.Sprintf("Dispatching to %s (%s) via %s…", tgt.DeviceName, tgt.WorkingDir, tgt.CliRuntime),
+				}},
+				X: baseX + 34 + float64(idx%2)*388, Y: baseY + 68 + float64(idx/2)*276, Width: 364, Height: 248, ZIndex: 12,
+			}
+			spawned = append(spawned, pod)
+		}
+
+		frameW := 436.0
+		if count > 1 {
+			frameW = 824.0
+		}
+		frameH := 356.0
+		if count > 2 {
+			frameH = 632.0
+		}
+		frameTitle := "Workstream: " + title
+		if len(frameTitle) > 38 {
+			frameTitle = frameTitle[:38]
+		}
+		goalNode := domain.CanvasNode{
+			ID: goalID, Type: "goal", Title: title, Prompt: text, Status: "orchestrating",
+			SpawnedTaskIDs: spawnedIDs, TargetBranch: "workstream/" + slug,
+			X: 96, Y: goalY, Width: 356, Height: 245, ZIndex: 12,
+		}
+		frameNode := domain.CanvasNode{
+			ID: frameID, Type: "frame", Title: frameTitle, PhaseLabel: fmt.Sprintf("%02d", frameCount+1),
+			Tone: "blue", CreatedBy: "orchestrator", X: baseX, Y: baseY, Width: frameW, Height: frameH, ZIndex: 1,
+		}
+		board.Nodes = append(board.Nodes, goalNode, frameNode)
+		board.Nodes = append(board.Nodes, spawned...)
+		for _, pod := range spawned {
+			board.Edges = append(board.Edges, domain.CanvasEdge{ID: uid("edge"), SourceID: goalID, TargetID: pod.ID, Kind: "dependency", Label: pod.RoleLabel})
+		}
+		for _, n := range board.Nodes {
+			if n.Type == "memory" && len(spawned) > 0 {
+				board.Edges = append(board.Edges, domain.CanvasEdge{ID: uid("edge"), SourceID: n.ID, TargetID: spawned[0].ID, Kind: "context"})
+				break
+			}
+		}
+
+		opMsg.Category = "goal"
+		opMsg.GoalID = goalID
+		opMsg.GoalTitle = title
+		actions := []domain.ChatActionRef{{Label: "Goal Card", NodeID: goalID}}
+		for _, pod := range spawned {
+			actions = append(actions, domain.ChatActionRef{Label: pod.Persona + " Pod", NodeID: pod.ID})
+		}
+		reply := domain.ChatMessage{
+			ID: uid("chat"), Sender: "orchestrator", Category: "goal", GoalID: goalID, GoalTitle: title, IntentTag: "Goal", Timestamp: "Just now",
+			Text:    fmt.Sprintf("Dispatched %q to %d %s member(s) on %s (%s). Live output and diffs will appear as your local agent runs.", title, len(spawned), team.Name, firstTarget.DeviceName, firstTarget.WorkingDir),
+			Actions: actions,
+		}
+		board.ChatMessages = append(board.ChatMessages, opMsg, reply)
+		board.Activities = append([]domain.ActivityItem{{
+			ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("dispatched %q", title),
+			Detail: fmt.Sprintf("%d pod(s) on %s", len(spawned), firstTarget.DeviceName), NodeID: goalID, Timestamp: "Just now", Kind: "handoff",
+		}}, board.Activities...)
+		board.UpdatedAt = "Just now"
+		return Result{
+			Board:       board,
+			FocusNodeID: goalID,
+			SpawnedPods: spawned,
+			ToastTitle:  "Goal dispatched",
+			ToastDetail: fmt.Sprintf("%d pod(s) queued on %s", len(spawned), firstTarget.DeviceName),
+			ToastTone:   "success",
+		}
+	}
 
 	maxBottom := 60.0
 	frameCount := 0
@@ -1651,6 +1840,7 @@ func addSingleTask(
 	personas []domain.PersonaProfile,
 	skills []domain.Skill,
 	devices []domain.ClientDevice,
+	simMode bool,
 ) Result {
 	var members []domain.TeamMember
 	if team != nil {
@@ -1658,6 +1848,24 @@ func addSingleTask(
 	}
 	chosen := pickMember(text, members, skills)
 	tgt := resolveDeviceTarget(board, chosen, devices, text)
+	if !simMode {
+		if chosen == nil {
+			reply := domain.ChatMessage{
+				ID: uid("chat"), Sender: "orchestrator", Category: "workspace", IntentTag: "Team", Timestamp: "Just now",
+				Text: "No team members configured yet. Create a team and add a member in Studio → Teams first.",
+			}
+			board.ChatMessages = append(board.ChatMessages, opMsg, reply)
+			return Result{Board: board, ToastTitle: "No team members", ToastDetail: "Add a member in Studio → Teams", ToastTone: "warning"}
+		}
+		if tgt.DeviceID == "" {
+			reply := domain.ChatMessage{
+				ID: uid("chat"), Sender: "orchestrator", Category: "workspace", IntentTag: "Workspace", Timestamp: "Just now",
+				Text: "No online device with a shared folder is mounted. Run `teefd share <path>` and `teefd start`, then mount it in Studio → Devices.",
+			}
+			board.ChatMessages = append(board.ChatMessages, opMsg, reply)
+			return Result{Board: board, ToastTitle: "No mounted device folder", ToastDetail: "Mount a shared folder in Studio → Devices", ToastTone: "warning"}
+		}
+	}
 	effort := parseEffort(strings.ToLower(text))
 	if effort == "" && chosen != nil {
 		effort = chosen.EffortLevel
@@ -1703,21 +1911,35 @@ func addSingleTask(
 	if chosen != nil {
 		name, role, mono, hex, avURL, model, pid, mid, skIDs = chosen.Name, chosen.Role, chosen.Monogram, chosen.AccentHex, chosen.AvatarURL, chosen.Model, chosen.PersonaID, chosen.ID, chosen.SkillIDs
 	}
+	summary := text
+	elapsed := 0
+	filesTouched := 0
+	steps := []domain.AgentStep{
+		{ID: uid("st"), Label: "Dispatch to " + tgt.DeviceName, Done: false},
+		{ID: uid("st"), Label: "Execute: " + title, Done: false},
+		{ID: uid("st"), Label: "Verify & complete output", Done: false},
+	}
+	termText := fmt.Sprintf("Dispatching to %s (%s) via %s…", tgt.DeviceName, tgt.WorkingDir, cli)
+	termKind := "info"
+	if simMode {
+		summary = fmt.Sprintf("Dispatched to %s (%s) via %s (--effort %s).", tgt.DeviceName, tgt.WorkingDir, cli, effort)
+		elapsed = 2
+		filesTouched = 1
+		steps[0].Done = true
+		termText = fmt.Sprintf("[%s] $ %s --effort %s --dir %s", tgt.DeviceName, cliCommandPrefix(cli), effort, tgt.WorkingDir)
+		termKind = "cmd"
+	}
 	pod := domain.CanvasNode{
 		ID: agentID, Type: "agent", MemberID: mid, PersonaID: pid, PersonaName: findPersonaName(personas, pid),
 		Persona: name, RoleLabel: role, Monogram: mono, AccentHex: hex, AvatarURL: avURL, CliRuntime: cli, Model: model, EffortLevel: effort,
 		DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: skIDs,
-		Title: title, Summary: fmt.Sprintf("Dispatched to %s (%s) via %s (--effort %s).", tgt.DeviceName, tgt.WorkingDir, cli, effort),
-		Status: "running", ElapsedSeconds: 2, FilesTouched: 1,
-		Steps: []domain.AgentStep{
-			{ID: uid("st"), Label: "Inspect mounted files & Shared Memory", Done: true},
-			{ID: uid("st"), Label: "Execute: " + title, Done: false},
-			{ID: uid("st"), Label: "Stage output for downstream verification", Done: false},
-		},
-		Logs: []string{fmt.Sprintf("Connected to %s · %s (--effort %s)", tgt.DeviceName, cli, effort), "Working dir: " + tgt.WorkingDir},
+		Title: title, Summary: summary,
+		Status: "running", ElapsedSeconds: elapsed, FilesTouched: filesTouched,
+		Steps: steps,
+		Logs:  []string{fmt.Sprintf("Dispatched to %s · %s (%s)", tgt.DeviceName, cli, effort), "Working dir: " + tgt.WorkingDir},
 		TerminalLines: []domain.TerminalLine{{
-			ID: uid("tl"), Time: clockTime(), Kind: "cmd",
-			Text: fmt.Sprintf("[%s] $ %s --effort %s --dir %s", tgt.DeviceName, cliCommandPrefix(cli), effort, tgt.WorkingDir),
+			ID: uid("tl"), Time: clockTime(), Kind: termKind,
+			Text: termText,
 		}},
 		X: x, Y: y, Width: 372, Height: 248, ZIndex: 14,
 	}

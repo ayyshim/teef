@@ -91,3 +91,47 @@ func TestDisbandTaskMidFlight(t *testing.T) {
 		}
 	}
 }
+
+func TestRealModeDoesNotFabricateFakeDiffOrMisrouteAddEngineer(t *testing.T) {
+	board := store.CreateBlankBoard("Main Workspace", "team-1")
+	board.MountedDirectories = []domain.MountedDirectory{{DeviceID: "dev-1", DirectoryID: "dir-1"}}
+	teams := []domain.AgentTeam{{
+		ID:     "team-1",
+		Name:   "Core",
+		Domain: "Engineering",
+		Members: []domain.TeamMember{{
+			ID: "mem-1", Name: "Ada", Role: "Go Backend Engineer", Monogram: "AD", AccentHex: "#E05A47",
+			CliRuntime: "Antigravity CLI", Model: "gemini-2.5-pro", EffortLevel: "high", Autonomy: "ask_risky",
+		}},
+	}}
+	devices := []domain.ClientDevice{{
+		ID: "dev-1", Name: "MacBook", Status: "online", InstalledClis: []string{"Antigravity CLI"},
+		Directories: []domain.DeviceDirectory{{ID: "dir-1", Path: "/tmp/repo", RepoName: "repo"}},
+	}}
+
+	// 1. "Add a senior Go backend engineer" adds a team member instead of creating a fake goal/handler.go diff
+	resAdd := ProcessMessage(board, "Add a senior Go backend engineer named Max", teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
+	if resAdd.UpdatedTeams == nil || len(resAdd.UpdatedTeams[0].Members) != 2 {
+		t.Fatalf("expected member added to team, got UpdatedTeams=%+v", resAdd.UpdatedTeams)
+	}
+	if len(resAdd.Board.Nodes) != 0 {
+		t.Fatalf("expected 0 nodes created when adding a member, got %d", len(resAdd.Board.Nodes))
+	}
+
+	// 2. Real goal dispatch spawns 1 pod (no fake handler.go diff, no fake inbox gate) with real prompt
+	resGoal := ProcessMessage(board, "Implement health check endpoint", teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
+	if len(resGoal.SpawnedPods) != 1 {
+		t.Fatalf("expected 1 real pod matching 1 team member, got %d", len(resGoal.SpawnedPods))
+	}
+	if resGoal.SpawnedPods[0].Summary != "Implement health check endpoint" {
+		t.Fatalf("expected real prompt in pod Summary, got %q", resGoal.SpawnedPods[0].Summary)
+	}
+	if len(resGoal.Board.InboxItems) != 0 {
+		t.Fatalf("expected 0 fake inbox items in non-sim mode, got %d", len(resGoal.Board.InboxItems))
+	}
+	for _, n := range resGoal.Board.Nodes {
+		if n.Type == "diff" {
+			t.Fatalf("unexpected fabricated diff node %q in non-sim mode", n.FilePath)
+		}
+	}
+}

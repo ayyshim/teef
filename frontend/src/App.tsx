@@ -443,6 +443,7 @@ export default function App() {
           personas={store.personas}
           skills={store.skills}
           devices={store.devices}
+          simMode={store.simMode}
           mountedRepoLabels={mountedRepoLabels}
           goals={drawerGoals}
           chatMessages={activeBoard.chatMessages ?? []}

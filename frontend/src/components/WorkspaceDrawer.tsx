@@ -53,6 +53,7 @@ interface WorkspaceDrawerProps {
   personas: PersonaProfile[];
   skills: Skill[];
   devices: ClientDevice[];
+  simMode?: boolean;
   mountedRepoLabels: string[];
   goals: DrawerGoalOption[];
   chatMessages: ChatMessage[];
@@ -89,6 +90,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   personas,
   skills,
   devices,
+  simMode,
   mountedRepoLabels,
   goals,
   chatMessages,
@@ -173,8 +175,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   }, [chatMessages, chatFilter, goalFilterId]);
 
   const contextSuggestions = useMemo(
-    () => computeContextAwareSuggestions(board, activeTeam, personas, skills, devices),
-    [board, activeTeam, personas, skills, devices]
+    () => computeContextAwareSuggestions(board, activeTeam, personas, skills, devices, Boolean(simMode)),
+    [board, activeTeam, personas, skills, devices, simMode]
   );
 
   if (!open) return null;

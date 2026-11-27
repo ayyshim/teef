@@ -20,6 +20,7 @@ func ComputeContextAwareSuggestions(
 	personas []domain.PersonaProfile,
 	skills []domain.Skill,
 	devices []domain.ClientDevice,
+	simMode bool,
 ) domain.SuggestionsResponse {
 	var goals, agents, diffs []domain.CanvasNode
 	for _, n := range board.Nodes {
@@ -248,19 +249,10 @@ func ComputeContextAwareSuggestions(
 				ID: "act-disband-goal", Label: "Disband active goal", Prompt: fmt.Sprintf("Disband goal %q mid-flight", g.Title), Kind: "disband",
 			})
 		}
-	} else if activeTeam != nil {
-		hasOnlineDevice := false
-		for _, d := range devices {
-			if d.Status != "offline" {
-				hasOnlineDevice = true
-				break
-			}
-		}
-		if hasOnlineDevice {
-			actions = append(actions, domain.ContextActionSuggestion{
-				ID: "act-new-goal", Label: "Launch new goal", Prompt: "Create a new goal for " + activeTeam.Name, Kind: "steer",
-			})
-		}
+	} else if simMode && activeTeam != nil {
+		actions = append(actions, domain.ContextActionSuggestion{
+			ID: "act-new-goal", Label: "Launch new goal", Prompt: "Create a new goal for " + activeTeam.Name, Kind: "steer",
+		})
 	}
 
 	if len(actions) > 4 {
