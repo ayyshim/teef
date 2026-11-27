@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: reef
+      POSTGRES_PASSWORD: reef
+      POSTGRES_DB: reef
+    ports:
+      - "5439:5432"
+    volumes:
+      - teef_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reef -d reef"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6389:6379"
+
+  teef:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TEEF_ADDR: ":8080"
+      TEEF_PUBLIC_URL: "http://localhost:8080"
+      DATABASE_URL: "postgres://reef:reef@postgres:5432/reef?sslmode=disable"
+    ports:
+      - "8080:8080"
+
+volumes:
+  teef_pgdata:

@@ -1,6 +1,7 @@
 node_modules/
 build/
-dist/
+/dist/
+frontend/dist/
 coverage/
 .DS_Store
 *.log
@@ -8,4 +9,4 @@ coverage/
 !.env.example
 bin/
 backend/webdist/dist/*
-!backend/webdist/dist/index.html
+!backend/webdist/dist/.gitkeep
