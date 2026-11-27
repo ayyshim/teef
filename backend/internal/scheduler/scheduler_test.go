@@ -184,3 +184,56 @@ func TestHandleJobCompletedPersistsSummarySessionAndUnblocksDownstream(t *testin
 		t.Fatalf("expected pod-2 completion + Goal complete wrap-up messages, got %d messages: %+v", len(board.ChatMessages), board.ChatMessages)
 	}
 }
+
+func TestDiffProducedOnlyShowsArtifactsDocsPlansAndReviewsOnCanvas(t *testing.T) {
+	st := newTestStore(t, domain.WorkspaceSnapshot{
+		Boards: []domain.Board{{
+			ID:   "ws-1",
+			Name: "Main",
+			Nodes: []domain.CanvasNode{
+				{ID: "pod-1", Type: "agent", Persona: "Ada", RoleLabel: "Backend", Title: "Refactor & Document", Status: "running"},
+			},
+		}},
+	})
+	sc := New(st, ws.NewHub(), false)
+
+	// 1. Regular code file edit -> tracked on pod.ModifiedFiles, NO canvas diff card created
+	codeDiff, _ := json.Marshal(protocol.DiffProducedPayload{
+		FilePath: "backend/internal/api/server.go",
+		Language: "go",
+		Lines:    []domain.DiffLine{{ID: "l1", Type: "add", LineNumber: 10, Content: "// ok"}},
+	})
+	sc.HandleDeviceFrame("dev-1", protocol.DeviceFrame{
+		Type: protocol.FrameDiffProduced, WorkspaceID: "ws-1", NodeID: "pod-1", Payload: codeDiff,
+	})
+
+	board, _ := st.GetBoard("ws-1")
+	if len(board.Nodes) != 1 {
+		t.Fatalf("expected no canvas card for code file server.go, got %d nodes", len(board.Nodes))
+	}
+	if board.Nodes[0].FilesTouched != 1 || len(board.Nodes[0].ModifiedFiles) != 1 || board.Nodes[0].ModifiedFiles[0] != "backend/internal/api/server.go" {
+		t.Fatalf("expected server.go tracked on pod.ModifiedFiles, got %+v", board.Nodes[0])
+	}
+
+	// 2. Plan / documentation / review artifact -> shown on canvas as ready (approved, no mandatory gate)
+	docDiff, _ := json.Marshal(protocol.DiffProducedPayload{
+		FilePath: "docs/migration_plan.md",
+		Language: "markdown",
+		Lines:    []domain.DiffLine{{ID: "l2", Type: "add", LineNumber: 1, Content: "# Migration Plan"}},
+	})
+	sc.HandleDeviceFrame("dev-1", protocol.DeviceFrame{
+		Type: protocol.FrameDiffProduced, WorkspaceID: "ws-1", NodeID: "pod-1", Payload: docDiff,
+	})
+
+	board, _ = st.GetBoard("ws-1")
+	if len(board.Nodes) != 2 {
+		t.Fatalf("expected artifact canvas card for docs/migration_plan.md, got %d nodes", len(board.Nodes))
+	}
+	card := board.Nodes[1]
+	if card.Type != "diff" || card.ReviewStatus != "approved" || !strings.Contains(card.Summary, "Plan") {
+		t.Fatalf("expected ready Plan artifact card (no mandatory approval), got %+v", card)
+	}
+	if board.Nodes[0].FilesTouched != 2 {
+		t.Fatalf("expected pod.FilesTouched=2 unique files, got %d", board.Nodes[0].FilesTouched)
+	}
+}

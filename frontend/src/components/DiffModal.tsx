@@ -198,48 +198,47 @@ export const DiffModal: React.FC<DiffModalProps> = ({
               </div>
             </form>
 
-            {/* Footer Gate Decision */}
+            {/* Footer Revision / Status Controls */}
             <div className="pt-3 border-t border-[#ECEAE3] dark:border-[#232A38] space-y-2.5">
-              {diff.reviewStatus === 'approved' ? (
+              {diff.reviewStatus === 'approved' && (
                 <div className="flex items-center gap-2 text-xs font-medium text-[#16A34A] dark:text-[#4ADE80]">
                   <CheckCircle2 className="w-4 h-4" />
-                  Approved and ready for downstream release gate
+                  Artifact ready (no approval required)
                 </div>
-              ) : (
-                <>
-                  <input
-                    value={revisionNote}
-                    onChange={(e) => setRevisionNote(e.target.value)}
-                    placeholder="Optional revision guidance for agent..."
-                    className="w-full text-xs px-3 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#E05A47]"
-                  />
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRequestChanges(diff.id, revisionNote);
-                        setRevisionNote('');
-                        onClose();
-                      }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#E5E2D9] dark:border-[#2C3547] text-xs font-medium text-[#14171F] dark:text-[#E2E8F0] hover:border-[#DC2626] hover:text-[#DC2626] transition-colors cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Request Changes
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onApprove(diff.id);
-                        onClose();
-                      }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-medium transition-colors cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      Approve Diff
-                    </button>
-                  </div>
-                </>
               )}
+              <input
+                value={revisionNote}
+                onChange={(e) => setRevisionNote(e.target.value)}
+                placeholder="Optional revision guidance for agent..."
+                className="w-full text-xs px-3 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#E05A47]"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRequestChanges(diff.id, revisionNote);
+                    setRevisionNote('');
+                    onClose();
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#E5E2D9] dark:border-[#2C3547] text-xs font-medium text-[#14171F] dark:text-[#E2E8F0] hover:border-[#DC2626] hover:text-[#DC2626] transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Request Changes
+                </button>
+                {diff.reviewStatus !== 'approved' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApprove(diff.id);
+                      onClose();
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Approve
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

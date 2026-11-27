@@ -193,9 +193,17 @@ func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNo
 			continue
 		}
 		seenUpstream[e.SourceID] = true
+		seenFiles := make(map[string]bool)
 		var diffPaths []string
+		for _, f := range src.ModifiedFiles {
+			if f != "" && !seenFiles[f] {
+				seenFiles[f] = true
+				diffPaths = append(diffPaths, f)
+			}
+		}
 		for _, n := range board.Nodes {
-			if n.Type == "diff" && n.SourceAgentID == src.ID && n.FilePath != "" {
+			if n.Type == "diff" && n.SourceAgentID == src.ID && n.FilePath != "" && !seenFiles[n.FilePath] {
+				seenFiles[n.FilePath] = true
 				diffPaths = append(diffPaths, n.FilePath)
 			}
 		}
@@ -555,10 +563,31 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					srcAgent = &b.Nodes[i]
-					b.Nodes[i].FilesTouched++
+					alreadyTracked := false
+					for _, mf := range b.Nodes[i].ModifiedFiles {
+						if mf == p.FilePath {
+							alreadyTracked = true
+							break
+						}
+					}
+					if !alreadyTracked && p.FilePath != "" {
+						b.Nodes[i].ModifiedFiles = append(b.Nodes[i].ModifiedFiles, p.FilePath)
+					}
+					b.Nodes[i].FilesTouched = len(b.Nodes[i].ModifiedFiles)
+					if b.Nodes[i].FilesTouched == 0 {
+						b.Nodes[i].FilesTouched = 1
+					}
 					break
 				}
 			}
+
+			// Keep canvas clean: only show artifacts, documentation, plans, specs, or reviews as canvas cards.
+			// Regular code edits stay tracked cleanly on the pod's ModifiedFiles without requiring per-file approval.
+			artifactKind, showOnCanvas := classifyCanvasArtifact(p.FilePath)
+			if !showOnCanvas {
+				return nil
+			}
+
 			devName := ""
 			for _, d := range snap.Devices {
 				if d.ID == deviceID {
@@ -566,12 +595,15 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					break
 				}
 			}
-			// Update existing diff card for same source+filePath or create a new one
+			summary := fmt.Sprintf("%s · %s", artifactKind, p.FilePath)
+			// Update existing artifact card for same source+filePath or create a new one (ready immediately, no approval gate)
 			for i := range b.Nodes {
 				if b.Nodes[i].Type == "diff" && b.Nodes[i].SourceAgentID == frame.NodeID && b.Nodes[i].FilePath == p.FilePath {
 					b.Nodes[i].Lines = p.Lines
-					b.Nodes[i].Summary = p.Summary
-					b.Nodes[i].ReviewStatus = "pending"
+					b.Nodes[i].Summary = summary
+					if b.Nodes[i].ReviewStatus != "changes_requested" {
+						b.Nodes[i].ReviewStatus = "approved"
+					}
 					return nil
 				}
 			}
@@ -584,19 +616,19 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 				author = srcAgent.Persona
 			}
 			b.Nodes = append(b.Nodes, domain.CanvasNode{
-				ID: diffID, Type: "diff", FilePath: p.FilePath, Language: p.Language, Summary: p.Summary,
+				ID: diffID, Type: "diff", FilePath: p.FilePath, Language: p.Language, Summary: summary,
 				AuthorAgent: author, DeviceName: devName, WorkingDir: p.WorkingDir, SourceAgentID: frame.NodeID,
-				ReviewStatus: "pending", X: x, Y: y, Width: 392, Height: 320, ZIndex: 12,
+				ReviewStatus: "approved", X: x, Y: y, Width: 392, Height: 320, ZIndex: 12,
 				Lines: p.Lines, Comments: []domain.DiffComment{},
 			})
 			b.Edges = append(b.Edges, domain.CanvasEdge{
-				ID: uid("edge"), SourceID: frame.NodeID, TargetID: diffID, Kind: "produces", Label: "Diff",
+				ID: uid("edge"), SourceID: frame.NodeID, TargetID: diffID, Kind: "produces", Label: artifactKind,
 			})
 			b.Activities = append([]domain.ActivityItem{{
-				ID: uid("act"), Actor: author, Action: "staged diff for " + p.FilePath,
-				Detail: p.Summary, NodeID: diffID, Timestamp: "Just now", Kind: "diff",
+				ID: uid("act"), Actor: author, Action: fmt.Sprintf("produced %s %s", strings.ToLower(artifactKind), p.FilePath),
+				Detail: summary, NodeID: diffID, Timestamp: "Just now", Kind: "diff",
 			}}, b.Activities...)
-			emitPodDiffCreatedNotice(b, srcAgent, diffID, p.FilePath, p.Lines)
+			emitPodArtifactCreatedNotice(b, srcAgent, diffID, artifactKind, p.FilePath, p.Lines)
 			return nil
 		})
 		if err == nil {

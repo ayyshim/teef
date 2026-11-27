@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentNode, Skill } from '../types/board';
+import { ChatMarkdown } from './ChatMarkdown';
 import { MemberAvatar } from './MemberAvatar';
 
 interface AgentInspectorModalProps {
@@ -171,14 +172,33 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
             </div>
           )}
 
+          {/* Modified Files */}
+          {agent.modifiedFiles && agent.modifiedFiles.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                Modified Files ({agent.modifiedFiles.length})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {agent.modifiedFiles.map((p) => (
+                  <span
+                    key={p}
+                    className="px-2 py-0.5 rounded-md bg-[#ECFDF5] dark:bg-[#11241B] border border-[#16A34A]/25 font-mono text-[11px] text-[#15803D] dark:text-[#86EFAC]"
+                  >
+                    {p}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Final Result Summary */}
           {agent.resultSummary && (
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-[#5B6270] dark:text-[#94A0B8]">
                 Result Summary
               </div>
-              <div className="p-3.5 rounded-xl bg-[#F7F6F2] dark:bg-[#10141C] border border-[#E5E2D9] dark:border-[#283040] text-xs text-[#14171F] dark:text-[#E2E8F0] whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
-                {agent.resultSummary}
+              <div className="p-3.5 rounded-xl bg-[#F7F6F2] dark:bg-[#10141C] border border-[#E5E2D9] dark:border-[#283040] text-xs text-[#14171F] dark:text-[#E2E8F0] leading-relaxed max-h-48 overflow-y-auto">
+                <ChatMarkdown text={agent.resultSummary} />
               </div>
             </div>
           )}

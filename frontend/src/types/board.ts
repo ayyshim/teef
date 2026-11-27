@@ -211,6 +211,7 @@ export interface AgentNode extends BaseNode {
   sessionId?: string;
   resultSummary?: string;
   ownedPaths?: string[];
+  modifiedFiles?: string[];
 }
 
 export interface DiffLine {

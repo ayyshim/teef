@@ -2,11 +2,78 @@ package scheduler
 
 import (
 	"fmt"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
 )
+
+// classifyCanvasArtifact decides whether a modified file should appear as a visual output card on the canvas.
+// Only meaningful deliverables (artifacts, documentation, plans, specs/design docs, reviews/audits/reports) are
+// shown on the canvas; regular source code edits stay tracked cleanly on the pod without cluttering the board.
+func classifyCanvasArtifact(filePath string) (string, bool) {
+	p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(filePath)))
+	if p == "" {
+		return "", false
+	}
+	base := path.Base(p)
+	ext := path.Ext(base)
+	segments := strings.Split(p, "/")
+
+	// Check parent directories first
+	for _, seg := range segments[:max(0, len(segments)-1)] {
+		switch seg {
+		case "plans", "plan", "planning", "roadmaps":
+			return "Plan", true
+		case "reviews", "review", "audits", "audit", "reports", "report":
+			return "Review", true
+		case "specs", "spec", "design", "architecture", "adr", "adrs", "rfc", "rfcs":
+			return "Design / Spec", true
+		case "artifacts", "artifact", "deliverables", "outputs", "output", "briefs":
+			return "Artifact", true
+		case "docs", "doc", "documentation":
+			return classifyDocFilename(base), true
+		}
+	}
+
+	// Check documentation / diagram / writing extensions anywhere in repo
+	switch ext {
+	case ".md", ".mdx", ".rst", ".adoc", ".fountain", ".mmd", ".mermaid":
+		return classifyDocFilename(base), true
+	case ".txt":
+		if strings.Contains(base, "plan") || strings.Contains(base, "review") ||
+			strings.Contains(base, "report") || strings.Contains(base, "audit") ||
+			strings.Contains(base, "summary") || strings.Contains(base, "spec") ||
+			strings.Contains(base, "design") || strings.Contains(base, "notes") ||
+			strings.Contains(base, "brief") {
+			return classifyDocFilename(base), true
+		}
+	}
+	return "", false
+}
+
+func classifyDocFilename(lowerBase string) string {
+	switch {
+	case strings.Contains(lowerBase, "plan") || strings.Contains(lowerBase, "roadmap") ||
+		strings.Contains(lowerBase, "proposal") || strings.Contains(lowerBase, "milestone"):
+		return "Plan"
+	case strings.Contains(lowerBase, "review") || strings.Contains(lowerBase, "audit") ||
+		strings.Contains(lowerBase, "report") || strings.Contains(lowerBase, "retro") ||
+		strings.Contains(lowerBase, "postmortem") || strings.Contains(lowerBase, "checklist"):
+		return "Review"
+	case strings.Contains(lowerBase, "design") || strings.Contains(lowerBase, "spec") ||
+		strings.Contains(lowerBase, "arch") || strings.Contains(lowerBase, "rfc") ||
+		strings.Contains(lowerBase, "adr") || strings.Contains(lowerBase, "system"):
+		return "Design / Spec"
+	case strings.HasSuffix(lowerBase, ".mmd") || strings.HasSuffix(lowerBase, ".mermaid") ||
+		strings.HasSuffix(lowerBase, ".fountain"):
+		return "Artifact"
+	default:
+		return "Documentation"
+	}
+}
 
 func formatElapsed(sec int) string {
 	if sec <= 0 {
@@ -99,7 +166,7 @@ func recentPodTerminalTrace(pod domain.CanvasNode, max int) []string {
 	return out
 }
 
-func emitPodDiffCreatedNotice(b *domain.Board, pod *domain.CanvasNode, diffID, filePath string, lines []domain.DiffLine) {
+func emitPodArtifactCreatedNotice(b *domain.Board, pod *domain.CanvasNode, diffID, artifactKind, filePath string, lines []domain.DiffLine) {
 	if pod == nil || filePath == "" {
 		return
 	}
@@ -112,10 +179,10 @@ func emitPodDiffCreatedNotice(b *domain.Board, pod *domain.CanvasNode, diffID, f
 			removed++
 		}
 	}
-	text := fmt.Sprintf("%s (%s) staged changes in `%s` (+%d / -%d lines) while working on \"%s\".",
-		pod.Persona, pod.RoleLabel, filePath, added, removed, pod.Title)
+	text := fmt.Sprintf("%s (%s) produced **%s** `%s` (+%d / -%d lines) for \"%s\".",
+		pod.Persona, pod.RoleLabel, artifactKind, filePath, added, removed, pod.Title)
 	actions := []domain.ChatActionRef{
-		{Label: "Diff: " + filePath, NodeID: diffID},
+		{Label: artifactKind + ": " + path.Base(filePath), NodeID: diffID},
 		{Label: pod.Persona + " Pod", NodeID: pod.ID},
 	}
 	appendOrchestratorNotice(b, pod, nil, "Task", text, actions, nil)
@@ -124,14 +191,24 @@ func emitPodDiffCreatedNotice(b *domain.Board, pod *domain.CanvasNode, diffID, f
 func emitPodCompletedNotices(b *domain.Board, completedPod domain.CanvasNode, unblocked []domain.CanvasNode, newlyCompletedGoals []domain.CanvasNode) {
 	goal := findParentGoal(b, completedPod.ID)
 
-	// Collect diffs produced by this pod
+	// Collect canvas artifacts produced by this pod and all modified files
 	var diffActions []domain.ChatActionRef
-	var diffPaths []string
+	seenFiles := make(map[string]bool)
+	var allFiles []string
+	for _, f := range completedPod.ModifiedFiles {
+		if f != "" && !seenFiles[f] {
+			seenFiles[f] = true
+			allFiles = append(allFiles, f)
+		}
+	}
 	for _, n := range b.Nodes {
 		if n.Type == "diff" && n.SourceAgentID == completedPod.ID && n.FilePath != "" {
-			diffPaths = append(diffPaths, n.FilePath)
+			if !seenFiles[n.FilePath] {
+				seenFiles[n.FilePath] = true
+				allFiles = append(allFiles, n.FilePath)
+			}
 			if len(diffActions) < 3 {
-				diffActions = append(diffActions, domain.ChatActionRef{Label: n.FilePath, NodeID: n.ID})
+				diffActions = append(diffActions, domain.ChatActionRef{Label: path.Base(n.FilePath), NodeID: n.ID})
 			}
 		}
 	}
@@ -144,8 +221,14 @@ func emitPodCompletedNotices(b *domain.Board, completedPod domain.CanvasNode, un
 	fmt.Fprintf(&sb, "**%s** (%s) completed **\"%s\"** in %s%s.",
 		completedPod.Persona, completedPod.RoleLabel, completedPod.Title, formatElapsed(completedPod.ElapsedSeconds), estNote)
 
-	if len(diffPaths) > 0 {
-		fmt.Fprintf(&sb, "\nFiles modified: %s", strings.Join(diffPaths, ", "))
+	if len(allFiles) > 0 {
+		shown := allFiles
+		extra := ""
+		if len(shown) > 6 {
+			extra = fmt.Sprintf(" (+%d more)", len(shown)-6)
+			shown = shown[:6]
+		}
+		fmt.Fprintf(&sb, "\nFiles modified (%d): %s%s", len(allFiles), strings.Join(shown, ", "), extra)
 	}
 
 	if sum := strings.TrimSpace(completedPod.ResultSummary); sum != "" {
@@ -254,12 +337,12 @@ func emitGoalCompletedWrapUp(b *domain.Board, g domain.CanvasNode) {
 		if n.Type == "diff" && podIDSet[n.SourceAgentID] {
 			totalDiffs++
 			if len(actions) < 5 {
-				actions = append(actions, domain.ChatActionRef{Label: "Diff: " + n.FilePath, NodeID: n.ID})
+				actions = append(actions, domain.ChatActionRef{Label: path.Base(n.FilePath), NodeID: n.ID})
 			}
 		}
 	}
 	if totalDiffs > 0 {
-		fmt.Fprintf(&sb, "\n\n%d diff card(s) ready for review. Say `approve all` or `close goal` when ready to archive.", totalDiffs)
+		fmt.Fprintf(&sb, "\n\n%d deliverable artifact(s) posted on the canvas. Say `close goal` to archive or `clear canvas` when done.", totalDiffs)
 	} else {
 		sb.WriteString("\n\nSay `close goal` to archive this workstream or `clear canvas` to reset.")
 	}

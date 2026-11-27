@@ -205,6 +205,7 @@ type CanvasNode struct {
 	SessionID        string         `json:"sessionId,omitempty"`
 	ResultSummary    string         `json:"resultSummary,omitempty"`
 	OwnedPaths       []string       `json:"ownedPaths,omitempty"`
+	ModifiedFiles    []string       `json:"modifiedFiles,omitempty"`
 
 	// Diff fields
 	FilePath      string        `json:"filePath,omitempty"`

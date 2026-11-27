@@ -39,10 +39,10 @@ export const DiffNodeView: React.FC<DiffNodeViewProps> = ({
 
   const statusLabel =
     node.reviewStatus === 'approved'
-      ? { text: 'Approved', color: 'text-[#16A34A] dark:text-[#4ADE80]' }
+      ? { text: 'Output', color: 'text-[#0D9488] dark:text-[#2DD4BF]' }
       : node.reviewStatus === 'changes_requested'
-        ? { text: 'Changes requested', color: 'text-[#DC2626] dark:text-[#F87171]' }
-        : { text: 'Pending review', color: 'text-[#D97706] dark:text-[#FBBF24]' };
+        ? { text: 'Revision requested', color: 'text-[#DC2626] dark:text-[#F87171]' }
+        : { text: 'Review', color: 'text-[#D97706] dark:text-[#FBBF24]' };
 
   const handleSubmitComment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,28 +228,26 @@ export const DiffNodeView: React.FC<DiffNodeViewProps> = ({
         </button>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onRequestChanges()}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E5E2D9] dark:border-[#2C3547] text-xs font-medium text-[#5B6270] dark:text-[#CBD5E1] hover:border-[#DC2626] hover:text-[#DC2626] dark:hover:text-[#F87171] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Revise
+          </button>
           {node.reviewStatus !== 'approved' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => onRequestChanges()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E5E2D9] dark:border-[#2C3547] text-xs font-medium text-[#5B6270] dark:text-[#CBD5E1] hover:border-[#DC2626] hover:text-[#DC2626] dark:hover:text-[#F87171] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Revise
-              </button>
-              <button
-                type="button"
-                onClick={onApprove}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Check className="w-3 h-3" />
-                Approve
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={onApprove}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Check className="w-3 h-3" />
+              Approve
+            </button>
           ) : (
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[#16A34A] dark:text-[#4ADE80] whitespace-nowrap">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Ready to merge
+              <CheckCircle2 className="w-3.5 h-3.5" /> Ready
             </span>
           )}
         </div>
