@@ -32,7 +32,7 @@ type Endpoints struct {
 func DefaultConfig() Config {
 	return Config{
 		EnablePostgres: true,
-		EnableRedis:    false,
+		EnableRedis:    true,
 		PostgresPort:   5439,
 		RedisPort:      6389,
 		PostgresUser:   "teef",

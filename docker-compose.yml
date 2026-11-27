@@ -28,6 +28,7 @@ services:
     environment:
       TEEF_ADDR: ":8080"
       TEEF_PUBLIC_URL: "http://localhost:8080"
+      TEEF_NO_SIDECAR: "true"
       DATABASE_URL: "postgres://teef:teef@postgres:5432/teef?sslmode=disable"
     ports:
       - "8080:8080"

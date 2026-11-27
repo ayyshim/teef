@@ -17,6 +17,9 @@ import (
 
 	"github.com/ayyshim/teef/backend/internal/daemon"
 	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/proc"
+	"github.com/ayyshim/teef/backend/internal/updater"
+	"github.com/ayyshim/teef/backend/internal/version"
 	"github.com/google/uuid"
 )
 
@@ -37,8 +40,16 @@ func main() {
 		cmdUnshare(args)
 	case "start":
 		cmdStart(args)
+	case "stop":
+		cmdStop(args)
+	case "logs":
+		cmdLogs(args)
 	case "status":
 		cmdStatus(args)
+	case "update":
+		cmdUpdate(args)
+	case "version":
+		fmt.Println(version.Summary("teefd"))
 	default:
 		usage()
 		os.Exit(1)
@@ -52,8 +63,20 @@ Usage:
   teefd pair --hub <url> --token <code> [--name <label>] [--config <path>]
   teefd share <path> [--label <name>] [--stack <summary>] [--config <path>]
   teefd unshare <path> [--config <path>]
-  teefd start [--config <path>]
-  teefd status [--config <path>]`)
+  teefd start [--foreground] [--config <path>]   Start daemon (detached by default)
+  teefd stop [--config <path>]                   Stop detached daemon
+  teefd logs [-n 80] [--config <path>]           Show daemon logs
+  teefd status [--config <path>]                 Show pairing, CLIs, and daemon status
+  teefd update [--version <VERSION>]             Self-update teefd binary
+  teefd version                                  Print binary version`)
+}
+
+func daemonProcPaths(cfgPath string) (pidFile, logFile string) {
+	if cfgPath == "" || cfgPath == daemon.DefaultConfigPath() {
+		return proc.DefaultPaths("teefd")
+	}
+	base := strings.TrimSuffix(cfgPath, filepath.Ext(cfgPath))
+	return base + ".pid", base + ".log"
 }
 
 func cmdPair(args []string) {
@@ -212,6 +235,7 @@ func cmdUnshare(args []string) {
 func cmdStart(args []string) {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
+	foreground := fs.Bool("foreground", false, "Run in foreground instead of detached background mode")
 	_ = fs.Parse(args)
 
 	cfg, err := daemon.LoadConfig(*cfgPath)
@@ -222,6 +246,24 @@ func cmdStart(args []string) {
 		log.Fatalf("[teefd] device not paired yet — run `teefd pair --hub <url> --token <code>` first")
 	}
 
+	pidFile, logFile := daemonProcPaths(*cfgPath)
+	if !*foreground {
+		childArgs := append([]string{"start", "--foreground"}, args...)
+		pid, err := proc.SpawnDetached(pidFile, logFile, childArgs)
+		if err != nil {
+			log.Fatalf("[teefd] failed to start detached: %v", err)
+		}
+		fmt.Printf("teefd started in detached mode (pid=%d)\n", pid)
+		fmt.Printf("  Device: %s (%s)\n", cfg.DeviceName, cfg.DeviceID)
+		fmt.Printf("  Hub:    %s\n", cfg.HubURL)
+		fmt.Printf("  Logs:   %s\n", logFile)
+		fmt.Printf("  Stop:   teefd stop\n")
+		return
+	}
+
+	_ = proc.WritePID(pidFile)
+	defer proc.RemovePID(pidFile)
+
 	adapters := daemon.BuiltinAdapters(daemon.LoadCustomAdapters(""))
 	tunnel, err := daemon.NewTunnel(cfg, adapters)
 	if err != nil {
@@ -231,10 +273,38 @@ func cmdStart(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("[teefd] starting daemon for %s (hub=%s, sharedDirs=%d)", cfg.DeviceName, cfg.HubURL, len(cfg.SharedDirs))
+	log.Printf("[teefd] %s starting for %s (hub=%s, sharedDirs=%d)", version.Summary("teefd"), cfg.DeviceName, cfg.HubURL, len(cfg.SharedDirs))
 	if err := tunnel.Run(ctx); err != nil {
 		log.Fatalf("[teefd] tunnel stopped with error: %v", err)
 	}
+}
+
+func cmdStop(args []string) {
+	fs := flag.NewFlagSet("stop", flag.ExitOnError)
+	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
+	_ = fs.Parse(args)
+
+	pidFile, _ := daemonProcPaths(*cfgPath)
+	pid, err := proc.Stop(pidFile)
+	if err != nil {
+		fmt.Printf("teefd is not running (%v)\n", err)
+		return
+	}
+	fmt.Printf("Stopped teefd (pid=%d)\n", pid)
+}
+
+func cmdLogs(args []string) {
+	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
+	lines := fs.Int("n", 80, "Number of lines to show")
+	_ = fs.Parse(args)
+
+	_, logFile := daemonProcPaths(*cfgPath)
+	out, err := proc.TailLogs(logFile, *lines)
+	if err != nil {
+		log.Fatalf("[teefd] read logs %s: %v", logFile, err)
+	}
+	fmt.Println(out)
 }
 
 func cmdStatus(args []string) {
@@ -248,7 +318,14 @@ func cmdStatus(args []string) {
 	}
 	adapters := daemon.BuiltinAdapters(daemon.LoadCustomAdapters(""))
 	clis := daemon.DetectInstalledCLIs(adapters)
+	pidFile, logFile := daemonProcPaths(*cfgPath)
 
+	fmt.Println(version.Summary("teefd"))
+	if pid, running := proc.IsRunning(pidFile); running {
+		fmt.Printf("Daemon: running (pid=%d, logs=%s)\n", pid, logFile)
+	} else {
+		fmt.Println("Daemon: stopped")
+	}
 	fmt.Printf("Device: %s (%s · %s)\n", cfg.DeviceName, cfg.OS, cfg.Hostname)
 	fmt.Printf("Hub:    %s (paired=%v, id=%s)\n", cfg.HubURL, cfg.DeviceToken != "", cfg.DeviceID)
 	fmt.Printf("CLIs:   %s\n", strings.Join(clis, ", "))
@@ -256,4 +333,32 @@ func cmdStatus(args []string) {
 	for _, d := range cfg.SharedDirs {
 		fmt.Printf("  - %s (%s)\n", d.Path, d.RepoName)
 	}
+}
+
+func cmdUpdate(args []string) {
+	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	ver := fs.String("version", "", "Target version tag to install (optional, defaults to latest)")
+	repo := fs.String("repo", "", "GitHub repository owner/name (default ayyshim/teef)")
+	check := fs.Bool("check", false, "Check for updates without replacing binary")
+	_ = fs.Parse(args)
+
+	res, err := updater.Run(context.Background(), updater.Options{
+		BinaryName: "teefd",
+		Version:    *ver,
+		Repo:       *repo,
+		CheckOnly:  *check,
+	})
+	if err != nil {
+		log.Fatalf("[teefd] update failed: %v", err)
+	}
+	if *check {
+		fmt.Printf("Current: %s · Latest: %s (%s)\n", res.CurrentVersion, res.TargetVersion, res.AssetName)
+		return
+	}
+	if !res.Updated {
+		fmt.Printf("teefd is already at %s\n", res.CurrentVersion)
+		return
+	}
+	fmt.Printf("Updated teefd: %s -> %s (%s)\n", res.CurrentVersion, res.TargetVersion, res.TargetPath)
+	fmt.Println("Restart running daemon with `teefd stop && teefd start` to activate the new version.")
 }

@@ -11,7 +11,8 @@ COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
 COPY --from=web-build /web/dist/ ./webdist/dist/
-RUN CGO_ENABLED=0 go build -buildvcs=false -o /out/teef ./cmd/teef
+ARG VERSION=0.1.0
+RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/ayyshim/teef/backend/internal/version.Version=${VERSION}" -o /out/teef ./cmd/teef
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates
@@ -19,4 +20,4 @@ WORKDIR /app
 COPY --from=go-build /out/teef /usr/local/bin/teef
 EXPOSE 8080
 ENTRYPOINT ["teef"]
-CMD ["--addr", ":8080"]
+CMD ["start", "--foreground", "--addr", ":8080"]
