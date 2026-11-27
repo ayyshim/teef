@@ -41,6 +41,13 @@ func (s *Sandbox) SetRoots(allowedDirs []string) {
 	s.mu.Unlock()
 }
 
+// Roots returns a copy of the canonical allowed shared root directories.
+func (s *Sandbox) Roots() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.roots...)
+}
+
 func expandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {

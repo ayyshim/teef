@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -146,6 +148,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/devices/pair-token", s.requireAuth(s.handleCreatePairToken))
 	s.mux.HandleFunc("POST /api/devices/pair", s.handlePairDeviceExchange) // called by `teefd pair`
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
+	s.mux.HandleFunc("GET /api/devices/{id}/files", s.requireAuth(s.handleListDeviceFiles))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateManualDevice))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.requireAuth(s.handleDeleteDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/status", s.requireAuth(s.handleToggleDeviceStatus))
@@ -1364,6 +1367,91 @@ func (s *Server) handlePairDeviceExchange(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleListDevices(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.store.Snapshot().Devices)
+}
+
+func (s *Server) handleListDeviceFiles(w http.ResponseWriter, r *http.Request) {
+	did := r.PathValue("id")
+	snap := s.store.Snapshot()
+	var dev *domain.ClientDevice
+	for i := range snap.Devices {
+		if snap.Devices[i].ID == did {
+			d := snap.Devices[i]
+			dev = &d
+			break
+		}
+	}
+	if dev == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+		return
+	}
+
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 30
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit > 80 {
+		limit = 80
+	}
+
+	if s.hub.IsDeviceConnected(dev.ID) {
+		reqFrame, err := protocol.NewDeviceFrame(
+			protocol.FrameListFilesReq, dev.ID, "", "", "",
+			protocol.ListFilesReqPayload{Query: q, Limit: limit},
+		)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			resp, rErr := s.hub.RequestDevice(ctx, dev.ID, reqFrame)
+			cancel()
+			if rErr == nil {
+				var payload protocol.ListFilesResPayload
+				if uErr := json.Unmarshal(resp.Payload, &payload); uErr == nil {
+					if payload.Entries == nil {
+						payload.Entries = []protocol.FileEntry{}
+					}
+					writeJSON(w, http.StatusOK, map[string]any{
+						"deviceId":   dev.ID,
+						"deviceName": dev.Name,
+						"online":     true,
+						"entries":    payload.Entries,
+						"error":      payload.Error,
+					})
+					return
+				}
+			}
+		}
+	}
+
+	// Fallback when device is offline or simulated: return shared root directories matching query.
+	qLower := strings.ToLower(q)
+	entries := make([]protocol.FileEntry, 0, len(dev.Directories))
+	for _, dir := range dev.Directories {
+		if qLower != "" &&
+			!strings.Contains(strings.ToLower(dir.Path), qLower) &&
+			!strings.Contains(strings.ToLower(dir.RepoName), qLower) {
+			continue
+		}
+		name := dir.RepoName
+		if name == "" {
+			name = path.Base(dir.Path)
+		}
+		entries = append(entries, protocol.FileEntry{
+			Path:    dir.Path,
+			RelPath: name,
+			Name:    name,
+			IsDir:   true,
+			Root:    dir.Path,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deviceId":   dev.ID,
+		"deviceName": dev.Name,
+		"online":     dev.Status != "offline" && s.hub.IsDeviceConnected(dev.ID),
+		"fallback":   true,
+		"entries":    entries,
+	})
 }
 
 func (s *Server) handleCreateManualDevice(w http.ResponseWriter, r *http.Request) {

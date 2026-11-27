@@ -1,15 +1,20 @@
 package ws
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/protocol"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
+
+var ErrDeviceOffline = errors.New("device is not connected")
 
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
@@ -45,12 +50,16 @@ type Hub struct {
 	browsers    map[string]map[*safeConn]struct{} // workspaceID -> conns
 	devices     map[string]*safeConn              // deviceID -> conn
 	devHandlers DeviceHandlers
+
+	pendingMu sync.Mutex
+	pending   map[string]chan protocol.DeviceFrame // requestId -> response chan
 }
 
 func NewHub() *Hub {
 	return &Hub{
 		browsers: make(map[string]map[*safeConn]struct{}),
 		devices:  make(map[string]*safeConn),
+		pending:  make(map[string]chan protocol.DeviceFrame),
 	}
 }
 
@@ -214,6 +223,21 @@ func (h *Hub) ServeDeviceWS(w http.ResponseWriter, r *http.Request, deviceID str
 			_ = sc.WriteJSON(pong)
 			continue
 		}
+		if frame.RequestID != "" {
+			h.pendingMu.Lock()
+			ch, ok := h.pending[frame.RequestID]
+			if ok {
+				delete(h.pending, frame.RequestID)
+			}
+			h.pendingMu.Unlock()
+			if ok {
+				select {
+				case ch <- frame:
+				default:
+				}
+				continue
+			}
+		}
 		if handlers.OnFrame != nil {
 			handlers.OnFrame(deviceID, frame)
 		}
@@ -288,6 +312,39 @@ func (h *Hub) SendToDevice(deviceID string, frame protocol.DeviceFrame) bool {
 		return false
 	}
 	return true
+}
+
+// RequestDevice sends a frame with a RequestID to a connected device and awaits the correlated reply frame.
+func (h *Hub) RequestDevice(ctx context.Context, deviceID string, frame protocol.DeviceFrame) (protocol.DeviceFrame, error) {
+	h.mu.RLock()
+	sc := h.devices[deviceID]
+	h.mu.RUnlock()
+	if sc == nil {
+		return protocol.DeviceFrame{}, ErrDeviceOffline
+	}
+	if frame.RequestID == "" {
+		frame.RequestID = "req-" + uuid.NewString()[:8]
+	}
+	ch := make(chan protocol.DeviceFrame, 1)
+	h.pendingMu.Lock()
+	h.pending[frame.RequestID] = ch
+	h.pendingMu.Unlock()
+	defer func() {
+		h.pendingMu.Lock()
+		delete(h.pending, frame.RequestID)
+		h.pendingMu.Unlock()
+	}()
+
+	if err := sc.WriteJSON(frame); err != nil {
+		_ = sc.Close()
+		return protocol.DeviceFrame{}, err
+	}
+	select {
+	case resp := <-ch:
+		return resp, nil
+	case <-ctx.Done():
+		return protocol.DeviceFrame{}, ctx.Err()
+	}
 }
 
 func (h *Hub) DisconnectDevice(deviceID string) {

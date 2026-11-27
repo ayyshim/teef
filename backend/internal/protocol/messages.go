@@ -40,6 +40,8 @@ const (
 	FrameJobCompleted    = "JOB_COMPLETED"
 	FrameJobFailed       = "JOB_FAILED"
 	FrameJobDisbanded    = "JOB_DISBANDED"
+	FrameListFilesReq    = "LIST_FILES_REQ"
+	FrameListFilesRes    = "LIST_FILES_RES"
 	FramePing            = "PING"
 	FramePong            = "PONG"
 )
@@ -53,6 +55,7 @@ type BrowserEvent struct {
 
 type DeviceFrame struct {
 	Type        string          `json:"type"`
+	RequestID   string          `json:"requestId,omitempty"`
 	DeviceID    string          `json:"deviceId,omitempty"`
 	JobID       string          `json:"jobId,omitempty"`
 	WorkspaceID string          `json:"workspaceId,omitempty"`
@@ -157,4 +160,22 @@ type CancelExecutionPayload struct {
 type JobStatusPayload struct {
 	Message string `json:"message,omitempty"`
 	Error   string `json:"error,omitempty"`
+}
+
+type ListFilesReqPayload struct {
+	Query string `json:"query,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type FileEntry struct {
+	Path    string `json:"path"`
+	RelPath string `json:"relPath"`
+	Name    string `json:"name"`
+	IsDir   bool   `json:"isDir"`
+	Root    string `json:"root"`
+}
+
+type ListFilesResPayload struct {
+	Entries []FileEntry `json:"entries"`
+	Error   string      `json:"error,omitempty"`
 }

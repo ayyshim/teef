@@ -72,8 +72,9 @@ func (r *Runner) emitLine(jobID, wsID, nodeID, kind, text string) {
 func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 	workDir, err := r.sandbox.Validate(job.WorkingDir)
 	if err != nil {
+		msg := fmt.Sprintf("sandbox rejected directory: %v — run `teefd share %s` on this device to authorize access", err, job.WorkingDir)
 		r.send(protocol.FrameJobFailed, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
-			Error: "sandbox rejected directory: " + err.Error(),
+			Error: msg,
 		})
 		return err
 	}

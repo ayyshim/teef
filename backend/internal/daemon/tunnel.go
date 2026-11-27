@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/gorilla/websocket"
 )
@@ -256,6 +257,10 @@ func (t *Tunnel) sendHello(frameType string) {
 	models := t.models
 	t.cfgMu.RUnlock()
 
+	dirs := cfg.SharedDirs
+	if dirs == nil {
+		dirs = []domain.DeviceDirectory{}
+	}
 	hello := protocol.DeviceHelloPayload{
 		Name:            cfg.DeviceName,
 		Hostname:        cfg.Hostname,
@@ -263,7 +268,7 @@ func (t *Tunnel) sendHello(frameType string) {
 		Location:        cfg.Location,
 		InstalledClis:   clis,
 		InstalledModels: models,
-		Directories:     cfg.SharedDirs,
+		Directories:     dirs,
 	}
 	f, err := protocol.NewDeviceFrame(frameType, cfg.DeviceID, "", "", "", hello)
 	if err == nil {
@@ -294,5 +299,19 @@ func (t *Tunnel) handleInbound(frame protocol.DeviceFrame) {
 		_ = json.Unmarshal(frame.Payload, &p)
 		log.Printf("[teefd] cancelling job %s: %s", frame.JobID, p.Reason)
 		go t.runner.Cancel(frame.JobID, p.Reason)
+	case protocol.FrameListFilesReq:
+		var req protocol.ListFilesReqPayload
+		_ = json.Unmarshal(frame.Payload, &req)
+		go func(reqID string, r protocol.ListFilesReqPayload) {
+			t.cfgMu.RLock()
+			devID := t.cfg.DeviceID
+			t.cfgMu.RUnlock()
+			res := ListFiles(t.sandbox, r)
+			reply, err := protocol.NewDeviceFrame(protocol.FrameListFilesRes, devID, "", "", "", res)
+			if err == nil {
+				reply.RequestID = reqID
+				t.sendFrame(reply)
+			}
+		}(frame.RequestID, req)
 	}
 }
