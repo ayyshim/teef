@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish teef + teefd
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version tag
+        id: meta
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag '$VERSION' does not match vX.Y.Z" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Build & embed production frontend
+        run: |
+          cd frontend
+          npm ci
+          npm run lint
+          npm run build
+          cd ..
+          rm -rf backend/webdist/dist/*
+          touch backend/webdist/dist/.gitkeep
+          cp -R frontend/dist/* backend/webdist/dist/
+
+      - name: Run Go tests
+        run: |
+          cd backend
+          go test -count=1 ./...
+
+      - name: Cross-compile teef (hub) and teefd (client)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_DATE: ${{ steps.meta.outputs.date }}
+        run: |
+          mkdir -p dist/release
+          LDFLAGS="-s -w -X github.com/ayyshim/teef/backend/internal/version.Version=${VERSION} -X github.com/ayyshim/teef/backend/internal/version.Commit=${COMMIT} -X github.com/ayyshim/teef/backend/internal/version.BuildDate=${BUILD_DATE}"
+
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = "windows" ]; then ext=".exe"; fi
+
+            echo "Building teef & teefd for ${os}/${arch} (${VERSION})..."
+            (
+              cd backend
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "../dist/release/teef_${os}_${arch}${ext}" ./cmd/teef
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "../dist/release/teefd_${os}_${arch}${ext}" ./cmd/teefd
+            )
+          done
+
+          cd dist/release
+          sha256sum teef_* teefd_* > checksums.txt
+          cat checksums.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            --title "Teef $VERSION" \
+            --generate-notes \
+            dist/release/*
