@@ -42,6 +42,59 @@ function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
 }
 
+function normalizeNode(n: CanvasNode): CanvasNode {
+  if (n.type === 'goal') {
+    return { ...n, spawnedTaskIds: Array.isArray(n.spawnedTaskIds) ? n.spawnedTaskIds : [] };
+  }
+  if (n.type === 'agent') {
+    return {
+      ...n,
+      steps: Array.isArray(n.steps) ? n.steps : [],
+      logs: Array.isArray(n.logs) ? n.logs : [],
+      terminalLines: Array.isArray(n.terminalLines) ? n.terminalLines : [],
+      equippedSkillIds: Array.isArray(n.equippedSkillIds) ? n.equippedSkillIds : [],
+    };
+  }
+  if (n.type === 'diff') {
+    return {
+      ...n,
+      lines: Array.isArray(n.lines) ? n.lines : [],
+      comments: Array.isArray(n.comments) ? n.comments : [],
+    };
+  }
+  if (n.type === 'memory') {
+    return { ...n, entries: Array.isArray(n.entries) ? n.entries : [] };
+  }
+  return n;
+}
+
+function normalizeBoard(b: Board): Board {
+  return {
+    ...b,
+    mountedDirectories: Array.isArray(b.mountedDirectories) ? b.mountedDirectories : [],
+    viewport: b.viewport && typeof b.viewport.zoom === 'number' && b.viewport.zoom > 0
+      ? b.viewport
+      : { x: 46, y: 38, zoom: 0.82 },
+    nodes: Array.isArray(b.nodes) ? b.nodes.map(normalizeNode) : [],
+    edges: Array.isArray(b.edges) ? b.edges : [],
+    inboxItems: Array.isArray(b.inboxItems) ? b.inboxItems : [],
+    activities: Array.isArray(b.activities) ? b.activities : [],
+    chatMessages: Array.isArray(b.chatMessages) ? b.chatMessages : [],
+    archivedGoals: Array.isArray(b.archivedGoals)
+      ? b.archivedGoals.map((a) => ({
+          ...a,
+          goal: normalizeNode(a.goal) as typeof a.goal,
+          tasks: Array.isArray(a.tasks) ? a.tasks.map((t) => normalizeNode(t) as typeof t) : [],
+          outputs: Array.isArray(a.outputs) ? a.outputs.map((o) => normalizeNode(o) as typeof o) : [],
+          edges: Array.isArray(a.edges) ? a.edges : [],
+          frames: Array.isArray(a.frames) ? a.frames : [],
+          activities: Array.isArray(a.activities) ? a.activities : [],
+          messages: Array.isArray(a.messages) ? a.messages : [],
+        }))
+      : [],
+  };
+}
+
 export function useBoardStore() {
   const initialBoards = useMemo(() => createInitialBoards(), []);
   const [boards, setBoards] = useState<Board[]>(initialBoards);
@@ -88,19 +141,55 @@ export function useBoardStore() {
 
   const applySnapshot = useCallback((snap: WorkspaceSnapshot) => {
     if (Array.isArray(snap.boards) && snap.boards.length > 0) {
-      setBoards(snap.boards);
+      const normalized = snap.boards.map(normalizeBoard);
+      setBoards(normalized);
       setActiveBoardId((cur) =>
-        snap.boards.some((b) => b.id === cur) ? cur : snap.boards[0].id
+        normalized.some((b) => b.id === cur) ? cur : normalized[0].id
       );
     }
-    if (Array.isArray(snap.teams)) setTeams(snap.teams);
-    if (Array.isArray(snap.personas)) setPersonas(snap.personas);
-    if (Array.isArray(snap.skills)) setSkills(snap.skills);
-    if (Array.isArray(snap.devices)) setDevices(snap.devices);
+    if (Array.isArray(snap.teams)) {
+      setTeams(
+        snap.teams.map((t) => ({
+          ...t,
+          members: Array.isArray(t.members)
+            ? t.members.map((m) => ({ ...m, skillIds: Array.isArray(m.skillIds) ? m.skillIds : [] }))
+            : [],
+          guardrails: Array.isArray(t.guardrails) ? t.guardrails : [],
+        }))
+      );
+    }
+    if (Array.isArray(snap.personas)) {
+      setPersonas(
+        snap.personas.map((p) => ({
+          ...p,
+          recommendedSkillIds: Array.isArray(p.recommendedSkillIds) ? p.recommendedSkillIds : [],
+        }))
+      );
+    }
+    if (Array.isArray(snap.skills)) {
+      setSkills(
+        snap.skills.map((s) => ({
+          ...s,
+          triggers: Array.isArray(s.triggers) ? s.triggers : [],
+          checklistSteps: Array.isArray(s.checklistSteps) ? s.checklistSteps : [],
+          allowedTools: Array.isArray(s.allowedTools) ? s.allowedTools : [],
+        }))
+      );
+    }
+    if (Array.isArray(snap.devices)) {
+      setDevices(
+        snap.devices.map((d) => ({
+          ...d,
+          installedClis: Array.isArray(d.installedClis) ? d.installedClis : [],
+          directories: Array.isArray(d.directories) ? d.directories : [],
+        }))
+      );
+    }
   }, []);
 
   const replaceBoard = useCallback((nextBoard: Board) => {
-    setBoards((prev) => prev.map((b) => (b.id === nextBoard.id ? nextBoard : b)));
+    const clean = normalizeBoard(nextBoard);
+    setBoards((prev) => prev.map((b) => (b.id === clean.id ? clean : b)));
   }, []);
 
   const refreshAuthAndState = useCallback(async () => {

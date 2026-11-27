@@ -114,12 +114,14 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			if loaded.Settings.InstanceTitle != "" || loaded.Settings.Initialized {
 				s.settings = loaded.Settings
 			}
+			loaded.Snapshot.Normalize()
 			s.snapshot = loaded.Snapshot
 			return s, nil
 		}
 	}
 
 	s.seedDefaults(seedSim)
+	s.snapshot.Normalize()
 	_ = s.flushLocked()
 	return s, nil
 }
@@ -246,6 +248,7 @@ func cloneSnapshot(in domain.WorkspaceSnapshot) domain.WorkspaceSnapshot {
 	b, _ := json.Marshal(in)
 	var out domain.WorkspaceSnapshot
 	_ = json.Unmarshal(b, &out)
+	out.Normalize()
 	return out
 }
 
@@ -253,6 +256,7 @@ func cloneBoard(in domain.Board) domain.Board {
 	b, _ := json.Marshal(in)
 	var out domain.Board
 	_ = json.Unmarshal(b, &out)
+	out.Normalize()
 	return out
 }
 

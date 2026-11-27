@@ -37,19 +37,19 @@ export default function App() {
   const [canvasSize, setCanvasSize] = useState({ width: 1080, height: 800 });
 
   const openInboxCount = useMemo(
-    () => activeBoard.inboxItems.filter((i) => i.status === 'open').length,
+    () => (activeBoard.inboxItems ?? []).filter((i) => i.status === 'open').length,
     [activeBoard.inboxItems]
   );
 
   const allDiffs = useMemo(
-    () => activeBoard.nodes.filter((n): n is DiffNode => n.type === 'diff'),
+    () => (activeBoard.nodes ?? []).filter((n): n is DiffNode => n.type === 'diff'),
     [activeBoard.nodes]
   );
 
   const archivedGoalCount = (activeBoard.archivedGoals ?? []).length;
 
   const drawerGoals = useMemo(() => {
-    const active = activeBoard.nodes
+    const active = (activeBoard.nodes ?? [])
       .filter((n): n is GoalNode => n.type === 'goal')
       .map((g) => ({ id: g.id, title: g.title, closed: false }));
     const closed = (activeBoard.archivedGoals ?? []).map((a) => ({
@@ -61,7 +61,7 @@ export default function App() {
   }, [activeBoard.nodes, activeBoard.archivedGoals]);
 
   const onlineDeviceCount = useMemo(
-    () => store.devices.filter((d) => d.status !== 'offline').length,
+    () => (store.devices ?? []).filter((d) => d.status !== 'offline').length,
     [store.devices]
   );
 
