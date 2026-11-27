@@ -701,6 +701,9 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 			}
 			b.ChatMessages = append(b.ChatMessages, opMsg)
 			b.OrchestratorThinking = true
+			b.OrchestratorThinkingSteps = []string{
+				time.Now().Format("15:04:05") + " · Received message — inspecting workspace state…",
+			}
 			b.UpdatedAt = "Just now"
 			return nil
 		})
@@ -756,6 +759,28 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *Server) pushOrchestratorThinkingStep(wsID, step string, replaceLast bool) string {
+	entry := time.Now().Format("15:04:05") + " · " + step
+	updated, err := s.store.MutateBoard(wsID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		if !b.OrchestratorThinking {
+			return nil
+		}
+		if replaceLast && len(b.OrchestratorThinkingSteps) > 0 {
+			b.OrchestratorThinkingSteps[len(b.OrchestratorThinkingSteps)-1] = entry
+		} else {
+			b.OrchestratorThinkingSteps = append(b.OrchestratorThinkingSteps, entry)
+			if len(b.OrchestratorThinkingSteps) > 18 {
+				b.OrchestratorThinkingSteps = b.OrchestratorThinkingSteps[len(b.OrchestratorThinkingSteps)-18:]
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		s.hub.Broadcast(wsID, protocol.EventChatMessage, updated)
+	}
+	return entry
+}
+
 func (s *Server) runDetachedOrchestratorTurn(
 	wsID, opMsgID, text, replyTo, goalID string,
 	boardSnap domain.Board,
@@ -764,8 +789,75 @@ func (s *Server) runDetachedOrchestratorTurn(
 	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 	defer cancel()
 
+	var trace []string
+	recordStep := func(step string, replaceLast bool) {
+		entry := s.pushOrchestratorThinkingStep(wsID, step, replaceLast)
+		if replaceLast && len(trace) > 0 {
+			trace[len(trace)-1] = entry
+		} else {
+			trace = append(trace, entry)
+		}
+	}
+
+	// 1. Report live canvas & device telemetry scan
+	goalCount, podCount, runningPods, donePods, onlineDevs := 0, 0, 0, 0, 0
+	for _, n := range boardSnap.Nodes {
+		if n.Type == "goal" {
+			goalCount++
+		} else if n.Type == "agent" {
+			podCount++
+			if n.Status == "running" || n.Status == "revising" || n.Status == "stuck" {
+				runningPods++
+			} else if n.Status == "done" || n.Status == "approved" {
+				donePods++
+			}
+		}
+	}
+	for _, d := range fullSnap.Devices {
+		if d.Status == "online" {
+			onlineDevs++
+		}
+	}
+	recordStep(fmt.Sprintf("Scanned canvas (%d goal(s), %d pod(s): %d active, %d done; %d online device(s))",
+		goalCount, podCount, runningPods, donePods, onlineDevs), false)
+
+	// 2. Fetch any @device>/path referenced files with per-file live progress
 	settings := s.store.GetSettings()
-	refFiles := s.fetchReferencedFiles(ctx, text, fullSnap.Devices)
+	refFiles := s.fetchReferencedFiles(ctx, text, fullSnap.Devices, func(msg string) {
+		recordStep(msg, false)
+	})
+
+	// 3. Consult Orchestrator AI backend with periodic live elapsed updates
+	backendLabel := orchestrator.DescribeBackend(settings.Orchestrator, fullSnap.Devices)
+	recordStep("Consulting Orchestrator AI ("+backendLabel+")…", false)
+
+	startedAt := time.Now()
+	thinkDone := make(chan struct{})
+	go func() {
+		phases := []string{
+			"Analyzing team roster, pod telemetry & canvas state",
+			"Evaluating goals, dependencies & file scope",
+			"Synthesizing response and workspace action",
+			"Waiting for " + backendLabel,
+		}
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		tickIdx := 0
+		for {
+			select {
+			case <-thinkDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				secs := int(time.Since(startedAt).Seconds())
+				phase := phases[tickIdx%len(phases)]
+				s.pushOrchestratorThinkingStep(wsID, fmt.Sprintf("%s… (%ds)", phase, secs), tickIdx > 0)
+				tickIdx++
+			}
+		}
+	}()
+
 	decision, meta, thinkErr := orchestrator.Think(
 		ctx,
 		settings.Orchestrator,
@@ -787,6 +879,14 @@ func (s *Server) runDetachedOrchestratorTurn(
 		},
 		s.buildDeviceOrchestratorAsker(fullSnap.Devices),
 	)
+	close(thinkDone)
+
+	if thinkErr == nil {
+		elapsed := time.Since(startedAt).Round(100 * time.Millisecond)
+		recordStep(fmt.Sprintf("Decided action=%s (%s) via %s in %s", decision.Action, decision.IntentTag, meta.Backend, elapsed), false)
+	} else {
+		recordStep(fmt.Sprintf("AI backend returned error: %v", thinkErr), false)
+	}
 
 	s.thinkingMu.Lock()
 	if s.thinkingCount[wsID] > 0 {
@@ -804,6 +904,7 @@ func (s *Server) runDetachedOrchestratorTurn(
 			SkipAppendOperatorMsg: true,
 			OperatorMessageID:     opMsgID,
 		}
+		prevMsgLen := len(b.ChatMessages)
 		switch {
 		case thinkErr == nil:
 			log.Printf("[orchestrator] AI (%s) -> action=%s intent=%s", meta.Backend, decision.Action, decision.IntentTag)
@@ -833,7 +934,16 @@ func (s *Server) runDetachedOrchestratorTurn(
 			b.UpdatedAt = "Just now"
 			result = orchestrator.Result{Board: *b}
 		}
+		if len(b.ChatMessages) > prevMsgLen {
+			lastIdx := len(b.ChatMessages) - 1
+			if b.ChatMessages[lastIdx].Sender == "orchestrator" {
+				b.ChatMessages[lastIdx].ThinkingSteps = append([]string{}, trace...)
+			}
+		}
 		b.OrchestratorThinking = stillThinking
+		if !stillThinking {
+			b.OrchestratorThinkingSteps = nil
+		}
 		return nil
 	})
 	if err != nil {
@@ -918,7 +1028,7 @@ func (s *Server) applyOrchestratorSideEffects(id string, updated domain.Board, r
 	return updated
 }
 
-func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices []domain.ClientDevice) []orchestrator.ReferencedFileContext {
+func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices []domain.ClientDevice, onStep func(string)) []orchestrator.ReferencedFileContext {
 	mentions := orchestrator.ExtractDevicePathMentions(text, devices)
 	if len(mentions) == 0 {
 		return nil
@@ -942,6 +1052,9 @@ func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices 
 			})
 			continue
 		}
+		if onStep != nil {
+			onStep(fmt.Sprintf("Reading %s from %s…", path.Base(m.Path), m.Device.Name))
+		}
 		reqFrame, err := protocol.NewDeviceFrame(
 			protocol.FrameReadFileReq, m.Device.ID, "", "", "",
 			protocol.ReadFileReqPayload{Path: m.Path, MaxBytes: 64 * 1024},
@@ -953,6 +1066,9 @@ func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices 
 		resp, rErr := s.hub.RequestDevice(reqCtx, m.Device.ID, reqFrame)
 		cancel()
 		if rErr != nil {
+			if onStep != nil {
+				onStep(fmt.Sprintf("Failed to read %s: %v", path.Base(m.Path), rErr))
+			}
 			out = append(out, orchestrator.ReferencedFileContext{
 				RawMention: m.Raw, DeviceName: m.Device.Name, Path: m.Path,
 				Error: rErr.Error(),
@@ -962,6 +1078,15 @@ func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices 
 		var payload protocol.ReadFileResPayload
 		if uErr := json.Unmarshal(resp.Payload, &payload); uErr != nil {
 			continue
+		}
+		if onStep != nil {
+			if payload.Error != "" {
+				onStep(fmt.Sprintf("Could not read %s: %s", path.Base(m.Path), payload.Error))
+			} else if payload.IsDir {
+				onStep(fmt.Sprintf("Listed directory %s from %s", path.Base(m.Path), m.Device.Name))
+			} else {
+				onStep(fmt.Sprintf("Loaded %s (%.1f KB)", path.Base(m.Path), float64(len(payload.Content))/1024.0))
+			}
 		}
 		out = append(out, orchestrator.ReferencedFileContext{
 			RawMention: m.Raw,

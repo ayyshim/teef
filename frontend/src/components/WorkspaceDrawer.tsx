@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
@@ -63,6 +63,7 @@ interface WorkspaceDrawerProps {
   chatMessages: ChatMessage[];
   chatSeedText: string;
   orchestratorThinking: boolean;
+  orchestratorThinkingSteps: string[];
   inboxItems: InboxItem[];
   activities: ActivityItem[];
   onTabChange: (tab: DrawerTab) => void;
@@ -246,6 +247,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   chatMessages,
   chatSeedText,
   orchestratorThinking,
+  orchestratorThinkingSteps,
   inboxItems,
   activities,
   onTabChange,
@@ -277,6 +279,14 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const [replyingToId, setReplyingToId] = useState<string | null>(null);
   const [threadDraft, setThreadDraft] = useState('');
 
+  const CHAT_PAGE_SIZE = 20;
+  const [visibleGroupCount, setVisibleGroupCount] = useState(CHAT_PAGE_SIZE);
+  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const prevThinkingRef = useRef(false);
+
   const [inboxFilter, setInboxFilter] = useState<'open' | 'resolved'>('open');
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
   const [pinFlags, setPinFlags] = useState<Record<string, boolean>>({});
@@ -287,7 +297,14 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
 
   useEffect(() => {
     setDismissedSuggestions(loadDismissedSuggestions(board.id));
+    setVisibleGroupCount(CHAT_PAGE_SIZE);
+    isNearBottomRef.current = true;
   }, [board.id]);
+
+  useEffect(() => {
+    setVisibleGroupCount(CHAT_PAGE_SIZE);
+    isNearBottomRef.current = true;
+  }, [chatFilter, goalFilterId]);
 
   const updateDismissedSuggestions = (
     updater: (prev: DismissedSuggestionsState) => DismissedSuggestionsState
@@ -308,11 +325,22 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     }
   }, [chatSeedText, onClearChatSeed]);
 
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    const el = chatScrollRef.current;
+    if (anchor && el) {
+      el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
+      prependAnchorRef.current = null;
+    }
+  }, [visibleGroupCount]);
+
   useEffect(() => {
-    if (activeTab === 'orchestrator' && !replyingToId) {
+    const justStartedThinking = orchestratorThinking && !prevThinkingRef.current;
+    prevThinkingRef.current = orchestratorThinking;
+    if (activeTab === 'orchestrator' && !replyingToId && (isNearBottomRef.current || justStartedThinking)) {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [chatMessages.length, orchestratorThinking, activeTab, replyingToId]);
+  }, [chatMessages.length, orchestratorThinking, orchestratorThinkingSteps.length, activeTab, replyingToId]);
 
   const activeMention = useMemo(() => {
     const parsed = parseActiveMention(chatInput, chatCursor);
@@ -655,9 +683,46 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             </select>
           </div>
 
-          {/* Chat Transcript with Nested Threads */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {threadedGroups.length === 0 ? (
+          {/* Chat Transcript with Nested Threads (Lazy-loaded, last 20 first) */}
+          {(() => {
+            const hiddenCount = Math.max(0, threadedGroups.length - visibleGroupCount);
+            const visibleGroups = hiddenCount > 0 ? threadedGroups.slice(hiddenCount) : threadedGroups;
+            const loadOlder = () => {
+              if (hiddenCount <= 0) return;
+              const el = chatScrollRef.current;
+              if (el) {
+                prependAnchorRef.current = {
+                  scrollHeight: el.scrollHeight,
+                  scrollTop: el.scrollTop,
+                };
+              }
+              setVisibleGroupCount((prev) => prev + CHAT_PAGE_SIZE);
+            };
+            const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
+              const el = e.currentTarget;
+              isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+              if (el.scrollTop < 48 && hiddenCount > 0 && !prependAnchorRef.current) {
+                loadOlder();
+              }
+            };
+            return (
+          <div
+            ref={chatScrollRef}
+            onScroll={handleChatScroll}
+            className="flex-1 overflow-y-auto p-4 space-y-4"
+          >
+            {hiddenCount > 0 && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={loadOlder}
+                  className="px-3 py-1 rounded-full text-[11px] font-medium bg-[#F2F0EB] dark:bg-[#1B202C] border border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors cursor-pointer"
+                >
+                  Load earlier messages ({hiddenCount} older)
+                </button>
+              </div>
+            )}
+            {visibleGroups.length === 0 ? (
               <div className="py-10 text-center text-xs text-[#5B6270] dark:text-[#94A0B8] space-y-1.5">
                 {chatMessages.length === 0 ? (
                   <>
@@ -673,7 +738,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                 )}
               </div>
             ) : (
-              threadedGroups.map(({ msg, replies }) => {
+              visibleGroups.map(({ msg, replies }) => {
                 const isOperator = msg.sender === 'operator';
                 const isCollapsed = collapsedThreads[msg.id] ?? false;
                 const isReplyingHere = replyingToId === msg.id;
@@ -710,6 +775,40 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                             : 'bg-[#F7F6F3] dark:bg-[#1B202C] text-[#1E2430] dark:text-[#DCE3F0] border border-[#E5E2D9] dark:border-[#283040]'
                         }`}
                       >
+                        {!isOperator && msg.thinkingSteps && msg.thinkingSteps.length > 0 && (
+                          <div className="mb-2 pb-1.5 border-b border-[#E5E2D9]/80 dark:border-[#2C3547]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTraces((prev) => ({
+                                  ...prev,
+                                  [msg.id]: !prev[msg.id],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+                            >
+                              {expandedTraces[msg.id] ? (
+                                <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
+                              )}
+                              <span>Orchestrator trace · {msg.thinkingSteps.length} steps</span>
+                            </button>
+                            {expandedTraces[msg.id] && (
+                              <ul className="mt-1.5 space-y-1 pl-1">
+                                {msg.thinkingSteps.map((step, idx) => (
+                                  <li
+                                    key={idx}
+                                    className="flex items-start gap-1.5 text-[10.5px] text-[#5B6270] dark:text-[#94A0B8] font-mono leading-snug"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3 text-[#16A34A] shrink-0 mt-0.5" />
+                                    <span className="break-words">{step}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
                         <p className="whitespace-pre-wrap break-words">
                           {renderChatTextWithMentions(msg.text, isOperator)}
                         </p>
@@ -850,13 +949,48 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             )}
 
             {orchestratorThinking && (
-              <div className="flex items-center gap-2 text-xs text-[#5B6270] dark:text-[#94A0B8] py-1">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E05A47]" />
-                <span>Orchestrator thinking…</span>
+              <div className="rounded-xl bg-[#FAF9F6] dark:bg-[#141923] border border-[#E5E2D9] dark:border-[#283040] px-3.5 py-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#14171F] dark:text-[#F1F4F9]">
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E05A47]" />
+                    <span>Orchestrator is thinking…</span>
+                  </span>
+                  {orchestratorThinkingSteps.length > 0 && (
+                    <span className="text-[10.5px] font-mono text-[#8D93A0]">
+                      {orchestratorThinkingSteps.length} {orchestratorThinkingSteps.length === 1 ? 'step' : 'steps'}
+                    </span>
+                  )}
+                </div>
+                {orchestratorThinkingSteps.length > 0 && (
+                  <ul className="space-y-1 pl-0.5 max-h-36 overflow-y-auto">
+                    {orchestratorThinkingSteps.map((step, idx) => {
+                      const isLatest = idx === orchestratorThinkingSteps.length - 1;
+                      return (
+                        <li
+                          key={`${idx}-${step.slice(0, 24)}`}
+                          className={`flex items-start gap-1.5 text-[11px] font-mono leading-snug ${
+                            isLatest
+                              ? 'text-[#14171F] dark:text-[#F1F4F9]'
+                              : 'text-[#6D7483] dark:text-[#8692A8]'
+                          }`}
+                        >
+                          {isLatest ? (
+                            <span className="w-2 h-2 rounded-full bg-[#E05A47] animate-pulse shrink-0 mt-1 ml-0.5 mr-0.5" />
+                          ) : (
+                            <CheckCircle2 className="w-3 h-3 text-[#16A34A] shrink-0 mt-0.5" />
+                          )}
+                          <span className="break-words">{step}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
             )}
             <div ref={chatEndRef} />
           </div>
+            );
+          })()}
 
           {/* Context-Aware Agent & Action Suggestions (Dismissible) */}
           {showSuggestionsBar && (

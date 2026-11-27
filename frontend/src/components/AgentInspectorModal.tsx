@@ -82,6 +82,7 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
                   {agent.cliRuntime || 'Agent CLI'}
                   {agent.model ? ` · ${agent.model}` : ''}
                   {agent.effortLevel ? ` · Effort: ${agent.effortLevel.toUpperCase()}` : ''}
+                  {agent.sessionId ? ` · Session ${agent.sessionId.slice(0, 8)}` : ''}
                 </span>
               </div>
             </div>
@@ -150,6 +151,37 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Owned Paths */}
+          {agent.ownedPaths && agent.ownedPaths.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                Owned File Scope
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {agent.ownedPaths.map((p) => (
+                  <span
+                    key={p}
+                    className="px-2 py-0.5 rounded-md bg-[#F2F0EB] dark:bg-[#1E2430] border border-[#E5E2D9] dark:border-[#2C3548] font-mono text-[11px] text-[#14171F] dark:text-[#E2E8F0]"
+                  >
+                    {p}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Final Result Summary */}
+          {agent.resultSummary && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                Result Summary
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#F7F6F2] dark:bg-[#10141C] border border-[#E5E2D9] dark:border-[#283040] text-xs text-[#14171F] dark:text-[#E2E8F0] whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
+                {agent.resultSummary}
+              </div>
+            </div>
+          )}
 
           {/* Checklist */}
           <div className="space-y-2">

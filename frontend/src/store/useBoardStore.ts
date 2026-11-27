@@ -167,6 +167,7 @@ export function useBoardStore() {
 
   const orchestratorThinking =
     localOrchestratorThinking || Boolean(activeBoard?.orchestratorThinking);
+  const orchestratorThinkingSteps = activeBoard?.orchestratorThinkingSteps ?? [];
 
   const activeTeam = useMemo(
     () =>
@@ -762,6 +763,7 @@ export function useBoardStore() {
           (b) => ({
             ...b,
             orchestratorThinking: true,
+            orchestratorThinkingSteps: ['Sending message to Hub Orchestrator…'],
             chatMessages: [
               ...b.chatMessages,
               {
@@ -793,6 +795,7 @@ export function useBoardStore() {
               (b) => ({
                 ...b,
                 orchestratorThinking: false,
+                orchestratorThinkingSteps: [],
                 chatMessages: b.chatMessages.filter((m) => m.id !== tempId),
               }),
               false
@@ -1317,6 +1320,7 @@ export function useBoardStore() {
     devices,
     activeTeam,
     orchestratorThinking,
+    orchestratorThinkingSteps,
     hubConnected,
     simMode: Boolean(authStatus.simMode),
     authLoading,

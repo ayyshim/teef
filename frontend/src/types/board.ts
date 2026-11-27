@@ -208,6 +208,9 @@ export interface AgentNode extends BaseNode {
   waitingOn?: string;
   errorMessage?: string;
   lastActivityAt?: string;
+  sessionId?: string;
+  resultSummary?: string;
+  ownedPaths?: string[];
 }
 
 export interface DiffLine {
@@ -339,6 +342,7 @@ export interface ChatMessage {
     | 'Disband'
     | 'Error';
   actions?: ChatActionRef[];
+  thinkingSteps?: string[];
 }
 
 export interface ArchivedGoal {
@@ -378,6 +382,7 @@ export interface Board {
   chatMessages: ChatMessage[];
   archivedGoals?: ArchivedGoal[];
   orchestratorThinking?: boolean;
+  orchestratorThinkingSteps?: string[];
   simulationRunning: boolean;
   updatedAt: string;
 }

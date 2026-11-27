@@ -449,6 +449,7 @@ export default function App() {
           chatMessages={activeBoard.chatMessages ?? []}
           chatSeedText={chatSeedText}
           orchestratorThinking={store.orchestratorThinking}
+          orchestratorThinkingSteps={store.orchestratorThinkingSteps}
           inboxItems={activeBoard.inboxItems}
           activities={activeBoard.activities}
           onTabChange={setDrawerTab}
