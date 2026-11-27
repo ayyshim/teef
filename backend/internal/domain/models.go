@@ -1,0 +1,334 @@
+package domain
+
+import "time"
+
+type User struct {
+	ID          string    `json:"id"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"displayName"`
+	TOTPSecret  string    `json:"-"`
+	TOTPEnabled bool      `json:"totpEnabled"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type MagicLink struct {
+	TokenHash   string     `json:"tokenHash"`
+	Email       string     `json:"email"`
+	DisplayName string     `json:"displayName"`
+	ExpiresAt   time.Time  `json:"expiresAt"`
+	ConsumedAt  *time.Time `json:"consumedAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+}
+
+type UserSession struct {
+	TokenHash    string    `json:"tokenHash"`
+	UserID       string    `json:"userId"`
+	TOTPVerified bool      `json:"totpVerified"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+type DevicePairingToken struct {
+	Code       string     `json:"code"`
+	UserID     string     `json:"userId"`
+	ExpiresAt  time.Time  `json:"expiresAt"`
+	ConsumedAt *time.Time `json:"consumedAt,omitempty"`
+}
+
+type DeviceDirectory struct {
+	ID       string `json:"id"`
+	Path     string `json:"path"`
+	RepoName string `json:"repoName"`
+	Branch   string `json:"branch"`
+	Stack    string `json:"stack"`
+}
+
+type ClientDevice struct {
+	ID            string            `json:"id"`
+	UserID        string            `json:"userId,omitempty"`
+	Name          string            `json:"name"`
+	Hostname      string            `json:"hostname"`
+	OS            string            `json:"os"`
+	Status        string            `json:"status"`
+	Location      string            `json:"location"`
+	InstalledClis []string          `json:"installedClis"`
+	Directories   []DeviceDirectory `json:"directories"`
+	LastSeen      string            `json:"lastSeen"`
+	TokenHash     string            `json:"-"`
+}
+
+type MountedDirectory struct {
+	DeviceID    string `json:"deviceId"`
+	DirectoryID string `json:"directoryId"`
+}
+
+type Skill struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Category       string   `json:"category"`
+	Description    string   `json:"description"`
+	Triggers       []string `json:"triggers"`
+	ChecklistSteps []string `json:"checklistSteps"`
+	AllowedTools   []string `json:"allowedTools"`
+	Enabled        bool     `json:"enabled"`
+	IsPreset       bool     `json:"isPreset,omitempty"`
+}
+
+type PersonaProfile struct {
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	Domain              string   `json:"domain"`
+	Archetype           string   `json:"archetype"`
+	Tone                string   `json:"tone"`
+	Instructions        string   `json:"instructions"`
+	RecommendedSkillIDs []string `json:"recommendedSkillIds"`
+	DefaultEffort       string   `json:"defaultEffort"`
+	IsPreset            bool     `json:"isPreset,omitempty"`
+}
+
+type TeamMember struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Role               string   `json:"role"`
+	Monogram           string   `json:"monogram"`
+	AccentHex          string   `json:"accentHex"`
+	PersonaID          string   `json:"personaId,omitempty"`
+	CustomInstructions string   `json:"customInstructions,omitempty"`
+	SkillIDs           []string `json:"skillIds"`
+	CliRuntime         string   `json:"cliRuntime"`
+	EffortLevel        string   `json:"effortLevel"`
+	Autonomy           string   `json:"autonomy"`
+	PreferredDeviceID  string   `json:"preferredDeviceId,omitempty"`
+}
+
+type AgentTeam struct {
+	ID                string       `json:"id"`
+	Name              string       `json:"name"`
+	Domain            string       `json:"domain"`
+	Mission           string       `json:"mission"`
+	AutonomyPolicy    string       `json:"autonomyPolicy"`
+	CollaborationMode string       `json:"collaborationMode"`
+	Members           []TeamMember `json:"members"`
+	Guardrails        []string     `json:"guardrails"`
+}
+
+type AgentStep struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Done  bool   `json:"done"`
+}
+
+type TerminalLine struct {
+	ID   string `json:"id"`
+	Time string `json:"time"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+type DiffLine struct {
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	LineNumber int    `json:"lineNumber"`
+	Content    string `json:"content"`
+}
+
+type DiffComment struct {
+	ID         string `json:"id"`
+	LineNumber *int   `json:"lineNumber,omitempty"`
+	Author     string `json:"author"`
+	Text       string `json:"text"`
+	CreatedAt  string `json:"createdAt"`
+	Resolved   bool   `json:"resolved"`
+}
+
+type MemoryEntry struct {
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	Source    string `json:"source"`
+	Category  string `json:"category"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// CanvasNode represents any spatial node on a board (frame, goal, agent, diff, memory, sticky).
+// Using a single flat struct keeps JSON encoding identical to the frontend discriminated union.
+type CanvasNode struct {
+	ID     string  `json:"id"`
+	Type   string  `json:"type"`
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+	ZIndex int     `json:"zIndex"`
+
+	// Frame fields
+	Title      string `json:"title,omitempty"`
+	PhaseLabel string `json:"phaseLabel,omitempty"`
+	Tone       string `json:"tone,omitempty"`
+	CreatedBy  string `json:"createdBy,omitempty"`
+
+	// Goal fields
+	Prompt         string   `json:"prompt,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	SpawnedTaskIDs []string `json:"spawnedTaskIds,omitempty"`
+	TargetBranch   string   `json:"targetBranch,omitempty"`
+
+	// Agent fields
+	MemberID         string         `json:"memberId,omitempty"`
+	PersonaID        string         `json:"personaId,omitempty"`
+	PersonaName      string         `json:"personaName,omitempty"`
+	Persona          string         `json:"persona,omitempty"`
+	RoleLabel        string         `json:"roleLabel,omitempty"`
+	Monogram         string         `json:"monogram,omitempty"`
+	AccentHex        string         `json:"accentHex,omitempty"`
+	CliRuntime       string         `json:"cliRuntime,omitempty"`
+	EffortLevel      string         `json:"effortLevel,omitempty"`
+	DeviceID         string         `json:"deviceId,omitempty"`
+	DeviceName       string         `json:"deviceName,omitempty"`
+	WorkingDir       string         `json:"workingDir,omitempty"`
+	EquippedSkillIDs []string       `json:"equippedSkillIds,omitempty"`
+	Summary          string         `json:"summary,omitempty"`
+	ElapsedSeconds   int            `json:"elapsedSeconds,omitempty"`
+	Steps            []AgentStep    `json:"steps,omitempty"`
+	Logs             []string       `json:"logs,omitempty"`
+	TerminalLines    []TerminalLine `json:"terminalLines,omitempty"`
+	FilesTouched     int            `json:"filesTouched,omitempty"`
+	PendingGateID    string         `json:"pendingGateId,omitempty"`
+
+	// Diff fields
+	FilePath      string        `json:"filePath,omitempty"`
+	Language      string        `json:"language,omitempty"`
+	AuthorAgent   string        `json:"authorAgent,omitempty"`
+	SourceAgentID string        `json:"sourceAgentId,omitempty"`
+	ReviewStatus  string        `json:"reviewStatus,omitempty"`
+	Lines         []DiffLine    `json:"lines,omitempty"`
+	Comments      []DiffComment `json:"comments,omitempty"`
+
+	// Memory fields
+	Entries []MemoryEntry `json:"entries,omitempty"`
+
+	// Sticky fields
+	Text   string `json:"text,omitempty"`
+	Color  string `json:"color,omitempty"`
+	Author string `json:"author,omitempty"`
+}
+
+type CanvasEdge struct {
+	ID       string `json:"id"`
+	SourceID string `json:"sourceId"`
+	TargetID string `json:"targetId"`
+	Kind     string `json:"kind"`
+	Label    string `json:"label,omitempty"`
+}
+
+type InboxItem struct {
+	ID             string   `json:"id"`
+	NodeID         string   `json:"nodeId"`
+	AgentName      string   `json:"agentName"`
+	Kind           string   `json:"kind"`
+	Title          string   `json:"title"`
+	Detail         string   `json:"detail"`
+	CommandPreview string   `json:"commandPreview,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	Status         string   `json:"status"`
+	Resolution     string   `json:"resolution,omitempty"`
+	CreatedAt      string   `json:"createdAt"`
+}
+
+type ActivityItem struct {
+	ID        string `json:"id"`
+	Actor     string `json:"actor"`
+	Action    string `json:"action"`
+	Detail    string `json:"detail"`
+	NodeID    string `json:"nodeId,omitempty"`
+	Timestamp string `json:"timestamp"`
+	Kind      string `json:"kind"`
+}
+
+type ChatActionRef struct {
+	Label  string `json:"label"`
+	NodeID string `json:"nodeId,omitempty"`
+}
+
+type ChatMessage struct {
+	ID              string          `json:"id"`
+	Sender          string          `json:"sender"`
+	Text            string          `json:"text"`
+	Timestamp       string          `json:"timestamp"`
+	Category        string          `json:"category,omitempty"`
+	GoalID          string          `json:"goalId,omitempty"`
+	GoalTitle       string          `json:"goalTitle,omitempty"`
+	ParentMessageID string          `json:"parentMessageId,omitempty"`
+	IntentTag       string          `json:"intentTag,omitempty"`
+	Actions         []ChatActionRef `json:"actions,omitempty"`
+}
+
+type ArchivedGoal struct {
+	ID          string         `json:"id"`
+	Goal        CanvasNode     `json:"goal"`
+	ClosedAt    string         `json:"closedAt"`
+	TeamName    string         `json:"teamName"`
+	SummaryNote string         `json:"summaryNote"`
+	Tasks       []CanvasNode   `json:"tasks"`
+	Outputs     []CanvasNode   `json:"outputs"`
+	Edges       []CanvasEdge   `json:"edges"`
+	Frame       *CanvasNode    `json:"frame,omitempty"`
+	Frames      []CanvasNode   `json:"frames,omitempty"`
+	Activities  []ActivityItem `json:"activities"`
+	Messages    []ChatMessage  `json:"messages"`
+}
+
+type ViewportState struct {
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	Zoom float64 `json:"zoom"`
+}
+
+type Board struct {
+	ID                 string             `json:"id"`
+	Name               string             `json:"name"`
+	Subtitle           string             `json:"subtitle"`
+	ActiveTeamID       string             `json:"activeTeamId"`
+	MountedDirectories []MountedDirectory `json:"mountedDirectories"`
+	Viewport           ViewportState      `json:"viewport"`
+	Nodes              []CanvasNode       `json:"nodes"`
+	Edges              []CanvasEdge       `json:"edges"`
+	InboxItems         []InboxItem        `json:"inboxItems"`
+	Activities         []ActivityItem     `json:"activities"`
+	ChatMessages       []ChatMessage      `json:"chatMessages"`
+	ArchivedGoals      []ArchivedGoal     `json:"archivedGoals,omitempty"`
+	SimulationRunning  bool               `json:"simulationRunning"`
+	UpdatedAt          string             `json:"updatedAt"`
+}
+
+type SuggestedAgentProfile struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Role        string   `json:"role"`
+	PersonaID   string   `json:"personaId"`
+	PersonaName string   `json:"personaName"`
+	SkillIDs    []string `json:"skillIds"`
+	CliRuntime  string   `json:"cliRuntime"`
+	EffortLevel string   `json:"effortLevel"`
+	Reason      string   `json:"reason"`
+	ChatCommand string   `json:"chatCommand"`
+}
+
+type ContextActionSuggestion struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Prompt string `json:"prompt"`
+	Kind   string `json:"kind"`
+}
+
+type SuggestionsResponse struct {
+	AgentSuggestions  []SuggestedAgentProfile   `json:"agentSuggestions"`
+	ActionSuggestions []ContextActionSuggestion `json:"actionSuggestions"`
+}
+
+type WorkspaceSnapshot struct {
+	Boards   []Board          `json:"boards"`
+	Teams    []AgentTeam      `json:"teams"`
+	Personas []PersonaProfile `json:"personas"`
+	Skills   []Skill          `json:"skills"`
+	Devices  []ClientDevice   `json:"devices"`
+}

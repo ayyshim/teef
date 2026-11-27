@@ -1,0 +1,158 @@
+package protocol
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/ayyshim/teef/backend/internal/domain"
+)
+
+// Browser WebSocket event types.
+const (
+	EventSnapshot       = "SNAPSHOT"
+	EventNodeUpsert     = "NODE_UPSERT"
+	EventNodeDelete     = "NODE_DELETE"
+	EventEdgeSync       = "EDGE_SYNC"
+	EventTerminalLine   = "TERMINAL_LINE"
+	EventGateOpened     = "GATE_OPENED"
+	EventGateResolved   = "GATE_RESOLVED"
+	EventChatMessage    = "CHAT_MESSAGE"
+	EventActivityAppend = "ACTIVITY_APPEND"
+	EventDeviceStatus   = "DEVICE_STATUS"
+	EventGoalArchived   = "GOAL_ARCHIVED"
+	EventGoalDisbanded  = "GOAL_DISBANDED"
+	EventHeatmapTick    = "HEATMAP_TICK"
+)
+
+// Device Daemon WebSocket frame types.
+const (
+	FrameDeviceHello     = "DEVICE_HELLO"
+	FrameDeviceHeartbeat = "DEVICE_HEARTBEAT"
+	FrameDispatchJob     = "DISPATCH_JOB"
+	FrameSteerPod        = "STEER_POD"
+	FrameGateRequested   = "GATE_REQUESTED"
+	FrameGateResolved    = "GATE_RESOLVED"
+	FrameDiffProduced    = "DIFF_PRODUCED"
+	FrameTerminalLine    = "TERMINAL_LINE"
+	FrameStepProgress    = "STEP_PROGRESS"
+	FrameCancelExecution = "CANCEL_EXECUTION"
+	FrameJobStarted      = "JOB_STARTED"
+	FrameJobCompleted    = "JOB_COMPLETED"
+	FrameJobFailed       = "JOB_FAILED"
+	FrameJobDisbanded    = "JOB_DISBANDED"
+	FramePing            = "PING"
+	FramePong            = "PONG"
+)
+
+type BrowserEvent struct {
+	Type        string    `json:"type"`
+	WorkspaceID string    `json:"workspaceId"`
+	Timestamp   time.Time `json:"timestamp"`
+	Payload     any       `json:"payload"`
+}
+
+type DeviceFrame struct {
+	Type        string          `json:"type"`
+	DeviceID    string          `json:"deviceId,omitempty"`
+	JobID       string          `json:"jobId,omitempty"`
+	WorkspaceID string          `json:"workspaceId,omitempty"`
+	NodeID      string          `json:"nodeId,omitempty"`
+	Timestamp   time.Time       `json:"timestamp"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
+}
+
+func NewDeviceFrame(frameType, deviceID, jobID, workspaceID, nodeID string, payload any) (DeviceFrame, error) {
+	var raw json.RawMessage
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return DeviceFrame{}, err
+		}
+		raw = b
+	}
+	return DeviceFrame{
+		Type:        frameType,
+		DeviceID:    deviceID,
+		JobID:       jobID,
+		WorkspaceID: workspaceID,
+		NodeID:      nodeID,
+		Timestamp:   time.Now().UTC(),
+		Payload:     raw,
+	}, nil
+}
+
+type DeviceHelloPayload struct {
+	Name          string                   `json:"name"`
+	Hostname      string                   `json:"hostname"`
+	OS            string                   `json:"os"`
+	Location      string                   `json:"location"`
+	InstalledClis []string                 `json:"installedClis"`
+	Directories   []domain.DeviceDirectory `json:"directories"`
+}
+
+type DispatchJobPayload struct {
+	JobID               string   `json:"jobId"`
+	WorkspaceID         string   `json:"workspaceId"`
+	NodeID              string   `json:"nodeId"`
+	AgentName           string   `json:"agentName"`
+	Role                string   `json:"role"`
+	CliRuntime          string   `json:"cliRuntime"`
+	EffortLevel         string   `json:"effortLevel"`
+	Autonomy            string   `json:"autonomy"`
+	WorkingDir          string   `json:"workingDir"`
+	Title               string   `json:"title"`
+	Prompt              string   `json:"prompt"`
+	PersonaInstructions string   `json:"personaInstructions"`
+	SkillChecklists     []string `json:"skillChecklists"`
+	AllowedTools        []string `json:"allowedTools"`
+	SharedMemory        []string `json:"sharedMemory"`
+}
+
+type SteerPodPayload struct {
+	Directive    string   `json:"directive"`
+	SharedMemory []string `json:"sharedMemory,omitempty"`
+}
+
+type GateRequestedPayload struct {
+	GateID         string   `json:"gateId"`
+	AgentName      string   `json:"agentName"`
+	Kind           string   `json:"kind"`
+	Title          string   `json:"title"`
+	Detail         string   `json:"detail"`
+	CommandPreview string   `json:"commandPreview,omitempty"`
+	Options        []string `json:"options,omitempty"`
+}
+
+type GateResolvedPayload struct {
+	GateID      string `json:"gateId"`
+	Action      string `json:"action"` // approve | deny | answer
+	Resolution  string `json:"resolution"`
+	PinToMemory bool   `json:"pinToMemory"`
+}
+
+type TerminalLinePayload struct {
+	Line domain.TerminalLine `json:"line"`
+}
+
+type StepProgressPayload struct {
+	StepIndex int    `json:"stepIndex"`
+	Label     string `json:"label"`
+	Done      bool   `json:"done"`
+}
+
+type DiffProducedPayload struct {
+	FilePath   string            `json:"filePath"`
+	Language   string            `json:"language"`
+	Summary    string            `json:"summary"`
+	WorkingDir string            `json:"workingDir"`
+	Lines      []domain.DiffLine `json:"lines"`
+}
+
+type CancelExecutionPayload struct {
+	Reason string `json:"reason"`
+}
+
+type JobStatusPayload struct {
+	Message string `json:"message,omitempty"`
+	Error   string `json:"error,omitempty"`
+}

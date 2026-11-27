@@ -1,0 +1,486 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ayyshim/teef/backend/internal/auth"
+	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/google/uuid"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrExpired  = errors.New("token expired or already used")
+)
+
+type persistedState struct {
+	Users         map[string]domain.User               `json:"users"`
+	MagicLinks    map[string]domain.MagicLink          `json:"magicLinks"`
+	Sessions      map[string]domain.UserSession        `json:"sessions"`
+	PairingTokens map[string]domain.DevicePairingToken `json:"pairingTokens"`
+	DeviceTokens  map[string]string                    `json:"deviceTokens"` // tokenHash -> deviceID
+	Snapshot      domain.WorkspaceSnapshot             `json:"snapshot"`
+}
+
+// Persistence handles durable saving/loading of Hub state (file or PostgreSQL).
+type Persistence interface {
+	Load(ctx context.Context) (*persistedState, error)
+	Save(ctx context.Context, st *persistedState) error
+	Close()
+}
+
+type Store struct {
+	mu            sync.RWMutex
+	users         map[string]domain.User // id -> user
+	magicLinks    map[string]domain.MagicLink
+	sessions      map[string]domain.UserSession
+	pairingTokens map[string]domain.DevicePairingToken
+	deviceTokens  map[string]string // tokenHash -> deviceID
+	snapshot      domain.WorkspaceSnapshot
+	persist       Persistence
+}
+
+func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error) {
+	s := &Store{
+		users:         make(map[string]domain.User),
+		magicLinks:    make(map[string]domain.MagicLink),
+		sessions:      make(map[string]domain.UserSession),
+		pairingTokens: make(map[string]domain.DevicePairingToken),
+		deviceTokens:  make(map[string]string),
+		persist:       persist,
+	}
+
+	if persist != nil {
+		if loaded, err := persist.Load(ctx); err == nil && loaded != nil && len(loaded.Snapshot.Boards) > 0 {
+			if loaded.Users != nil {
+				s.users = loaded.Users
+			}
+			if loaded.MagicLinks != nil {
+				s.magicLinks = loaded.MagicLinks
+			}
+			if loaded.Sessions != nil {
+				s.sessions = loaded.Sessions
+			}
+			if loaded.PairingTokens != nil {
+				s.pairingTokens = loaded.PairingTokens
+			}
+			if loaded.DeviceTokens != nil {
+				s.deviceTokens = loaded.DeviceTokens
+			}
+			s.snapshot = loaded.Snapshot
+			return s, nil
+		}
+	}
+
+	s.seedDefaults(seedSim)
+	_ = s.flushLocked()
+	return s, nil
+}
+
+func (s *Store) seedDefaults(includeSimDevices bool) {
+	s.snapshot = domain.WorkspaceSnapshot{
+		Boards:   DefaultBoards(),
+		Teams:    DefaultTeams(),
+		Personas: DefaultPersonas(),
+		Skills:   DefaultSkills(),
+		Devices:  []domain.ClientDevice{},
+	}
+	if includeSimDevices {
+		s.snapshot.Devices = DefaultDevices()
+	}
+}
+
+func (s *Store) ResetPresets(includeSimDevices bool) domain.WorkspaceSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seedDefaults(includeSimDevices)
+	_ = s.flushLocked()
+	return cloneSnapshot(s.snapshot)
+}
+
+func (s *Store) Close() {
+	if s.persist != nil {
+		s.persist.Close()
+	}
+}
+
+func (s *Store) flushLocked() error {
+	if s.persist == nil {
+		return nil
+	}
+	st := &persistedState{
+		Users:         s.users,
+		MagicLinks:    s.magicLinks,
+		Sessions:      s.sessions,
+		PairingTokens: s.pairingTokens,
+		DeviceTokens:  s.deviceTokens,
+		Snapshot:      s.snapshot,
+	}
+	return s.persist.Save(context.Background(), st)
+}
+
+func cloneSnapshot(in domain.WorkspaceSnapshot) domain.WorkspaceSnapshot {
+	b, _ := json.Marshal(in)
+	var out domain.WorkspaceSnapshot
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+func cloneBoard(in domain.Board) domain.Board {
+	b, _ := json.Marshal(in)
+	var out domain.Board
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// --- Auth: Magic Link, Sessions & TOTP ---
+
+func (s *Store) CreateMagicLink(email, displayName string, ttl time.Duration) (string, domain.MagicLink, error) {
+	rawToken, err := auth.GenerateToken(32)
+	if err != nil {
+		return "", domain.MagicLink{}, err
+	}
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	if displayName == "" {
+		displayName = strings.Split(normEmail, "@")[0]
+	}
+	ml := domain.MagicLink{
+		TokenHash:   auth.HashToken(rawToken),
+		Email:       normEmail,
+		DisplayName: displayName,
+		ExpiresAt:   time.Now().UTC().Add(ttl),
+		CreatedAt:   time.Now().UTC(),
+	}
+
+	s.mu.Lock()
+	s.magicLinks[ml.TokenHash] = ml
+	_ = s.flushLocked()
+	s.mu.Unlock()
+	return rawToken, ml, nil
+}
+
+func (s *Store) ConsumeMagicLink(rawToken string) (domain.User, string, domain.UserSession, error) {
+	hash := auth.HashToken(rawToken)
+	now := time.Now().UTC()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ml, ok := s.magicLinks[hash]
+	if !ok || ml.ConsumedAt != nil || now.After(ml.ExpiresAt) {
+		return domain.User{}, "", domain.UserSession{}, ErrExpired
+	}
+	ml.ConsumedAt = &now
+	s.magicLinks[hash] = ml
+
+	var user domain.User
+	found := false
+	for _, u := range s.users {
+		if strings.EqualFold(u.Email, ml.Email) {
+			user = u
+			found = true
+			break
+		}
+	}
+	if !found {
+		user = domain.User{
+			ID:          uuid.NewString(),
+			Email:       ml.Email,
+			DisplayName: ml.DisplayName,
+			CreatedAt:   now,
+		}
+		s.users[user.ID] = user
+	}
+
+	rawSess, err := auth.GenerateToken(32)
+	if err != nil {
+		return domain.User{}, "", domain.UserSession{}, err
+	}
+	sess := domain.UserSession{
+		TokenHash:    auth.HashToken(rawSess),
+		UserID:       user.ID,
+		TOTPVerified: !user.TOTPEnabled,
+		ExpiresAt:    now.Add(7 * 24 * time.Hour),
+		CreatedAt:    now,
+	}
+	s.sessions[sess.TokenHash] = sess
+	_ = s.flushLocked()
+	return user, rawSess, sess, nil
+}
+
+func (s *Store) GetSession(rawToken string) (domain.User, domain.UserSession, error) {
+	if rawToken == "" {
+		return domain.User{}, domain.UserSession{}, ErrNotFound
+	}
+	hash := auth.HashToken(rawToken)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	sess, ok := s.sessions[hash]
+	if !ok || time.Now().UTC().After(sess.ExpiresAt) {
+		return domain.User{}, domain.UserSession{}, ErrExpired
+	}
+	user, ok := s.users[sess.UserID]
+	if !ok {
+		return domain.User{}, domain.UserSession{}, ErrNotFound
+	}
+	return user, sess, nil
+}
+
+func (s *Store) MarkSessionTOTPVerified(rawToken string) error {
+	hash := auth.HashToken(rawToken)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[hash]
+	if !ok {
+		return ErrNotFound
+	}
+	sess.TOTPVerified = true
+	s.sessions[hash] = sess
+	return s.flushLocked()
+}
+
+func (s *Store) DeleteSession(rawToken string) {
+	if rawToken == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.sessions, auth.HashToken(rawToken))
+	_ = s.flushLocked()
+	s.mu.Unlock()
+}
+
+func (s *Store) SetPendingTOTPSecret(userID, secret string) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	if !ok {
+		return domain.User{}, ErrNotFound
+	}
+	u.TOTPSecret = secret
+	s.users[userID] = u
+	_ = s.flushLocked()
+	return u, nil
+}
+
+func (s *Store) EnableTOTP(userID string) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	if !ok {
+		return domain.User{}, ErrNotFound
+	}
+	u.TOTPEnabled = true
+	s.users[userID] = u
+	_ = s.flushLocked()
+	return u, nil
+}
+
+func (s *Store) DisableTOTP(userID string) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	if !ok {
+		return domain.User{}, ErrNotFound
+	}
+	u.TOTPEnabled = false
+	u.TOTPSecret = ""
+	s.users[userID] = u
+	_ = s.flushLocked()
+	return u, nil
+}
+
+// --- Device Pairing & Token Auth ---
+
+func (s *Store) CreatePairingToken(userID string, ttl time.Duration) (domain.DevicePairingToken, error) {
+	code, err := auth.GeneratePairingCode()
+	if err != nil {
+		return domain.DevicePairingToken{}, err
+	}
+	pt := domain.DevicePairingToken{
+		Code:      code,
+		UserID:    userID,
+		ExpiresAt: time.Now().UTC().Add(ttl),
+	}
+	s.mu.Lock()
+	s.pairingTokens[code] = pt
+	_ = s.flushLocked()
+	s.mu.Unlock()
+	return pt, nil
+}
+
+func (s *Store) ExchangePairingToken(code string, dev domain.ClientDevice) (domain.ClientDevice, string, error) {
+	norm := strings.ToUpper(strings.TrimSpace(code))
+	now := time.Now().UTC()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	pt, ok := s.pairingTokens[norm]
+	if !ok || pt.ConsumedAt != nil || now.After(pt.ExpiresAt) {
+		return domain.ClientDevice{}, "", ErrExpired
+	}
+	pt.ConsumedAt = &now
+	s.pairingTokens[norm] = pt
+
+	rawDeviceToken, err := auth.GenerateToken(32)
+	if err != nil {
+		return domain.ClientDevice{}, "", err
+	}
+	if dev.ID == "" {
+		dev.ID = "dev-" + uuid.NewString()[:8]
+	}
+	dev.UserID = pt.UserID
+	dev.Status = "online"
+	dev.LastSeen = "Connected now"
+	dev.TokenHash = auth.HashToken(rawDeviceToken)
+
+	s.deviceTokens[dev.TokenHash] = dev.ID
+	s.upsertDeviceLocked(dev)
+	_ = s.flushLocked()
+	return dev, rawDeviceToken, nil
+}
+
+func (s *Store) AuthenticateDevice(rawToken string) (domain.ClientDevice, error) {
+	if rawToken == "" {
+		return domain.ClientDevice{}, ErrNotFound
+	}
+	hash := auth.HashToken(rawToken)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	devID, ok := s.deviceTokens[hash]
+	if !ok {
+		return domain.ClientDevice{}, ErrNotFound
+	}
+	for _, d := range s.snapshot.Devices {
+		if d.ID == devID {
+			return d, nil
+		}
+	}
+	return domain.ClientDevice{}, ErrNotFound
+}
+
+func (s *Store) upsertDeviceLocked(dev domain.ClientDevice) {
+	for i := range s.snapshot.Devices {
+		if s.snapshot.Devices[i].ID == dev.ID {
+			s.snapshot.Devices[i] = dev
+			return
+		}
+	}
+	s.snapshot.Devices = append([]domain.ClientDevice{dev}, s.snapshot.Devices...)
+}
+
+// --- Snapshot & Mutators ---
+
+func (s *Store) Snapshot() domain.WorkspaceSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneSnapshot(s.snapshot)
+}
+
+func (s *Store) GetBoard(id string) (domain.Board, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, b := range s.snapshot.Boards {
+		if b.ID == id {
+			return cloneBoard(b), true
+		}
+	}
+	return domain.Board{}, false
+}
+
+func (s *Store) Mutate(fn func(snap *domain.WorkspaceSnapshot) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := fn(&s.snapshot); err != nil {
+		return err
+	}
+	return s.flushLocked()
+}
+
+func (s *Store) MutateBoard(boardID string, fn func(b *domain.Board, snap *domain.WorkspaceSnapshot) error) (domain.Board, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.snapshot.Boards {
+		if s.snapshot.Boards[i].ID == boardID {
+			if err := fn(&s.snapshot.Boards[i], &s.snapshot); err != nil {
+				return domain.Board{}, err
+			}
+			_ = s.flushLocked()
+			return cloneBoard(s.snapshot.Boards[i]), nil
+		}
+	}
+	return domain.Board{}, ErrNotFound
+}
+
+func (s *Store) RemoveDevice(deviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := make([]domain.ClientDevice, 0, len(s.snapshot.Devices))
+	for _, d := range s.snapshot.Devices {
+		if d.ID == deviceID {
+			if d.TokenHash != "" {
+				delete(s.deviceTokens, d.TokenHash)
+			}
+			continue
+		}
+		next = append(next, d)
+	}
+	s.snapshot.Devices = next
+	for i := range s.snapshot.Boards {
+		filtered := make([]domain.MountedDirectory, 0, len(s.snapshot.Boards[i].MountedDirectories))
+		for _, m := range s.snapshot.Boards[i].MountedDirectories {
+			if m.DeviceID != deviceID {
+				filtered = append(filtered, m)
+			}
+		}
+		s.snapshot.Boards[i].MountedDirectories = filtered
+	}
+	return s.flushLocked()
+}
+
+// --- File Persistence (Zero-Dependency Local Fallback) ---
+
+type FilePersistence struct {
+	path string
+}
+
+func NewFilePersistence(path string) *FilePersistence {
+	return &FilePersistence{path: path}
+}
+
+func (f *FilePersistence) Load(_ context.Context) (*persistedState, error) {
+	raw, err := os.ReadFile(f.path)
+	if err != nil {
+		return nil, err
+	}
+	var st persistedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func (f *FilePersistence) Save(_ context.Context, st *persistedState) error {
+	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := f.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, f.path)
+}
+
+func (f *FilePersistence) Close() {}
