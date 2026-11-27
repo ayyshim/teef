@@ -1,0 +1,6 @@
+{
+  "name": "Reef — Spatial Multi-Agent Canvas",
+  "description": "A Miro-inspired infinite canvas for orchestrating multi-agent workflows, unified Needs You approvals, inline code diff reviews, spatial frames, and shared team memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

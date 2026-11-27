@@ -1,0 +1,371 @@
+export type ToolMode = 'select' | 'hand' | 'sticky' | 'frame' | 'memory';
+
+export type NodeType = 'frame' | 'goal' | 'agent' | 'diff' | 'memory' | 'sticky';
+
+export type StickyColor = 'butter' | 'mint' | 'sky' | 'blush' | 'sand';
+
+export type FrameTone = 'neutral' | 'blue' | 'amber' | 'emerald';
+
+export type RuntimeEngine =
+  | 'Claude Code'
+  | 'Antigravity CLI'
+  | 'Gemini CLI'
+  | 'Codex CLI'
+  | 'OpenCode'
+  | 'QA Runner';
+
+export type EffortLevel = 'low' | 'medium' | 'high' | 'max';
+
+export type DomainTag =
+  | 'Legal'
+  | 'Film & Media'
+  | 'Research'
+  | 'Product'
+  | 'Engineering'
+  | 'General';
+
+export type DeviceOS = 'macOS' | 'Linux' | 'Windows';
+
+export type DeviceStatus = 'online' | 'busy' | 'offline';
+
+export interface DeviceDirectory {
+  id: string;
+  path: string;
+  repoName: string; // Folder or project name
+  branch: string;   // Workspace label, draft revision, or git branch
+  stack: string;    // Contents / domain summary (e.g. "Legal Briefs · PDF", "Fountain Script · LUTs")
+}
+
+export interface ClientDevice {
+  id: string;
+  name: string;
+  hostname: string;
+  os: DeviceOS;
+  status: DeviceStatus;
+  location: string;
+  installedClis: RuntimeEngine[];
+  directories: DeviceDirectory[];
+  lastSeen: string;
+}
+
+export interface MountedDirectory {
+  deviceId: string;
+  directoryId: string;
+}
+
+export type AgentPersona = string;
+
+export type AutonomyLevel = 'ask_always' | 'ask_risky' | 'auto_safe';
+
+export type AutonomyPolicy = 'strict_gates' | 'balanced' | 'autonomous_diff';
+
+export type SkillCategory =
+  | 'Legal'
+  | 'Film & Media'
+  | 'Research'
+  | 'Writing'
+  | 'Engineering'
+  | 'Design'
+  | 'Security'
+  | 'Operations';
+
+export interface Skill {
+  id: string;
+  name: string;
+  category: SkillCategory;
+  description: string;
+  triggers: string[];
+  checklistSteps: string[];
+  allowedTools: string[];
+  enabled: boolean;
+  isPreset?: boolean;
+}
+
+export interface PersonaProfile {
+  id: string;
+  name: string;
+  domain: DomainTag;
+  archetype: string;
+  tone: string;
+  instructions: string;
+  recommendedSkillIds: string[];
+  defaultEffort: EffortLevel;
+  isPreset?: boolean;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  role: string;
+  monogram: string;
+  accentHex: string;
+  personaId?: string;
+  customInstructions?: string;
+  skillIds: string[];
+  cliRuntime: RuntimeEngine;
+  effortLevel: EffortLevel;
+  autonomy: AutonomyLevel;
+  preferredDeviceId?: string;
+}
+
+export interface AgentTeam {
+  id: string;
+  name: string;
+  domain: DomainTag;
+  mission: string;
+  autonomyPolicy: AutonomyPolicy;
+  collaborationMode: 'parallel' | 'sequential';
+  members: TeamMember[];
+  guardrails: string[];
+}
+
+export type AgentStatus =
+  | 'queued'
+  | 'running'
+  | 'needs_you'
+  | 'approved'
+  | 'revising'
+  | 'done'
+  | 'paused';
+
+export type GoalStatus = 'draft' | 'decomposing' | 'orchestrating' | 'complete';
+
+export type DiffReviewStatus = 'pending' | 'approved' | 'changes_requested';
+
+export interface BaseNode {
+  id: string;
+  type: NodeType;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zIndex: number;
+}
+
+export interface FrameNode extends BaseNode {
+  type: 'frame';
+  title: string;
+  phaseLabel: string;
+  tone: FrameTone;
+  createdBy?: 'orchestrator' | 'operator';
+}
+
+export interface GoalNode extends BaseNode {
+  type: 'goal';
+  title: string;
+  prompt: string;
+  status: GoalStatus;
+  spawnedTaskIds: string[];
+  targetBranch: string;
+}
+
+export interface AgentStep {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface TerminalLine {
+  id: string;
+  time: string;
+  kind: 'cmd' | 'info' | 'patch' | 'warn' | 'ok';
+  text: string;
+}
+
+export interface AgentNode extends BaseNode {
+  type: 'agent';
+  memberId?: string;
+  personaId?: string;
+  personaName?: string;
+  persona: AgentPersona; // Displayed member name
+  roleLabel?: string;
+  monogram?: string;
+  accentHex?: string;
+  cliRuntime?: RuntimeEngine;
+  effortLevel?: EffortLevel;
+  deviceId?: string;
+  deviceName?: string;
+  workingDir?: string;
+  equippedSkillIds?: string[];
+  title: string;
+  summary: string;
+  status: AgentStatus;
+  elapsedSeconds: number;
+  steps: AgentStep[];
+  logs: string[];
+  terminalLines?: TerminalLine[];
+  filesTouched: number;
+  pendingGateId?: string;
+}
+
+export interface DiffLine {
+  id: string;
+  type: 'context' | 'add' | 'remove';
+  lineNumber: number;
+  content: string;
+}
+
+export interface DiffComment {
+  id: string;
+  lineNumber?: number;
+  author: string;
+  text: string;
+  createdAt: string;
+  resolved: boolean;
+}
+
+export interface DiffNode extends BaseNode {
+  type: 'diff';
+  filePath: string;
+  language: string;
+  summary: string;
+  authorAgent: AgentPersona;
+  deviceName?: string;
+  workingDir?: string;
+  sourceAgentId?: string;
+  reviewStatus: DiffReviewStatus;
+  lines: DiffLine[];
+  comments: DiffComment[];
+}
+
+export interface MemoryEntry {
+  id: string;
+  text: string;
+  source: string;
+  category: 'Decision' | 'Constraint' | 'Convention';
+  updatedAt: string;
+}
+
+export interface MemoryNode extends BaseNode {
+  type: 'memory';
+  title: string;
+  entries: MemoryEntry[];
+}
+
+export interface StickyNode extends BaseNode {
+  type: 'sticky';
+  text: string;
+  color: StickyColor;
+  author: string;
+}
+
+export type CanvasNode =
+  | FrameNode
+  | GoalNode
+  | AgentNode
+  | DiffNode
+  | MemoryNode
+  | StickyNode;
+
+export type EdgeKind = 'dependency' | 'produces' | 'context';
+
+export interface CanvasEdge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  kind: EdgeKind;
+  label?: string;
+}
+
+export type InboxItemKind = 'permission' | 'question' | 'diff_review';
+
+export interface InboxItem {
+  id: string;
+  nodeId: string;
+  agentName: AgentPersona;
+  kind: InboxItemKind;
+  title: string;
+  detail: string;
+  commandPreview?: string;
+  options?: string[];
+  status: 'open' | 'resolved';
+  resolution?: string;
+  createdAt: string;
+}
+
+export interface ActivityItem {
+  id: string;
+  actor: string;
+  action: string;
+  detail: string;
+  nodeId?: string;
+  timestamp: string;
+  kind: 'handoff' | 'gate' | 'memory' | 'diff' | 'system' | 'steer';
+}
+
+export interface ChatActionRef {
+  label: string;
+  nodeId?: string;
+}
+
+export type ChatMessageCategory = 'goal' | 'inquiry' | 'workspace' | 'standalone';
+
+export interface ChatMessage {
+  id: string;
+  sender: 'operator' | 'orchestrator';
+  text: string;
+  timestamp: string;
+  category?: ChatMessageCategory;
+  goalId?: string;
+  goalTitle?: string;
+  parentMessageId?: string;
+  intentTag?:
+    | 'Goal'
+    | 'Task'
+    | 'Steering'
+    | 'Standup'
+    | 'Control'
+    | 'Team'
+    | 'Device'
+    | 'Workspace'
+    | 'Approval'
+    | 'Inquiry'
+    | 'Archive'
+    | 'Disband';
+  actions?: ChatActionRef[];
+}
+
+export interface ArchivedGoal {
+  id: string;
+  goal: GoalNode;
+  closedAt: string;
+  teamName: string;
+  summaryNote: string;
+  tasks: AgentNode[];
+  outputs: DiffNode[];
+  edges: CanvasEdge[];
+  frame?: FrameNode;
+  frames?: FrameNode[];
+  activities: ActivityItem[];
+  messages: ChatMessage[];
+}
+
+export interface ViewportState {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface Board {
+  id: string;
+  name: string;
+  subtitle: string;
+  activeTeamId: string;
+  mountedDirectories: MountedDirectory[];
+  viewport: ViewportState;
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  inboxItems: InboxItem[];
+  activities: ActivityItem[];
+  chatMessages: ChatMessage[];
+  archivedGoals?: ArchivedGoal[];
+  simulationRunning: boolean;
+  updatedAt: string;
+}
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  detail?: string;
+  tone?: 'default' | 'success' | 'warning';
+}
