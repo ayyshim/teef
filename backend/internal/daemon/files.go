@@ -384,10 +384,10 @@ func ReadFile(sb *Sandbox, req protocol.ReadFileReqPayload) protocol.ReadFileRes
 
 	maxBytes := req.MaxBytes
 	if maxBytes <= 0 {
-		maxBytes = 12 * 1024
+		maxBytes = 64 * 1024
 	}
-	if maxBytes > 32*1024 {
-		maxBytes = 32 * 1024
+	if maxBytes > 128*1024 {
+		maxBytes = 128 * 1024
 	}
 	f, err := os.Open(canonical)
 	if err != nil {
@@ -398,25 +398,65 @@ func ReadFile(sb *Sandbox, req protocol.ReadFileReqPayload) protocol.ReadFileRes
 	buf := make([]byte, maxBytes+1)
 	n, readErr := io.ReadFull(f, buf)
 	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-		return protocol.ReadFileResPayload{Path: filepath.ToSlash(canonical), Error: readErr.Error()}
+		return protocol.ReadFileResPayload{Path: filepath.ToSlash(canonical), Error: err.Error()}
 	}
 	data := buf[:n]
 	truncated := len(data) > maxBytes
 	if truncated {
-		data = data[:maxBytes]
+		data = trimIncompleteTrailingUTF8(data[:maxBytes])
 	}
-	if bytes.IndexByte(data, 0) != -1 || !utf8.Valid(data) {
+	if isLikelyBinary(data) {
 		return protocol.ReadFileResPayload{
 			Path:  filepath.ToSlash(canonical),
 			Size:  info.Size(),
-			Error: "binary or non-UTF-8 file (cannot preview inline)",
+			Error: "binary file (cannot preview inline)",
 		}
+	}
+	content := string(data)
+	if !utf8.Valid(data) {
+		content = strings.ToValidUTF8(content, " ")
 	}
 	return protocol.ReadFileResPayload{
 		Path:      filepath.ToSlash(canonical),
 		IsDir:     false,
-		Content:   string(data),
+		Content:   content,
 		Truncated: truncated,
 		Size:      info.Size(),
 	}
+}
+
+// trimIncompleteTrailingUTF8 backs off up to 3 bytes if slicing at maxBytes split a multi-byte UTF-8 rune.
+func trimIncompleteTrailingUTF8(b []byte) []byte {
+	for cut := 0; cut < 4 && len(b) > 0; cut++ {
+		if utf8.Valid(b) {
+			return b
+		}
+		last := b[len(b)-1]
+		// Only trim bytes that could be part of an incomplete trailing UTF-8 sequence (high bit set).
+		if last < 0x80 {
+			break
+		}
+		b = b[:len(b)-1]
+		// Stop once we trimmed the UTF-8 leading byte (11xxxxxx)
+		if last&0xC0 == 0xC0 {
+			break
+		}
+	}
+	return b
+}
+
+func isLikelyBinary(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	if bytes.IndexByte(data, 0) != -1 {
+		return true
+	}
+	control := 0
+	for _, c := range data {
+		if c < 0x20 && c != '\n' && c != '\r' && c != '\t' && c != '\f' {
+			control++
+		}
+	}
+	return control*10 > len(data)
 }

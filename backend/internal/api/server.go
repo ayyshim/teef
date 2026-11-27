@@ -845,7 +845,7 @@ func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices 
 		}
 		reqFrame, err := protocol.NewDeviceFrame(
 			protocol.FrameReadFileReq, m.Device.ID, "", "", "",
-			protocol.ReadFileReqPayload{Path: m.Path, MaxBytes: 12 * 1024},
+			protocol.ReadFileReqPayload{Path: m.Path, MaxBytes: 64 * 1024},
 		)
 		if err != nil {
 			continue

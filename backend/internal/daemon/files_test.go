@@ -73,4 +73,13 @@ func TestListFilesSandboxAndSearch(t *testing.T) {
 	if rfOut.Error == "" || rfOut.Content != "" {
 		t.Fatalf("expected outside sandbox rejection, got %+v", rfOut)
 	}
+
+	// 6. ReadFile cleanly trims mid-rune UTF-8 truncation boundary (regression for multi-byte chars at maxBytes)
+	mdPath := filepath.Join(allowed, "design.md")
+	// 10 ASCII bytes + 3-byte em-dash "—" (bytes 10,11,12) + trailing text -> truncating at 11 splits the rune
+	_ = os.WriteFile(mdPath, []byte("0123456789—after"), 0o644)
+	rfTrunc := ReadFile(sb, protocol.ReadFileReqPayload{Path: mdPath, MaxBytes: 11})
+	if rfTrunc.Error != "" || !rfTrunc.Truncated || rfTrunc.Content != "0123456789" {
+		t.Fatalf("expected clean UTF-8 boundary truncation, got %+v", rfTrunc)
+	}
 }
