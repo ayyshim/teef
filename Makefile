@@ -9,11 +9,11 @@ build-web:
 
 build-hub:
 	mkdir -p bin
-	cd backend && go build -o ../bin/teef ./cmd/teef
+	cd backend && go build -buildvcs=false -o ../bin/teef ./cmd/teef
 
 build-client:
 	mkdir -p bin
-	cd backend && go build -o ../bin/teefd ./cmd/teefd
+	cd backend && go build -buildvcs=false -o ../bin/teefd ./cmd/teefd
 
 dev-hub:
 	cd backend && go run ./cmd/teef --sim

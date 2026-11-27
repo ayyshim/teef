@@ -1,0 +1,622 @@
+package scheduler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/protocol"
+	"github.com/ayyshim/teef/backend/internal/store"
+	"github.com/ayyshim/teef/backend/internal/ws"
+	"github.com/google/uuid"
+)
+
+type Scheduler struct {
+	store   *store.Store
+	hub     *ws.Hub
+	simMode bool
+}
+
+func New(st *store.Store, hub *ws.Hub, simMode bool) *Scheduler {
+	sc := &Scheduler{store: st, hub: hub, simMode: simMode}
+	hub.SetDeviceHandlers(ws.DeviceHandlers{
+		OnFrame:      sc.HandleDeviceFrame,
+		OnDisconnect: sc.HandleDeviceDisconnect,
+	})
+	return sc
+}
+
+func uid(prefix string) string {
+	return prefix + "-" + uuid.NewString()[:8]
+}
+
+// DispatchPod sends a real DISPATCH_JOB frame to the target connected teefd daemon if online.
+func (s *Scheduler) DispatchPod(workspaceID string, pod domain.CanvasNode) bool {
+	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
+		return false
+	}
+	snap := s.store.Snapshot()
+	var board domain.Board
+	for _, b := range snap.Boards {
+		if b.ID == workspaceID {
+			board = b
+			break
+		}
+	}
+
+	var personaInstr string
+	for _, p := range snap.Personas {
+		if p.ID == pod.PersonaID {
+			personaInstr = p.Instructions
+			break
+		}
+	}
+	skillSet := make(map[string]bool)
+	for _, id := range pod.EquippedSkillIDs {
+		skillSet[id] = true
+	}
+	var checklists, allowedTools []string
+	for _, sk := range snap.Skills {
+		if skillSet[sk.ID] {
+			checklists = append(checklists, sk.ChecklistSteps...)
+			allowedTools = append(allowedTools, sk.AllowedTools...)
+		}
+	}
+	var sharedMem []string
+	for _, n := range board.Nodes {
+		if n.Type == "memory" {
+			for _, e := range n.Entries {
+				sharedMem = append(sharedMem, fmt.Sprintf("[%s] %s", e.Category, e.Text))
+			}
+		}
+	}
+
+	autonomy := "ask_risky"
+	for _, t := range snap.Teams {
+		for _, m := range t.Members {
+			if m.ID == pod.MemberID {
+				autonomy = m.Autonomy
+				if m.CustomInstructions != "" {
+					personaInstr = strings.TrimSpace(personaInstr + "\n" + m.CustomInstructions)
+				}
+			}
+		}
+	}
+
+	payload := protocol.DispatchJobPayload{
+		JobID:               "job-" + pod.ID,
+		WorkspaceID:         workspaceID,
+		NodeID:              pod.ID,
+		AgentName:           pod.Persona,
+		Role:                pod.RoleLabel,
+		CliRuntime:          pod.CliRuntime,
+		EffortLevel:         pod.EffortLevel,
+		Autonomy:            autonomy,
+		WorkingDir:          pod.WorkingDir,
+		Title:               pod.Title,
+		Prompt:              pod.Summary,
+		PersonaInstructions: personaInstr,
+		SkillChecklists:     checklists,
+		AllowedTools:        allowedTools,
+		SharedMemory:        sharedMem,
+	}
+	frame, err := protocol.NewDeviceFrame(protocol.FrameDispatchJob, pod.DeviceID, payload.JobID, workspaceID, pod.ID, payload)
+	if err != nil {
+		return false
+	}
+	return s.hub.SendToDevice(pod.DeviceID, frame)
+}
+
+func (s *Scheduler) SteerPod(workspaceID string, pod domain.CanvasNode, directive string) {
+	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
+		return
+	}
+	frame, err := protocol.NewDeviceFrame(
+		protocol.FrameSteerPod, pod.DeviceID, "job-"+pod.ID, workspaceID, pod.ID,
+		protocol.SteerPodPayload{Directive: directive},
+	)
+	if err == nil {
+		s.hub.SendToDevice(pod.DeviceID, frame)
+	}
+}
+
+func (s *Scheduler) CancelPod(workspaceID string, pod domain.CanvasNode, reason string) {
+	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
+		return
+	}
+	frame, err := protocol.NewDeviceFrame(
+		protocol.FrameCancelExecution, pod.DeviceID, "job-"+pod.ID, workspaceID, pod.ID,
+		protocol.CancelExecutionPayload{Reason: reason},
+	)
+	if err == nil {
+		s.hub.SendToDevice(pod.DeviceID, frame)
+	}
+}
+
+func (s *Scheduler) RelayGateResolution(workspaceID string, nodeID, gateID, action, resolution string, pinToMemory bool) {
+	board, ok := s.store.GetBoard(workspaceID)
+	if !ok {
+		return
+	}
+	for _, n := range board.Nodes {
+		if n.ID == nodeID && n.Type == "agent" && n.DeviceID != "" {
+			frame, err := protocol.NewDeviceFrame(
+				protocol.FrameGateResolved, n.DeviceID, "job-"+n.ID, workspaceID, n.ID,
+				protocol.GateResolvedPayload{
+					GateID:      gateID,
+					Action:      action,
+					Resolution:  resolution,
+					PinToMemory: pinToMemory,
+				},
+			)
+			if err == nil {
+				s.hub.SendToDevice(n.DeviceID, frame)
+			}
+			return
+		}
+	}
+}
+
+// HandleDeviceFrame handles inbound frames from real connected teefd daemons.
+func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFrame) {
+	switch frame.Type {
+	case protocol.FrameDeviceHello, protocol.FrameDeviceHeartbeat:
+		var hello protocol.DeviceHelloPayload
+		if err := json.Unmarshal(frame.Payload, &hello); err != nil {
+			return
+		}
+		var resumedPods []struct {
+			wsID string
+			pod  domain.CanvasNode
+		}
+		_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+			for i := range snap.Devices {
+				if snap.Devices[i].ID == deviceID {
+					if hello.Name != "" {
+						snap.Devices[i].Name = hello.Name
+					}
+					if hello.Hostname != "" {
+						snap.Devices[i].Hostname = hello.Hostname
+					}
+					if hello.OS != "" {
+						snap.Devices[i].OS = hello.OS
+					}
+					if hello.Location != "" {
+						snap.Devices[i].Location = hello.Location
+					}
+					if len(hello.InstalledClis) > 0 {
+						snap.Devices[i].InstalledClis = hello.InstalledClis
+					}
+					if hello.Directories != nil {
+						snap.Devices[i].Directories = hello.Directories
+					}
+					snap.Devices[i].Status = "online"
+					snap.Devices[i].LastSeen = "Connected now"
+				}
+			}
+			// Auto-resume pods paused due to offline device disconnect
+			if frame.Type == protocol.FrameDeviceHello {
+				for bi := range snap.Boards {
+					b := &snap.Boards[bi]
+					for ni := range b.Nodes {
+						if b.Nodes[ni].Type == "agent" && b.Nodes[ni].DeviceID == deviceID && b.Nodes[ni].Status == "paused" {
+							b.Nodes[ni].Status = "running"
+							b.Nodes[ni].Logs = append(b.Nodes[ni].Logs, "Device reconnected — resuming execution")
+							resumedPods = append(resumedPods, struct {
+								wsID string
+								pod  domain.CanvasNode
+							}{b.ID, b.Nodes[ni]})
+						}
+					}
+					for ii := range b.InboxItems {
+						if b.InboxItems[ii].Status == "open" && strings.HasPrefix(b.InboxItems[ii].Title, "Device offline:") {
+							b.InboxItems[ii].Status = "resolved"
+							b.InboxItems[ii].Resolution = "Device reconnected"
+						}
+					}
+				}
+			}
+			return nil
+		})
+		s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+		for _, r := range resumedPods {
+			s.DispatchPod(r.wsID, r.pod)
+		}
+
+	case protocol.FrameTerminalLine:
+		var p protocol.TerminalLinePayload
+		if err := json.Unmarshal(frame.Payload, &p); err != nil {
+			return
+		}
+		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range b.Nodes {
+				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, p.Line)
+					if len(b.Nodes[i].TerminalLines) > 80 {
+						b.Nodes[i].TerminalLines = b.Nodes[i].TerminalLines[len(b.Nodes[i].TerminalLines)-80:]
+					}
+					b.Nodes[i].Logs = append(b.Nodes[i].Logs, p.Line.Text)
+					if len(b.Nodes[i].Logs) > 8 {
+						b.Nodes[i].Logs = b.Nodes[i].Logs[len(b.Nodes[i].Logs)-8:]
+					}
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			s.hub.Broadcast(frame.WorkspaceID, protocol.EventTerminalLine, map[string]any{
+				"nodeId": frame.NodeID, "line": p.Line, "board": updated,
+			})
+		}
+
+	case protocol.FrameStepProgress:
+		var p protocol.StepProgressPayload
+		if err := json.Unmarshal(frame.Payload, &p); err != nil {
+			return
+		}
+		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range b.Nodes {
+				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					if p.StepIndex >= 0 && p.StepIndex < len(b.Nodes[i].Steps) {
+						b.Nodes[i].Steps[p.StepIndex].Done = p.Done
+					} else if p.Label != "" {
+						b.Nodes[i].Steps = append(b.Nodes[i].Steps, domain.AgentStep{ID: uid("st"), Label: p.Label, Done: p.Done})
+					}
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			s.hub.Broadcast(frame.WorkspaceID, protocol.EventNodeUpsert, updated)
+		}
+
+	case protocol.FrameGateRequested:
+		var p protocol.GateRequestedPayload
+		if err := json.Unmarshal(frame.Payload, &p); err != nil {
+			return
+		}
+		if p.GateID == "" {
+			p.GateID = uid("inbox")
+		}
+		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			agentName := p.AgentName
+			for i := range b.Nodes {
+				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					b.Nodes[i].Status = "needs_you"
+					b.Nodes[i].PendingGateID = p.GateID
+					if agentName == "" {
+						agentName = b.Nodes[i].Persona
+					}
+				}
+			}
+			b.InboxItems = append([]domain.InboxItem{{
+				ID: p.GateID, NodeID: frame.NodeID, AgentName: agentName, Kind: p.Kind,
+				Title: p.Title, Detail: p.Detail, CommandPreview: p.CommandPreview,
+				Options: p.Options, Status: "open", CreatedAt: "Just now",
+			}}, b.InboxItems...)
+			return nil
+		})
+		if err == nil {
+			s.hub.Broadcast(frame.WorkspaceID, protocol.EventGateOpened, updated)
+		}
+
+	case protocol.FrameDiffProduced:
+		var p protocol.DiffProducedPayload
+		if err := json.Unmarshal(frame.Payload, &p); err != nil {
+			return
+		}
+		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+			var srcAgent *domain.CanvasNode
+			for i := range b.Nodes {
+				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					srcAgent = &b.Nodes[i]
+					b.Nodes[i].FilesTouched++
+					break
+				}
+			}
+			devName := ""
+			for _, d := range snap.Devices {
+				if d.ID == deviceID {
+					devName = d.Name
+					break
+				}
+			}
+			// Update existing diff card for same source+filePath or create a new one
+			for i := range b.Nodes {
+				if b.Nodes[i].Type == "diff" && b.Nodes[i].SourceAgentID == frame.NodeID && b.Nodes[i].FilePath == p.FilePath {
+					b.Nodes[i].Lines = p.Lines
+					b.Nodes[i].Summary = p.Summary
+					b.Nodes[i].ReviewStatus = "pending"
+					return nil
+				}
+			}
+			diffID := uid("diff")
+			x, y := 1054.0, 132.0
+			author := "Agent"
+			if srcAgent != nil {
+				x = srcAgent.X + srcAgent.Width + 60
+				y = srcAgent.Y
+				author = srcAgent.Persona
+			}
+			b.Nodes = append(b.Nodes, domain.CanvasNode{
+				ID: diffID, Type: "diff", FilePath: p.FilePath, Language: p.Language, Summary: p.Summary,
+				AuthorAgent: author, DeviceName: devName, WorkingDir: p.WorkingDir, SourceAgentID: frame.NodeID,
+				ReviewStatus: "pending", X: x, Y: y, Width: 392, Height: 320, ZIndex: 12,
+				Lines: p.Lines, Comments: []domain.DiffComment{},
+			})
+			b.Edges = append(b.Edges, domain.CanvasEdge{
+				ID: uid("edge"), SourceID: frame.NodeID, TargetID: diffID, Kind: "produces", Label: "Diff",
+			})
+			b.Activities = append([]domain.ActivityItem{{
+				ID: uid("act"), Actor: author, Action: "staged diff for " + p.FilePath,
+				Detail: p.Summary, NodeID: diffID, Timestamp: "Just now", Kind: "diff",
+			}}, b.Activities...)
+			return nil
+		})
+		if err == nil {
+			s.hub.Broadcast(frame.WorkspaceID, protocol.EventNodeUpsert, updated)
+		}
+
+	case protocol.FrameJobCompleted:
+		var spawned []domain.CanvasNode
+		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range b.Nodes {
+				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					b.Nodes[i].Status = "done"
+					for si := range b.Nodes[i].Steps {
+						b.Nodes[i].Steps[si].Done = true
+					}
+					b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Job completed on client device")
+				}
+			}
+			spawned = unblockReadyPods(b)
+			return nil
+		})
+		if err == nil {
+			s.hub.Broadcast(frame.WorkspaceID, protocol.EventNodeUpsert, updated)
+			for _, pod := range spawned {
+				s.DispatchPod(frame.WorkspaceID, pod)
+			}
+		}
+
+	case protocol.FrameJobFailed:
+		var p protocol.JobStatusPayload
+		_ = json.Unmarshal(frame.Payload, &p)
+		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range b.Nodes {
+				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					b.Nodes[i].Status = "needs_you"
+					b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Execution error: "+p.Error)
+					b.InboxItems = append([]domain.InboxItem{{
+						ID: uid("inbox"), NodeID: b.Nodes[i].ID, AgentName: b.Nodes[i].Persona,
+						Kind: "question", Title: "Execution error on " + b.Nodes[i].DeviceName,
+						Detail: p.Error, Status: "open", CreatedAt: "Just now",
+					}}, b.InboxItems...)
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			s.hub.Broadcast(frame.WorkspaceID, protocol.EventGateOpened, updated)
+		}
+
+	case protocol.FrameJobDisbanded:
+		log.Printf("[scheduler] daemon %s confirmed disband of %s", deviceID, frame.NodeID)
+	}
+}
+
+// HandleDeviceDisconnect pauses active pods for the disconnected device and creates an offline gate.
+func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		devName := deviceID
+		for i := range snap.Devices {
+			if snap.Devices[i].ID == deviceID {
+				snap.Devices[i].Status = "offline"
+				snap.Devices[i].LastSeen = "Disconnected"
+				devName = snap.Devices[i].Name
+			}
+		}
+		for bi := range snap.Boards {
+			b := &snap.Boards[bi]
+			for ni := range b.Nodes {
+				if b.Nodes[ni].Type == "agent" && b.Nodes[ni].DeviceID == deviceID &&
+					(b.Nodes[ni].Status == "running" || b.Nodes[ni].Status == "revising") {
+					gateID := uid("inbox")
+					b.Nodes[ni].Status = "paused"
+					b.Nodes[ni].PendingGateID = gateID
+					b.Nodes[ni].Logs = append(b.Nodes[ni].Logs, "Paused: client device disconnected")
+					b.InboxItems = append([]domain.InboxItem{{
+						ID: gateID, NodeID: b.Nodes[ni].ID, AgentName: b.Nodes[ni].Persona,
+						Kind: "permission", Title: "Device offline: " + devName,
+						Detail: fmt.Sprintf("%s disconnected mid-task. Reconnect `teefd` to auto-resume, or steer to another device.", devName),
+						Status: "open", CreatedAt: "Just now",
+					}}, b.InboxItems...)
+				}
+			}
+		}
+		return nil
+	})
+	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+}
+
+// EvaluateUnblocked checks queued pods whose upstream edges are all complete/approved and launches them.
+func (s *Scheduler) EvaluateUnblocked(workspaceID string) {
+	var unblocked []domain.CanvasNode
+	updated, err := s.store.MutateBoard(workspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		unblocked = unblockReadyPods(b)
+		return nil
+	})
+	if err == nil && len(unblocked) > 0 {
+		s.hub.Broadcast(workspaceID, protocol.EventNodeUpsert, updated)
+		for _, pod := range unblocked {
+			s.DispatchPod(workspaceID, pod)
+		}
+	}
+}
+
+func unblockReadyPods(b *domain.Board) []domain.CanvasNode {
+	nodeMap := make(map[string]domain.CanvasNode, len(b.Nodes))
+	for _, n := range b.Nodes {
+		nodeMap[n.ID] = n
+	}
+	var started []domain.CanvasNode
+	for i := range b.Nodes {
+		n := &b.Nodes[i]
+		if n.Type != "agent" || n.Status != "queued" {
+			continue
+		}
+		incoming := 0
+		ready := true
+		for _, e := range b.Edges {
+			if e.TargetID != n.ID || e.Kind != "dependency" {
+				continue
+			}
+			incoming++
+			src, ok := nodeMap[e.SourceID]
+			if !ok {
+				continue
+			}
+			switch src.Type {
+			case "agent":
+				if src.Status != "done" && src.Status != "approved" {
+					ready = false
+				}
+			case "diff":
+				if src.ReviewStatus != "approved" {
+					ready = false
+				}
+			case "goal":
+				if src.Status != "orchestrating" && src.Status != "complete" {
+					ready = false
+				}
+			}
+		}
+		if incoming > 0 && ready {
+			n.Status = "running"
+			n.Logs = append(n.Logs, "Upstream gates cleared — starting execution...")
+			n.TerminalLines = append(n.TerminalLines, domain.TerminalLine{
+				ID: uid("tl"), Time: time.Now().Format("15:04:05"), Kind: "cmd",
+				Text: fmt.Sprintf("[%s] $ %s --effort %s --upstream-gates=verified", n.DeviceName, n.CliRuntime, n.EffortLevel),
+			})
+			b.Activities = append([]domain.ActivityItem{{
+				ID: uid("act"), Actor: n.Persona, Action: "started via Orchestrator handoff",
+				Detail: n.Title, NodeID: n.ID, Timestamp: "Just now", Kind: "handoff",
+			}}, b.Activities...)
+			started = append(started, *n)
+		}
+	}
+
+	// Mark parent goals complete when all spawned tasks are done
+	for i := range b.Nodes {
+		g := &b.Nodes[i]
+		if g.Type != "goal" || g.Status != "orchestrating" || len(g.SpawnedTaskIDs) == 0 {
+			continue
+		}
+		allDone := true
+		for _, cid := range g.SpawnedTaskIDs {
+			c, ok := nodeMap[cid]
+			if !ok || c.Type != "agent" || c.Status != "done" {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			g.Status = "complete"
+		}
+	}
+	return started
+}
+
+// StartSimLoop advances simulated virtual pods when --sim mode is active (skips real connected daemons).
+func (s *Scheduler) StartSimLoop(ctx context.Context) {
+	if !s.simMode {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.stepSimulatedBoards()
+			}
+		}
+	}()
+}
+
+func (s *Scheduler) stepSimulatedBoards() {
+	snap := s.store.Snapshot()
+	for _, b := range snap.Boards {
+		if !b.SimulationRunning {
+			continue
+		}
+		changed := false
+		updated, err := s.store.MutateBoard(b.ID, func(board *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range board.Nodes {
+				n := &board.Nodes[i]
+				if n.Type != "agent" || (n.Status != "running" && n.Status != "revising") {
+					continue
+				}
+				// Skip pods owned by a real connected teefd daemon
+				if n.DeviceID != "" && s.hub.IsDeviceConnected(n.DeviceID) {
+					continue
+				}
+				changed = true
+				n.ElapsedSeconds += 3
+				nextIdx := -1
+				for si, st := range n.Steps {
+					if !st.Done {
+						nextIdx = si
+						break
+					}
+				}
+				if nextIdx != -1 && n.ElapsedSeconds%6 < 3 {
+					n.Steps[nextIdx].Done = true
+					stepLabel := n.Steps[nextIdx].Label
+					allDone := true
+					for _, st := range n.Steps {
+						if !st.Done {
+							allDone = false
+							break
+						}
+					}
+					kind := "patch"
+					msg := "Completed step: " + stepLabel
+					if allDone {
+						kind = "ok"
+						msg = "Verified & completed: " + stepLabel
+						n.Status = "done"
+						board.Activities = append([]domain.ActivityItem{{
+							ID: uid("act"), Actor: n.Persona, Action: "finished task execution",
+							Detail: fmt.Sprintf("%s — all %d steps verified.", n.Title, len(n.Steps)),
+							NodeID: n.ID, Timestamp: "Just now", Kind: "handoff",
+						}}, board.Activities...)
+					}
+					n.Logs = append(n.Logs, msg)
+					if len(n.Logs) > 5 {
+						n.Logs = n.Logs[len(n.Logs)-5:]
+					}
+					n.TerminalLines = append(n.TerminalLines, domain.TerminalLine{
+						ID: uid("tl"), Time: time.Now().Format("15:04:05"), Kind: kind, Text: msg,
+					})
+					if len(n.TerminalLines) > 16 {
+						n.TerminalLines = n.TerminalLines[len(n.TerminalLines)-16:]
+					}
+				}
+			}
+			if len(unblockReadyPods(board)) > 0 {
+				changed = true
+			}
+			return nil
+		})
+		if err == nil && changed {
+			s.hub.Broadcast(b.ID, protocol.EventHeatmapTick, updated)
+		}
+	}
+}

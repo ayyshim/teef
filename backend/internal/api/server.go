@@ -1,0 +1,1384 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/ayyshim/teef/backend/internal/artifacts"
+	"github.com/ayyshim/teef/backend/internal/auth"
+	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/orchestrator"
+	"github.com/ayyshim/teef/backend/internal/protocol"
+	"github.com/ayyshim/teef/backend/internal/scheduler"
+	"github.com/ayyshim/teef/backend/internal/store"
+	"github.com/ayyshim/teef/backend/internal/ws"
+	"github.com/google/uuid"
+)
+
+type Config struct {
+	PublicURL    string
+	AuthRequired bool
+	SimMode      bool
+	WebFS        fs.FS
+	WebDir       string
+}
+
+type Server struct {
+	cfg       Config
+	store     *store.Store
+	hub       *ws.Hub
+	scheduler *scheduler.Scheduler
+	mailer    auth.MailerConfig
+	mux       *http.ServeMux
+}
+
+func NewServer(cfg Config, st *store.Store, hub *ws.Hub, sched *scheduler.Scheduler) *Server {
+	s := &Server{
+		cfg:       cfg,
+		store:     st,
+		hub:       hub,
+		scheduler: sched,
+		mailer:    auth.LoadMailerConfigFromEnv(),
+		mux:       http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) registerRoutes() {
+	// Health & Auth
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
+	s.mux.HandleFunc("POST /api/auth/magic-link", s.handleRequestMagicLink)
+	s.mux.HandleFunc("POST /api/auth/verify", s.handleVerifyMagicLink)
+	s.mux.HandleFunc("GET /api/auth/verify", s.handleVerifyMagicLink)
+	s.mux.HandleFunc("POST /api/auth/totp/verify", s.requireSessionAllowPendingTOTP(s.handleVerifyTOTP))
+	s.mux.HandleFunc("POST /api/auth/totp/setup", s.requireAuth(s.handleTOTPSetup))
+	s.mux.HandleFunc("POST /api/auth/totp/confirm", s.requireAuth(s.handleTOTPConfirm))
+	s.mux.HandleFunc("POST /api/auth/totp/disable", s.requireAuth(s.handleTOTPDisable))
+	s.mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+
+	// Full snapshot & presets
+	s.mux.HandleFunc("GET /api/state", s.requireAuth(s.handleGetState))
+	s.mux.HandleFunc("POST /api/reset-presets", s.requireAuth(s.handleResetPresets))
+
+	// Workspaces & Spatial State
+	s.mux.HandleFunc("GET /api/workspaces", s.requireAuth(s.handleListWorkspaces))
+	s.mux.HandleFunc("POST /api/workspaces", s.requireAuth(s.handleCreateWorkspace))
+	s.mux.HandleFunc("GET /api/workspaces/{id}", s.requireAuth(s.handleGetWorkspace))
+	s.mux.HandleFunc("PATCH /api/workspaces/{id}", s.requireAuth(s.handlePatchWorkspace))
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}", s.requireAuth(s.handleDeleteWorkspace))
+	s.mux.HandleFunc("PATCH /api/workspaces/{id}/nodes/batch", s.requireAuth(s.handleBatchNodes))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/operator-nodes", s.requireAuth(s.handleCreateOperatorNode))
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}/nodes", s.requireAuth(s.handleDeleteOperatorNodes))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory", s.requireAuth(s.handleAddMemoryEntry))
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}/memory/{nodeId}/entries/{entryId}", s.requireAuth(s.handleDeleteMemoryEntry))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/tidy", s.requireAuth(s.handleTidyWorkspace))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/export", s.requireAuth(s.handleExportWorkspace))
+	s.mux.HandleFunc("POST /api/workspaces/import", s.requireAuth(s.handleImportWorkspace))
+
+	// Orchestrator & Goal Lifecycle
+	s.mux.HandleFunc("POST /api/workspaces/{id}/orchestrator/messages", s.requireAuth(s.handleOrchestratorMessage))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/suggestions", s.requireAuth(s.handleSuggestions))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/close", s.requireAuth(s.handleCloseGoal))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/disband", s.requireAuth(s.handleDisbandGoal))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/tasks/{agentId}/disband", s.requireAuth(s.handleDisbandTask))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/archives/{archiveId}/reopen", s.requireAuth(s.handleReopenArchive))
+
+	// Inbox Gates & Output Reviews
+	s.mux.HandleFunc("POST /api/workspaces/{id}/inbox/{itemId}/resolve", s.requireAuth(s.handleResolveInbox))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/diffs/{diffId}/approve", s.requireAuth(s.handleApproveDiff))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/diffs/{diffId}/request-changes", s.requireAuth(s.handleRequestDiffChanges))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/diffs/{diffId}/comments", s.requireAuth(s.handleAddDiffComment))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/diffs/{diffId}/comments/{commentId}/toggle", s.requireAuth(s.handleToggleDiffComment))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/diffs/{diffId}/download", s.requireAuth(s.handleDownloadDiff))
+
+	// Hub Studio: Teams, Library, Devices & Mounts
+	s.mux.HandleFunc("GET /api/teams", s.requireAuth(s.handleListTeams))
+	s.mux.HandleFunc("POST /api/teams", s.requireAuth(s.handleSaveTeam))
+	s.mux.HandleFunc("PUT /api/teams/{id}", s.requireAuth(s.handleSaveTeam))
+	s.mux.HandleFunc("DELETE /api/teams/{id}", s.requireAuth(s.handleDeleteTeam))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/active-team", s.requireAuth(s.handleSetActiveTeam))
+
+	s.mux.HandleFunc("GET /api/library/personas", s.requireAuth(s.handleListPersonas))
+	s.mux.HandleFunc("POST /api/library/personas", s.requireAuth(s.handleSavePersona))
+	s.mux.HandleFunc("PUT /api/library/personas/{id}", s.requireAuth(s.handleSavePersona))
+	s.mux.HandleFunc("DELETE /api/library/personas/{id}", s.requireAuth(s.handleDeletePersona))
+
+	s.mux.HandleFunc("GET /api/library/skills", s.requireAuth(s.handleListSkills))
+	s.mux.HandleFunc("POST /api/library/skills", s.requireAuth(s.handleSaveSkill))
+	s.mux.HandleFunc("PUT /api/library/skills/{id}", s.requireAuth(s.handleSaveSkill))
+	s.mux.HandleFunc("DELETE /api/library/skills/{id}", s.requireAuth(s.handleDeleteSkill))
+
+	s.mux.HandleFunc("POST /api/devices/pair-token", s.requireAuth(s.handleCreatePairToken))
+	s.mux.HandleFunc("POST /api/devices/pair", s.handlePairDeviceExchange) // called by `teefd pair`
+	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
+	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateManualDevice))
+	s.mux.HandleFunc("DELETE /api/devices/{id}", s.requireAuth(s.handleDeleteDevice))
+	s.mux.HandleFunc("POST /api/devices/{id}/status", s.requireAuth(s.handleToggleDeviceStatus))
+	s.mux.HandleFunc("POST /api/devices/{id}/directories", s.requireAuth(s.handleAddDeviceDirectory))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/mounts/toggle", s.requireAuth(s.handleToggleMount))
+
+	// WebSockets
+	s.mux.HandleFunc("GET /ws/workspaces/{id}", s.requireAuth(s.handleBrowserWS))
+	s.mux.HandleFunc("GET /ws/device", s.handleDeviceWS)
+
+	// Embedded/static frontend SPA
+	s.mux.Handle("/", s.spaHandler())
+}
+
+func uid(prefix string) string {
+	return prefix + "-" + uuid.NewString()[:8]
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "simMode": s.cfg.SimMode})
+}
+
+func (s *Server) handleGetState(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Snapshot())
+}
+
+func (s *Server) handleResetPresets(w http.ResponseWriter, _ *http.Request) {
+	snap := s.store.ResetPresets(s.cfg.SimMode)
+	s.hub.BroadcastAll(protocol.EventSnapshot, snap)
+	writeJSON(w, http.StatusOK, snap)
+}
+
+// --- Workspaces ---
+
+func (s *Server) handleListWorkspaces(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Snapshot().Boards)
+}
+
+func (s *Server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name         string `json:"name"`
+		ActiveTeamID string `json:"activeTeamId"`
+	}
+	_ = decodeJSON(r, &body)
+	board := store.CreateBlankBoard(body.Name, body.ActiveTeamID)
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		snap.Boards = append(snap.Boards, board)
+		return nil
+	})
+	writeJSON(w, http.StatusCreated, board)
+}
+
+func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
+	board, ok := s.store.GetBoard(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, board)
+}
+
+func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Viewport          *domain.ViewportState `json:"viewport"`
+		SimulationRunning *bool                 `json:"simulationRunning"`
+		Board             *domain.Board         `json:"board"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		if body.Board != nil {
+			*b = *body.Board
+			b.ID = id
+		}
+		if body.Viewport != nil {
+			b.Viewport = *body.Viewport
+		}
+		if body.SimulationRunning != nil {
+			b.SimulationRunning = *body.SimulationRunning
+		}
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		if len(snap.Boards) <= 1 {
+			return fmt.Errorf("cannot delete last workspace")
+		}
+		next := make([]domain.Board, 0, len(snap.Boards))
+		for _, b := range snap.Boards {
+			if b.ID != id {
+				next = append(next, b)
+			}
+		}
+		snap.Boards = next
+		return nil
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleBatchNodes(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Nodes []domain.CanvasNode `json:"nodes"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	patchByID := make(map[string]domain.CanvasNode, len(body.Nodes))
+	for _, n := range body.Nodes {
+		patchByID[n.ID] = n
+	}
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		for i := range b.Nodes {
+			if p, ok := patchByID[b.Nodes[i].ID]; ok {
+				b.Nodes[i].X = p.X
+				b.Nodes[i].Y = p.Y
+				if p.Width > 0 {
+					b.Nodes[i].Width = p.Width
+				}
+				if p.Height > 0 {
+					b.Nodes[i].Height = p.Height
+				}
+				if p.ZIndex > 0 {
+					b.Nodes[i].ZIndex = p.ZIndex
+				}
+				if p.Text != "" {
+					b.Nodes[i].Text = p.Text
+				}
+				if p.Title != "" {
+					b.Nodes[i].Title = p.Title
+				}
+				if p.Color != "" {
+					b.Nodes[i].Color = p.Color
+				}
+				if p.Tone != "" {
+					b.Nodes[i].Tone = p.Tone
+				}
+			}
+		}
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleCreateOperatorNode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Type string  `json:"type"`
+		X    float64 `json:"x"`
+		Y    float64 `json:"y"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	if body.Type != "sticky" && body.Type != "frame" && body.Type != "memory" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "operators can only create sticky, frame, or memory nodes"})
+		return
+	}
+	var created domain.CanvasNode
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		maxZ, frames := 10, 0
+		for _, n := range b.Nodes {
+			if n.Type == "frame" {
+				frames++
+			} else if n.ZIndex > maxZ {
+				maxZ = n.ZIndex
+			}
+		}
+		switch body.Type {
+		case "frame":
+			created = domain.CanvasNode{
+				ID: uid("frame"), Type: "frame", Title: fmt.Sprintf("Phase %d Zone", frames+1),
+				PhaseLabel: fmt.Sprintf("%02d", frames+1), Tone: "neutral", CreatedBy: "operator",
+				X: body.X, Y: body.Y, Width: 440, Height: 480, ZIndex: 1,
+			}
+		case "memory":
+			created = domain.CanvasNode{
+				ID: uid("memory"), Type: "memory", Title: "Shared Team Memory", CreatedBy: "operator",
+				X: body.X, Y: body.Y, Width: 356, Height: 260, ZIndex: maxZ + 1,
+				Entries: []domain.MemoryEntry{{
+					ID: uid("mem"), Category: "Convention", Source: "Operator", UpdatedAt: "Just now",
+					Text: "Pin decisions or rules here so the Orchestrator and every team member honor them.",
+				}},
+			}
+		default:
+			created = domain.CanvasNode{
+				ID: uid("sticky"), Type: "sticky", Color: "butter", Author: "Operator", CreatedBy: "operator",
+				Text: "Double-click to leave a spatial note for your workspace…",
+				X: body.X, Y: body.Y, Width: 220, Height: 132, ZIndex: maxZ + 2,
+			}
+		}
+		b.Nodes = append(b.Nodes, created)
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusCreated, map[string]any{"node": created, "board": updated})
+}
+
+func (s *Server) handleDeleteOperatorNodes(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	del := make(map[string]bool, len(body.IDs))
+	for _, nid := range body.IDs {
+		del[nid] = true
+	}
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		next := make([]domain.CanvasNode, 0, len(b.Nodes))
+		removed := make(map[string]bool)
+		for _, n := range b.Nodes {
+			if del[n.ID] && (n.Type == "sticky" || n.Type == "frame" || n.Type == "memory") {
+				removed[n.ID] = true
+				continue
+			}
+			next = append(next, n)
+		}
+		b.Nodes = next
+		var edges []domain.CanvasEdge
+		for _, e := range b.Edges {
+			if !removed[e.SourceID] && !removed[e.TargetID] {
+				edges = append(edges, e)
+			}
+		}
+		b.Edges = edges
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeDelete, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAddMemoryEntry(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		MemoryNodeID string `json:"memoryNodeId"`
+		Text         string `json:"text"`
+		Category     string `json:"category"`
+	}
+	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "text required"})
+		return
+	}
+	if body.Category == "" {
+		body.Category = "Decision"
+	}
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		entry := domain.MemoryEntry{ID: uid("mem"), Category: body.Category, Text: strings.TrimSpace(body.Text), Source: "Operator", UpdatedAt: "Just now"}
+		targetIdx := -1
+		for i, n := range b.Nodes {
+			if n.Type == "memory" && (body.MemoryNodeID == "" || n.ID == body.MemoryNodeID) {
+				targetIdx = i
+				break
+			}
+		}
+		if targetIdx == -1 {
+			b.Nodes = append(b.Nodes, domain.CanvasNode{
+				ID: uid("memory"), Type: "memory", Title: "Shared Team Memory", CreatedBy: "operator",
+				X: 100, Y: 100, Width: 356, Height: 260, ZIndex: 12, Entries: []domain.MemoryEntry{entry},
+			})
+		} else {
+			b.Nodes[targetIdx].Entries = append([]domain.MemoryEntry{entry}, b.Nodes[targetIdx].Entries...)
+		}
+		b.Activities = append([]domain.ActivityItem{{
+			ID: uid("act"), Actor: "Operator", Action: "pinned entry to Shared Team Memory",
+			Detail: entry.Text, Timestamp: "Just now", Kind: "memory",
+		}}, b.Activities...)
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteMemoryEntry(w http.ResponseWriter, r *http.Request) {
+	id, nodeID, entryID := r.PathValue("id"), r.PathValue("nodeId"), r.PathValue("entryId")
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		for i := range b.Nodes {
+			if b.Nodes[i].ID == nodeID && b.Nodes[i].Type == "memory" {
+				next := make([]domain.MemoryEntry, 0, len(b.Nodes[i].Entries))
+				for _, e := range b.Nodes[i].Entries {
+					if e.ID != entryID {
+						next = append(next, e)
+					}
+				}
+				b.Nodes[i].Entries = next
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleTidyWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		*b = orchestrator.AutoTidy(*b)
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleExportWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	snap := s.store.Snapshot()
+	board, ok := s.store.GetBoard(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"schemaVersion": 4,
+		"board":         board,
+		"devices":       snap.Devices,
+		"teams":         snap.Teams,
+		"personas":      snap.Personas,
+		"skills":        snap.Skills,
+	})
+}
+
+func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Board    *domain.Board           `json:"board"`
+		Teams    []domain.AgentTeam      `json:"teams"`
+		Personas []domain.PersonaProfile `json:"personas"`
+		Skills   []domain.Skill          `json:"skills"`
+		Devices  []domain.ClientDevice   `json:"devices"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.Board == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid workspace bundle"})
+		return
+	}
+	imported := *body.Board
+	imported.ID = uid("board-imp")
+	imported.UpdatedAt = "Just now"
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		if len(body.Skills) > 0 {
+			snap.Skills = body.Skills
+		}
+		if len(body.Personas) > 0 {
+			snap.Personas = body.Personas
+		}
+		if len(body.Teams) > 0 {
+			snap.Teams = body.Teams
+		}
+		if len(body.Devices) > 0 {
+			snap.Devices = body.Devices
+		}
+		snap.Boards = append(snap.Boards, imported)
+		return nil
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{"board": imported, "snapshot": s.store.Snapshot()})
+}
+
+// --- Orchestrator & Goal Lifecycle ---
+
+func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Text             string `json:"text"`
+		ReplyToMessageID string `json:"reply_to_message_id"`
+		ReplyToCamel     string `json:"replyToMessageId"`
+		GoalID           string `json:"goal_id"`
+		GoalIDCamel      string `json:"goalId"`
+	}
+	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message text required"})
+		return
+	}
+	replyTo := body.ReplyToMessageID
+	if replyTo == "" {
+		replyTo = body.ReplyToCamel
+	}
+	goalID := body.GoalID
+	if goalID == "" {
+		goalID = body.GoalIDCamel
+	}
+
+	var result orchestrator.Result
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+		result = orchestrator.ProcessMessage(*b, body.Text, snap.Teams, snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
+			ReplyToMessageID: replyTo,
+			GoalID:           goalID,
+		})
+		*b = result.Board
+		if result.UpdatedTeams != nil {
+			snap.Teams = result.UpdatedTeams
+		}
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+
+	// Dispatch live device commands to connected teefd daemons
+	for _, pod := range result.DisbandPods {
+		s.scheduler.CancelPod(id, pod, "Operator disbanded mid-flight")
+	}
+	for _, pod := range result.SpawnedPods {
+		s.scheduler.DispatchPod(id, pod)
+	}
+	for _, pod := range result.SteeredPods {
+		s.scheduler.SteerPod(id, pod, result.SteerText)
+	}
+	s.scheduler.EvaluateUnblocked(id)
+
+	evType := protocol.EventChatMessage
+	if result.ArchivedGoal != nil {
+		evType = protocol.EventGoalArchived
+	} else if len(result.DisbandPods) > 0 {
+		evType = protocol.EventGoalDisbanded
+	}
+	s.hub.Broadcast(id, evType, updated)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"board":       updated,
+		"teams":       s.store.Snapshot().Teams,
+		"focusNodeId": result.FocusNodeID,
+		"toast": map[string]any{
+			"title":  result.ToastTitle,
+			"detail": result.ToastDetail,
+			"tone":   result.ToastTone,
+		},
+	})
+}
+
+func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	snap := s.store.Snapshot()
+	board, ok := s.store.GetBoard(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	var team *domain.AgentTeam
+	for i := range snap.Teams {
+		if snap.Teams[i].ID == board.ActiveTeamID {
+			team = &snap.Teams[i]
+			break
+		}
+	}
+	if team == nil && len(snap.Teams) > 0 {
+		team = &snap.Teams[0]
+	}
+	resp := orchestrator.ComputeContextAwareSuggestions(board, team, snap.Personas, snap.Skills, snap.Devices)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleCloseGoal(w http.ResponseWriter, r *http.Request) {
+	id, goalID := r.PathValue("id"), r.PathValue("goalId")
+	var archived *domain.ArchivedGoal
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+		teamName := "Active Team"
+		for _, t := range snap.Teams {
+			if t.ID == b.ActiveTeamID {
+				teamName = t.Name
+				break
+			}
+		}
+		*b, archived = orchestrator.CloseGoal(*b, goalID, teamName)
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
+	writeJSON(w, http.StatusOK, map[string]any{"board": updated, "archived": archived})
+}
+
+func (s *Server) handleDisbandGoal(w http.ResponseWriter, r *http.Request) {
+	id, goalID := r.PathValue("id"), r.PathValue("goalId")
+	var disbanded []domain.CanvasNode
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		*b, _, disbanded, _, _ = orchestrator.DisbandGoal(*b, goalID)
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	for _, pod := range disbanded {
+		s.scheduler.CancelPod(id, pod, "Goal disbanded")
+	}
+	s.hub.Broadcast(id, protocol.EventGoalDisbanded, updated)
+	writeJSON(w, http.StatusOK, map[string]any{"board": updated, "removedPods": len(disbanded)})
+}
+
+func (s *Server) handleDisbandTask(w http.ResponseWriter, r *http.Request) {
+	id, agentID := r.PathValue("id"), r.PathValue("agentId")
+	var removed *domain.CanvasNode
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		*b, removed, _ = orchestrator.DisbandTask(*b, agentID)
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	if removed != nil {
+		s.scheduler.CancelPod(id, *removed, "Task disbanded")
+	}
+	s.hub.Broadcast(id, protocol.EventGoalDisbanded, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleReopenArchive(w http.ResponseWriter, r *http.Request) {
+	id, archID := r.PathValue("id"), r.PathValue("archiveId")
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		*b = orchestrator.ReopenArchivedGoal(*b, archID)
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// --- Inbox Gates & Output Diffs ---
+
+func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
+	id, itemID := r.PathValue("id"), r.PathValue("itemId")
+	var body struct {
+		Action      string `json:"action"`
+		Resolution  string `json:"resolution"`
+		PinToMemory bool   `json:"pin_to_memory"`
+		PinCamel    bool   `json:"pinToMemory"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	pin := body.PinToMemory || body.PinCamel
+	var resolvedItem *domain.InboxItem
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		for i := range b.InboxItems {
+			if b.InboxItems[i].ID == itemID {
+				b.InboxItems[i].Status = "resolved"
+				b.InboxItems[i].Resolution = body.Resolution
+				itemCopy := b.InboxItems[i]
+				resolvedItem = &itemCopy
+				break
+			}
+		}
+		if resolvedItem == nil {
+			return store.ErrNotFound
+		}
+		for i := range b.Nodes {
+			n := &b.Nodes[i]
+			if n.ID == resolvedItem.NodeID && n.Type == "agent" {
+				n.PendingGateID = ""
+				if body.Action == "deny" {
+					n.Status = "paused"
+					n.Logs = append(n.Logs, "Gate denied: "+body.Resolution)
+				} else {
+					n.Status = "running"
+					for si := range n.Steps {
+						if !n.Steps[si].Done {
+							n.Steps[si].Done = true
+							break
+						}
+					}
+					n.Logs = append(n.Logs, "Operator decided: "+body.Resolution, "Continuing execution...")
+				}
+			} else if n.ID == resolvedItem.NodeID && n.Type == "diff" {
+				if body.Action == "deny" {
+					n.ReviewStatus = "changes_requested"
+				} else {
+					n.ReviewStatus = "approved"
+				}
+			} else if pin && n.Type == "memory" {
+				n.Entries = append([]domain.MemoryEntry{{
+					ID: uid("mem"), Category: "Decision",
+					Text: resolvedItem.Title + ": " + body.Resolution, Source: "Operator Decision", UpdatedAt: "Just now",
+				}}, n.Entries...)
+			}
+		}
+		actVerb := "approved " + resolvedItem.AgentName
+		if body.Action == "deny" {
+			actVerb = "blocked " + resolvedItem.AgentName
+		} else if body.Action == "answer" {
+			actVerb = "answered " + resolvedItem.AgentName
+		}
+		kind := "gate"
+		if pin {
+			kind = "memory"
+		}
+		b.Activities = append([]domain.ActivityItem{{
+			ID: uid("act"), Actor: "Operator", Action: actVerb, Detail: body.Resolution,
+			NodeID: resolvedItem.NodeID, Timestamp: "Just now", Kind: kind,
+		}}, b.Activities...)
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "inbox item not found"})
+		return
+	}
+	s.scheduler.RelayGateResolution(id, resolvedItem.NodeID, resolvedItem.ID, body.Action, body.Resolution, pin)
+	s.scheduler.EvaluateUnblocked(id)
+	s.hub.Broadcast(id, protocol.EventGateResolved, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleApproveDiff(w http.ResponseWriter, r *http.Request) {
+	id, diffID := r.PathValue("id"), r.PathValue("diffId")
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		filePath := ""
+		for i := range b.Nodes {
+			if b.Nodes[i].ID == diffID && b.Nodes[i].Type == "diff" {
+				b.Nodes[i].ReviewStatus = "approved"
+				filePath = b.Nodes[i].FilePath
+			}
+		}
+		if filePath == "" {
+			return store.ErrNotFound
+		}
+		for i := range b.InboxItems {
+			if b.InboxItems[i].NodeID == diffID && b.InboxItems[i].Status == "open" {
+				b.InboxItems[i].Status = "resolved"
+				b.InboxItems[i].Resolution = "Approved on workspace"
+			}
+		}
+		b.Activities = append([]domain.ActivityItem{{
+			ID: uid("act"), Actor: "Operator", Action: "approved " + filePath,
+			Detail: "Unblocked downstream Orchestrator gates.", NodeID: diffID, Timestamp: "Just now", Kind: "diff",
+		}}, b.Activities...)
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "diff not found"})
+		return
+	}
+	s.scheduler.EvaluateUnblocked(id)
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleRequestDiffChanges(w http.ResponseWriter, r *http.Request) {
+	id, diffID := r.PathValue("id"), r.PathValue("diffId")
+	var body struct {
+		Note string `json:"note"`
+	}
+	_ = decodeJSON(r, &body)
+	note := strings.TrimSpace(body.Note)
+	if note == "" {
+		note = "Address inline comments and tighten final draft."
+	}
+	var steeredPod *domain.CanvasNode
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		var sourceAgentID, filePath, author string
+		for i := range b.Nodes {
+			if b.Nodes[i].ID == diffID && b.Nodes[i].Type == "diff" {
+				b.Nodes[i].ReviewStatus = "changes_requested"
+				sourceAgentID = b.Nodes[i].SourceAgentID
+				filePath = b.Nodes[i].FilePath
+				author = b.Nodes[i].AuthorAgent
+				b.Nodes[i].Comments = append(b.Nodes[i].Comments, domain.DiffComment{
+					ID: uid("cmt"), Author: "Operator", Text: note, CreatedAt: "Just now", Resolved: false,
+				})
+			}
+		}
+		if filePath == "" {
+			return store.ErrNotFound
+		}
+		for i := range b.Nodes {
+			if sourceAgentID != "" && b.Nodes[i].ID == sourceAgentID && b.Nodes[i].Type == "agent" {
+				b.Nodes[i].Status = "revising"
+				b.Nodes[i].Steps = append(b.Nodes[i].Steps, domain.AgentStep{ID: uid("st"), Label: "Revise " + path.Base(filePath) + " per review", Done: false})
+				b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Revision requested: "+note)
+				p := b.Nodes[i]
+				steeredPod = &p
+			}
+		}
+		b.Activities = append([]domain.ActivityItem{{
+			ID: uid("act"), Actor: "Operator", Action: "requested changes on " + filePath,
+			Detail: "Orchestrator routed revision back to " + author, NodeID: diffID, Timestamp: "Just now", Kind: "diff",
+		}}, b.Activities...)
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "diff not found"})
+		return
+	}
+	if steeredPod != nil {
+		s.scheduler.SteerPod(id, *steeredPod, note)
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAddDiffComment(w http.ResponseWriter, r *http.Request) {
+	id, diffID := r.PathValue("id"), r.PathValue("diffId")
+	var body struct {
+		Text       string `json:"text"`
+		LineNumber *int   `json:"line_number"`
+		LineCamel  *int   `json:"lineNumber"`
+	}
+	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "comment text required"})
+		return
+	}
+	ln := body.LineNumber
+	if ln == nil {
+		ln = body.LineCamel
+	}
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		for i := range b.Nodes {
+			if b.Nodes[i].ID == diffID && b.Nodes[i].Type == "diff" {
+				b.Nodes[i].Comments = append(b.Nodes[i].Comments, domain.DiffComment{
+					ID: uid("cmt"), LineNumber: ln, Author: "Operator", Text: strings.TrimSpace(body.Text), CreatedAt: "Just now",
+				})
+				return nil
+			}
+		}
+		return store.ErrNotFound
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "diff not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleToggleDiffComment(w http.ResponseWriter, r *http.Request) {
+	id, diffID, cmtID := r.PathValue("id"), r.PathValue("diffId"), r.PathValue("commentId")
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		for i := range b.Nodes {
+			if b.Nodes[i].ID == diffID && b.Nodes[i].Type == "diff" {
+				for j := range b.Nodes[i].Comments {
+					if b.Nodes[i].Comments[j].ID == cmtID {
+						b.Nodes[i].Comments[j].Resolved = !b.Nodes[i].Comments[j].Resolved
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "diff not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDownloadDiff(w http.ResponseWriter, r *http.Request) {
+	id, diffID := r.PathValue("id"), r.PathValue("diffId")
+	board, ok := s.store.GetBoard(id)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	mode := r.URL.Query().Get("mode")
+	for _, n := range board.Nodes {
+		if n.ID == diffID && n.Type == "diff" {
+			content := artifacts.RenderClean(n.Lines)
+			filename := path.Base(n.FilePath)
+			if mode == "redline" {
+				content = artifacts.RenderRedline(n.FilePath, n.Lines)
+				filename += ".diff"
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+			_, _ = w.Write([]byte(content))
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+// --- Studio: Teams, Library, Devices ---
+
+func (s *Server) handleListTeams(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Snapshot().Teams)
+}
+
+func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
+	var team domain.AgentTeam
+	if err := decodeJSON(r, &team); err != nil || strings.TrimSpace(team.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid team"})
+		return
+	}
+	if pid := r.PathValue("id"); pid != "" {
+		team.ID = pid
+	}
+	if team.ID == "" {
+		team.ID = uid("team")
+	}
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		for i := range snap.Teams {
+			if snap.Teams[i].ID == team.ID {
+				snap.Teams[i] = team
+				return nil
+			}
+		}
+		snap.Teams = append([]domain.AgentTeam{team}, snap.Teams...)
+		return nil
+	})
+	s.hub.BroadcastAll(protocol.EventSnapshot, s.store.Snapshot())
+	writeJSON(w, http.StatusOK, team)
+}
+
+func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
+	tid := r.PathValue("id")
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		if len(snap.Teams) <= 1 {
+			return fmt.Errorf("keep at least one team")
+		}
+		next := make([]domain.AgentTeam, 0, len(snap.Teams))
+		for _, t := range snap.Teams {
+			if t.ID != tid {
+				next = append(next, t)
+			}
+		}
+		snap.Teams = next
+		return nil
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": tid})
+}
+
+func (s *Server) handleSetActiveTeam(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		TeamID string `json:"teamId"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.TeamID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "teamId required"})
+		return
+	}
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+		var team *domain.AgentTeam
+		for i := range snap.Teams {
+			if snap.Teams[i].ID == body.TeamID {
+				team = &snap.Teams[i]
+				break
+			}
+		}
+		if team == nil {
+			return store.ErrNotFound
+		}
+		b.ActiveTeamID = team.ID
+		for i := range b.Nodes {
+			if b.Nodes[i].Type != "memory" {
+				continue
+			}
+			existing := make(map[string]bool)
+			for _, e := range b.Nodes[i].Entries {
+				existing[e.Text] = true
+			}
+			for _, g := range team.Guardrails {
+				if !existing[g] {
+					b.Nodes[i].Entries = append([]domain.MemoryEntry{{
+						ID: uid("mem"), Category: "Constraint", Text: g, Source: team.Name, UpdatedAt: "Just now",
+					}}, b.Nodes[i].Entries...)
+				}
+			}
+		}
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace or team not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleListPersonas(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Snapshot().Personas)
+}
+
+func (s *Server) handleSavePersona(w http.ResponseWriter, r *http.Request) {
+	var p domain.PersonaProfile
+	if err := decodeJSON(r, &p); err != nil || strings.TrimSpace(p.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid persona"})
+		return
+	}
+	if pid := r.PathValue("id"); pid != "" {
+		p.ID = pid
+	}
+	if p.ID == "" {
+		p.ID = uid("persona")
+	}
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		for i := range snap.Personas {
+			if snap.Personas[i].ID == p.ID {
+				snap.Personas[i] = p
+				return nil
+			}
+		}
+		snap.Personas = append([]domain.PersonaProfile{p}, snap.Personas...)
+		return nil
+	})
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleDeletePersona(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		next := make([]domain.PersonaProfile, 0, len(snap.Personas))
+		for _, p := range snap.Personas {
+			if p.ID != pid {
+				next = append(next, p)
+			}
+		}
+		snap.Personas = next
+		return nil
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": pid})
+}
+
+func (s *Server) handleListSkills(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Snapshot().Skills)
+}
+
+func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
+	var sk domain.Skill
+	if err := decodeJSON(r, &sk); err != nil || strings.TrimSpace(sk.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid skill"})
+		return
+	}
+	if sid := r.PathValue("id"); sid != "" {
+		sk.ID = sid
+	}
+	if sk.ID == "" {
+		sk.ID = uid("skill")
+	}
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		for i := range snap.Skills {
+			if snap.Skills[i].ID == sk.ID {
+				snap.Skills[i] = sk
+				return nil
+			}
+		}
+		snap.Skills = append([]domain.Skill{sk}, snap.Skills...)
+		return nil
+	})
+	writeJSON(w, http.StatusOK, sk)
+}
+
+func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("id")
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		next := make([]domain.Skill, 0, len(snap.Skills))
+		for _, sk := range snap.Skills {
+			if sk.ID != sid {
+				next = append(next, sk)
+			}
+		}
+		snap.Skills = next
+		return nil
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": sid})
+}
+
+func (s *Server) handleCreatePairToken(w http.ResponseWriter, r *http.Request) {
+	userID := "dev-operator"
+	if u, ok := r.Context().Value(ctxUserKey).(domain.User); ok {
+		userID = u.ID
+	}
+	pt, err := s.store.CreatePairingToken(userID, 15*time.Minute)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to generate pairing token"})
+		return
+	}
+	hubURL := strings.TrimRight(s.cfg.PublicURL, "/")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"code":      pt.Code,
+		"expiresAt": pt.ExpiresAt,
+		"command":   fmt.Sprintf("teefd pair --hub %s --token %s", hubURL, pt.Code),
+	})
+}
+
+func (s *Server) handlePairDeviceExchange(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token         string                   `json:"token"`
+		Name          string                   `json:"name"`
+		Hostname      string                   `json:"hostname"`
+		OS            string                   `json:"os"`
+		Location      string                   `json:"location"`
+		InstalledClis []string                 `json:"installedClis"`
+		Directories   []domain.DeviceDirectory `json:"directories"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.Token == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pairing token required"})
+		return
+	}
+	if body.Name == "" {
+		body.Name = body.Hostname
+	}
+	if body.OS == "" {
+		body.OS = "macOS"
+	}
+	dev, rawDeviceToken, err := s.store.ExchangePairingToken(body.Token, domain.ClientDevice{
+		Name:          body.Name,
+		Hostname:      body.Hostname,
+		OS:            body.OS,
+		Location:      body.Location,
+		InstalledClis: body.InstalledClis,
+		Directories:   body.Directories,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "pairing token invalid or expired"})
+		return
+	}
+	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"device":      dev,
+		"deviceToken": rawDeviceToken,
+	})
+}
+
+func (s *Server) handleListDevices(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Snapshot().Devices)
+}
+
+func (s *Server) handleCreateManualDevice(w http.ResponseWriter, r *http.Request) {
+	var dev domain.ClientDevice
+	if err := decodeJSON(r, &dev); err != nil || strings.TrimSpace(dev.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid device"})
+		return
+	}
+	dev.ID = uid("dev")
+	dev.Status = "online"
+	dev.LastSeen = "Connected now"
+	for i := range dev.Directories {
+		if dev.Directories[i].ID == "" {
+			dev.Directories[i].ID = uid("dir")
+		}
+	}
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		snap.Devices = append([]domain.ClientDevice{dev}, snap.Devices...)
+		return nil
+	})
+	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+	writeJSON(w, http.StatusCreated, dev)
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	did := r.PathValue("id")
+	s.hub.DisconnectDevice(did)
+	_ = s.store.RemoveDevice(did)
+	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": did})
+}
+
+func (s *Server) handleToggleDeviceStatus(w http.ResponseWriter, r *http.Request) {
+	did := r.PathValue("id")
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		for i := range snap.Devices {
+			if snap.Devices[i].ID == did {
+				if snap.Devices[i].Status == "offline" {
+					snap.Devices[i].Status = "online"
+					snap.Devices[i].LastSeen = "Connected now"
+				} else {
+					snap.Devices[i].Status = "offline"
+					snap.Devices[i].LastSeen = "Disconnected"
+				}
+			}
+		}
+		return nil
+	})
+	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+	writeJSON(w, http.StatusOK, s.store.Snapshot().Devices)
+}
+
+func (s *Server) handleAddDeviceDirectory(w http.ResponseWriter, r *http.Request) {
+	did := r.PathValue("id")
+	var dir domain.DeviceDirectory
+	if err := decodeJSON(r, &dir); err != nil || strings.TrimSpace(dir.Path) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "directory path required"})
+		return
+	}
+	dir.ID = uid("dir")
+	if dir.RepoName == "" {
+		dir.RepoName = path.Base(dir.Path)
+	}
+	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		for i := range snap.Devices {
+			if snap.Devices[i].ID == did {
+				snap.Devices[i].Directories = append(snap.Devices[i].Directories, dir)
+			}
+		}
+		return nil
+	})
+	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+	writeJSON(w, http.StatusCreated, dir)
+}
+
+func (s *Server) handleToggleMount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		DeviceID    string `json:"deviceId"`
+		DirectoryID string `json:"directoryId"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.DeviceID == "" || body.DirectoryID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "deviceId and directoryId required"})
+		return
+	}
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		exists := false
+		next := make([]domain.MountedDirectory, 0, len(b.MountedDirectories))
+		for _, m := range b.MountedDirectories {
+			if m.DeviceID == body.DeviceID && m.DirectoryID == body.DirectoryID {
+				exists = true
+				continue
+			}
+			next = append(next, m)
+		}
+		if !exists {
+			next = append(next, domain.MountedDirectory{DeviceID: body.DeviceID, DirectoryID: body.DirectoryID})
+		}
+		b.MountedDirectories = next
+		b.UpdatedAt = "Just now"
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// --- WebSockets ---
+
+func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request) {
+	wsID := r.PathValue("id")
+	s.hub.ServeBrowserWS(w, r, wsID, s.store.Snapshot())
+}
+
+func (s *Server) handleDeviceWS(w http.ResponseWriter, r *http.Request) {
+	rawToken := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if rawToken == "" {
+		rawToken = r.URL.Query().Get("token")
+	}
+	dev, err := s.store.AuthenticateDevice(rawToken)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid device token"})
+		return
+	}
+	s.hub.ServeDeviceWS(w, r, dev.ID)
+}
+
+// --- Embedded / Static Frontend SPA ---
+
+func (s *Server) spaHandler() http.Handler {
+	var fsys fs.FS
+	if s.cfg.WebDir != "" {
+		fsys = os.DirFS(s.cfg.WebDir)
+	} else {
+		fsys = s.cfg.WebFS
+	}
+	if fsys == nil {
+		return http.NotFoundHandler()
+	}
+	fileServer := http.FileServer(http.FS(fsys))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") {
+			http.NotFound(w, r)
+			return
+		}
+		cleanPath := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if cleanPath == "" || cleanPath == "." {
+			cleanPath = "index.html"
+		}
+		if f, err := fsys.Open(cleanPath); err == nil {
+			_ = f.Close()
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// Fallback to index.html for SPA routes
+		raw, err := fs.ReadFile(fsys, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(raw)
+	})
+}
