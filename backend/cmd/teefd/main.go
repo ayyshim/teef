@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,7 +27,7 @@ import (
 func main() {
 	if len(os.Args) < 2 {
 		usage()
-		os.Exit(1)
+		return
 	}
 	cmd := os.Args[1]
 	args := os.Args[2:]
@@ -48,9 +49,12 @@ func main() {
 		cmdStatus(args)
 	case "update":
 		cmdUpdate(args)
-	case "version":
+	case "version", "-v", "--version":
 		fmt.Println(version.Summary("teefd"))
+	case "help", "-h", "--help":
+		cmdHelp(args)
 	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", cmd)
 		usage()
 		os.Exit(1)
 	}
@@ -60,15 +64,71 @@ func usage() {
 	fmt.Println(`teefd — Teef Client Device Daemon
 
 Usage:
-  teefd pair --hub <url> --token <code> [--name <label>] [--config <path>]
-  teefd share <path> [--label <name>] [--stack <summary>] [--config <path>]
-  teefd unshare <path> [--config <path>]
-  teefd start [--foreground] [--config <path>]   Start daemon (detached by default)
-  teefd stop [--config <path>]                   Stop detached daemon
-  teefd logs [-n 80] [--config <path>]           Show daemon logs
-  teefd status [--config <path>]                 Show pairing, CLIs, and daemon status
-  teefd update [--version <VERSION>]             Self-update teefd binary
-  teefd version                                  Print binary version`)
+  teefd <command> [flags]
+
+Commands:
+  pair       Pair this device with a Teef Hub using a one-time pairing code
+  share      Share a local folder with the paired Teef Hub
+  unshare    Stop sharing a local folder with the Teef Hub
+  start      Start daemon (detached by default; --foreground to attach)
+  stop       Stop detached daemon
+  logs       Show recent daemon logs
+  status     Show pairing, detected CLIs, shared folders, and daemon status
+  update     Self-update teefd binary (latest or pinned --version)
+  version    Print binary version
+  help       Show help for teefd or a specific command
+
+Run "teefd help <command>" or "teefd <command> --help" for flags and details.`)
+}
+
+func cmdHelp(args []string) {
+	if len(args) == 0 {
+		usage()
+		return
+	}
+	switch args[0] {
+	case "pair":
+		cmdPair([]string{"-h"})
+	case "share":
+		cmdShare([]string{"-h"})
+	case "unshare":
+		cmdUnshare([]string{"-h"})
+	case "start":
+		cmdStart([]string{"-h"})
+	case "stop":
+		cmdStop([]string{"-h"})
+	case "logs":
+		cmdLogs([]string{"-h"})
+	case "status":
+		cmdStatus([]string{"-h"})
+	case "update":
+		cmdUpdate([]string{"-h"})
+	case "version":
+		fmt.Println("Usage: teefd version\n\nPrint the current teefd binary version, commit, and build date.")
+	case "help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", args[0])
+		usage()
+		os.Exit(1)
+	}
+}
+
+func parseFlags(fs *flag.FlagSet, args []string, header string) bool {
+	fs.SetOutput(os.Stdout)
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stdout, header)
+		fmt.Fprintln(os.Stdout, "\nFlags:")
+		fs.PrintDefaults()
+	}
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return false
+	}
+	if err != nil {
+		os.Exit(2)
+	}
+	return true
 }
 
 func daemonProcPaths(cfgPath string) (pidFile, logFile string) {
@@ -80,13 +140,15 @@ func daemonProcPaths(cfgPath string) (pidFile, logFile string) {
 }
 
 func cmdPair(args []string) {
-	fs := flag.NewFlagSet("pair", flag.ExitOnError)
+	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
 	hubURL := fs.String("hub", "http://localhost:8080", "Teef Hub URL")
 	token := fs.String("token", "", "One-time pairing code from Hub Studio")
 	name := fs.String("name", "", "Friendly device name")
 	location := fs.String("location", "Local Machine", "Device location label")
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd pair --hub <url> --token <code> [flags]\n\nPair this device with a Teef Hub using a one-time pairing code.") {
+		return
+	}
 
 	if strings.TrimSpace(*token) == "" {
 		log.Fatal("[teefd] --token is required")
@@ -147,11 +209,13 @@ func cmdPair(args []string) {
 }
 
 func cmdShare(args []string) {
-	fs := flag.NewFlagSet("share", flag.ExitOnError)
+	fs := flag.NewFlagSet("share", flag.ContinueOnError)
 	label := fs.String("label", "", "Display folder label")
 	stack := fs.String("stack", "Workspace Files", "Folder contents summary")
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd share <path> [flags]\n\nShare a local directory with the paired Teef Hub.") {
+		return
+	}
 
 	if fs.NArg() < 1 {
 		log.Fatal("[teefd] usage: teefd share <path> [--label <name>]")
@@ -196,9 +260,11 @@ func cmdShare(args []string) {
 }
 
 func cmdUnshare(args []string) {
-	fs := flag.NewFlagSet("unshare", flag.ExitOnError)
+	fs := flag.NewFlagSet("unshare", flag.ContinueOnError)
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd unshare <path> [flags]\n\nRemove a shared local directory from this device.") {
+		return
+	}
 
 	if fs.NArg() < 1 {
 		log.Fatal("[teefd] usage: teefd unshare <path>")
@@ -233,10 +299,12 @@ func cmdUnshare(args []string) {
 }
 
 func cmdStart(args []string) {
-	fs := flag.NewFlagSet("start", flag.ExitOnError)
+	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
 	foreground := fs.Bool("foreground", false, "Run in foreground instead of detached background mode")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd start [flags]\n\nStart the teefd device daemon (detached by default).") {
+		return
+	}
 
 	cfg, err := daemon.LoadConfig(*cfgPath)
 	if err != nil {
@@ -280,9 +348,11 @@ func cmdStart(args []string) {
 }
 
 func cmdStop(args []string) {
-	fs := flag.NewFlagSet("stop", flag.ExitOnError)
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd stop [flags]\n\nStop the detached teefd background daemon.") {
+		return
+	}
 
 	pidFile, _ := daemonProcPaths(*cfgPath)
 	pid, err := proc.Stop(pidFile)
@@ -294,10 +364,12 @@ func cmdStop(args []string) {
 }
 
 func cmdLogs(args []string) {
-	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
 	lines := fs.Int("n", 80, "Number of lines to show")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd logs [flags]\n\nShow recent log lines from the detached teefd daemon.") {
+		return
+	}
 
 	_, logFile := daemonProcPaths(*cfgPath)
 	out, err := proc.TailLogs(logFile, *lines)
@@ -308,9 +380,11 @@ func cmdLogs(args []string) {
 }
 
 func cmdStatus(args []string) {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd status [flags]\n\nShow teefd daemon status, pairing info, detected CLIs, and shared folders.") {
+		return
+	}
 
 	cfg, err := daemon.LoadConfig(*cfgPath)
 	if err != nil {
@@ -336,11 +410,13 @@ func cmdStatus(args []string) {
 }
 
 func cmdUpdate(args []string) {
-	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	ver := fs.String("version", "", "Target version tag to install (optional, defaults to latest)")
 	repo := fs.String("repo", "", "GitHub repository owner/name (default ayyshim/teef)")
 	check := fs.Bool("check", false, "Check for updates without replacing binary")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teefd update [flags]\n\nSelf-update the teefd binary from GitHub Releases (verified via SHA-256 checksums).") {
+		return
+	}
 
 	res, err := updater.Run(context.Background(), updater.Options{
 		BinaryName: "teefd",

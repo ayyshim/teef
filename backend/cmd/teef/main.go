@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -25,7 +26,7 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "start":
 			cmdStart(os.Args[2:])
@@ -42,16 +43,18 @@ func main() {
 		case "update":
 			cmdUpdate(os.Args[2:])
 			return
-		case "version":
+		case "version", "-v", "--version":
 			fmt.Println(version.Summary("teef"))
 			return
 		case "help", "-h", "--help":
-			usage()
+			cmdHelp(os.Args[2:])
 			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", os.Args[1])
-			usage()
-			os.Exit(1)
+			if !strings.HasPrefix(os.Args[1], "-") {
+				fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", os.Args[1])
+				usage()
+				os.Exit(1)
+			}
 		}
 	}
 	// Bare `teef [flags]` starts the hub (detached by default, --foreground to attach)
@@ -62,12 +65,62 @@ func usage() {
 	fmt.Println(`teef — Spatial Multi-Agent Hub Server
 
 Usage:
-  teef start [flags]                       Start Teef Hub (detached by default; --foreground to attach)
-  teef stop [--pid-file <path>]            Stop detached Teef Hub
-  teef status [--pid-file <path>]          Show Teef Hub daemon status
-  teef logs [-n 80] [--log-file <path>]    Show recent Teef Hub logs
-  teef update [--version <VERSION>]        Self-update teef binary (latest or pinned version)
-  teef version                             Print binary version`)
+  teef <command> [flags]
+
+Commands:
+  start      Start Teef Hub (detached by default; auto-starts Postgres & Redis)
+  stop       Stop detached Teef Hub
+  status     Show Teef Hub daemon status
+  logs       Show recent Teef Hub logs
+  update     Self-update teef binary (latest or pinned --version)
+  version    Print binary version
+  help       Show help for teef or a specific command
+
+Run "teef help <command>" or "teef <command> --help" for flags and details.`)
+}
+
+func cmdHelp(args []string) {
+	if len(args) == 0 {
+		usage()
+		return
+	}
+	switch args[0] {
+	case "start":
+		cmdStart([]string{"-h"})
+	case "stop":
+		cmdStop([]string{"-h"})
+	case "status":
+		cmdStatus([]string{"-h"})
+	case "logs":
+		cmdLogs([]string{"-h"})
+	case "update":
+		cmdUpdate([]string{"-h"})
+	case "version":
+		fmt.Println("Usage: teef version\n\nPrint the current teef binary version, commit, and build date.")
+	case "help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", args[0])
+		usage()
+		os.Exit(1)
+	}
+}
+
+func parseFlags(fs *flag.FlagSet, args []string, header string) bool {
+	fs.SetOutput(os.Stdout)
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stdout, header)
+		fmt.Fprintln(os.Stdout, "\nFlags:")
+		fs.PrintDefaults()
+	}
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return false
+	}
+	if err != nil {
+		os.Exit(2)
+	}
+	return true
 }
 
 func cmdStart(args []string) {
@@ -75,7 +128,7 @@ func cmdStart(args []string) {
 	defaultState := filepath.Join(home, ".teef", "hub-state.json")
 	defaultPID, defaultLog := proc.DefaultPaths("teef")
 
-	fs := flag.NewFlagSet("start", flag.ExitOnError)
+	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	addr := fs.String("addr", envOr("TEEF_ADDR", ":8080"), "HTTP listen address")
 	publicURL := fs.String("public-url", envOr("TEEF_PUBLIC_URL", "http://localhost:8080"), "Public Hub URL for magic links and device pairing")
 	dbURL := fs.String("db", os.Getenv("DATABASE_URL"), "External PostgreSQL connection string (skips auto-managed Postgres sidecar)")
@@ -87,7 +140,9 @@ func cmdStart(args []string) {
 	foreground := fs.Bool("foreground", false, "Run in foreground instead of detached background mode")
 	pidFile := fs.String("pid-file", defaultPID, "PID file for detached mode")
 	logFile := fs.String("log-file", defaultLog, "Log file for detached mode")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teef start [flags]\n\nStart Teef Hub (detached by default; auto-starts PostgreSQL & Redis sidecars).") {
+		return
+	}
 
 	if !*foreground {
 		childArgs := append([]string{"start", "--foreground"}, args...)
@@ -186,9 +241,11 @@ func cmdStart(args []string) {
 
 func cmdStop(args []string) {
 	defaultPID, _ := proc.DefaultPaths("teef")
-	fs := flag.NewFlagSet("stop", flag.ExitOnError)
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	pidFile := fs.String("pid-file", defaultPID, "PID file")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teef stop [flags]\n\nStop the detached Teef Hub background process.") {
+		return
+	}
 
 	pid, err := proc.Stop(*pidFile)
 	if err != nil {
@@ -200,10 +257,12 @@ func cmdStop(args []string) {
 
 func cmdStatus(args []string) {
 	defaultPID, defaultLog := proc.DefaultPaths("teef")
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	pidFile := fs.String("pid-file", defaultPID, "PID file")
 	logFile := fs.String("log-file", defaultLog, "Log file")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teef status [flags]\n\nShow Teef Hub version, running PID, and log path.") {
+		return
+	}
 
 	fmt.Println(version.Summary("teef"))
 	if pid, running := proc.IsRunning(*pidFile); running {
@@ -216,10 +275,12 @@ func cmdStatus(args []string) {
 
 func cmdLogs(args []string) {
 	_, defaultLog := proc.DefaultPaths("teef")
-	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	logFile := fs.String("log-file", defaultLog, "Log file")
 	lines := fs.Int("n", 80, "Number of lines to show")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teef logs [flags]\n\nShow recent log lines from the detached Teef Hub.") {
+		return
+	}
 
 	out, err := proc.TailLogs(*logFile, *lines)
 	if err != nil {
@@ -229,11 +290,13 @@ func cmdLogs(args []string) {
 }
 
 func cmdUpdate(args []string) {
-	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	ver := fs.String("version", "", "Target version tag to install (optional, defaults to latest)")
 	repo := fs.String("repo", "", "GitHub repository owner/name (default ayyshim/teef)")
 	check := fs.Bool("check", false, "Check for updates without replacing binary")
-	_ = fs.Parse(args)
+	if !parseFlags(fs, args, "Usage: teef update [flags]\n\nSelf-update the teef binary from GitHub Releases (verified via SHA-256 checksums).") {
+		return
+	}
 
 	res, err := updater.Run(context.Background(), updater.Options{
 		BinaryName: "teef",
