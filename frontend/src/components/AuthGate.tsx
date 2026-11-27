@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, KeyRound, Loader2, Mail, ShieldCheck } from 'lucide-react';
 import { AuthStatus, hubApi } from '../lib/api';
+import { TeefLogo } from './TeefLogo';
 
 interface AuthGateProps {
   authStatus: AuthStatus;
@@ -111,9 +112,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     >
       <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151922] border border-[#E5E2D9] dark:border-[#252C3B] shadow-xl p-7 space-y-6">
         <div className="flex items-center gap-3">
-          <span className="w-8 h-8 rounded-lg bg-[#E05A47] inline-flex items-center justify-center text-white font-display text-sm font-bold">
-            T
-          </span>
+          <TeefLogo className="w-9 h-9" />
           <div>
             <h1 className="font-display text-lg font-bold tracking-tight">
               {instanceTitle || 'Teef'}

@@ -9,6 +9,7 @@ import {
   Settings2,
 } from 'lucide-react';
 import { DiscordConfigInput, EmailConfigInput, EmailProvider, hubApi } from '../lib/api';
+import { TeefLogo } from './TeefLogo';
 
 interface SetupWizardProps {
   defaultPublicUrl?: string;
@@ -137,9 +138,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ defaultPublicUrl, onCo
       >
         {/* Header */}
         <div className="px-7 py-6 border-b border-[#ECEAE3] dark:border-[#232A38] flex items-center gap-3.5">
-          <span className="w-9 h-9 rounded-xl bg-[#E05A47] inline-flex items-center justify-center text-white font-display text-sm font-bold shrink-0">
-            T
-          </span>
+          <TeefLogo className="w-10 h-10" />
           <div>
             <h1 className="font-display text-lg font-bold tracking-tight">
               Initial Teef Hub Setup

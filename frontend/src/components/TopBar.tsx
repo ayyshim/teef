@@ -23,6 +23,7 @@ import {
 import { AgentTeam, Board } from '../types/board';
 import { StudioTab } from './StudioModal';
 import { ExplorerTab } from './FilesExplorerModal';
+import { TeefLogo } from './TeefLogo';
 
 interface TopBarProps {
   boards: Board[];
@@ -102,9 +103,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Zone 1: Brand Wordmark + Workspace Switcher */}
       <div className="flex items-center gap-2.5 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
-          <span className="w-6 h-6 rounded-md bg-[#E05A47] inline-flex items-center justify-center text-white font-display text-xs font-bold">
-            T
-          </span>
+          <TeefLogo className="w-7 h-7" />
           <span className="font-display text-base font-bold tracking-tight text-[#14171F] dark:text-[#F1F4F9] whitespace-nowrap">
             {instanceTitle || 'Teef'}
           </span>

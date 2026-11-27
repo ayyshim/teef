@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="assets/teef-logo.svg" alt="Teef logo" width="72" height="72" />
+</p>
+
 # Teef (`teef` + `teefd`)
 
 Distributed spatial multi-agent orchestration hub with a single production Go Hub binary (`teef`, embedding the spatial frontend + auto-managed PostgreSQL & Redis sidecars) and cross-platform Go Client Device Daemon (`teefd`).
