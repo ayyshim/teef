@@ -197,9 +197,17 @@ export const hubApi = {
     }),
   patchWorkspace: (
     id: string,
-    patch: { viewport?: ViewportState; simulationRunning?: boolean; board?: Board }
+    patch: {
+      name?: string;
+      subtitle?: string;
+      logo?: string;
+      archived?: boolean;
+      viewport?: ViewportState;
+      simulationRunning?: boolean;
+      board?: Board;
+    }
   ) =>
-    request<Board>(`/api/workspaces/${id}`, {
+    request<{ board: Board; snapshot?: WorkspaceSnapshot }>(`/api/workspaces/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
@@ -341,6 +349,12 @@ export const hubApi = {
       body: JSON.stringify({ deviceId, directoryId }),
     }),
 };
+
+export function getMemberAvatarUrl(seed: string, avatarUrl?: string): string {
+  if (avatarUrl) return avatarUrl;
+  const clean = encodeURIComponent((seed || 'teef-member').trim() || 'teef-member');
+  return `/api/avatars/rings?seed=${clean}`;
+}
 
 export function connectWorkspaceWS(
   workspaceId: string,

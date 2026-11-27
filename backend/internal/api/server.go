@@ -12,6 +12,7 @@ import (
 
 	"github.com/ayyshim/teef/backend/internal/artifacts"
 	"github.com/ayyshim/teef/backend/internal/auth"
+	"github.com/ayyshim/teef/backend/internal/avatar"
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/notify"
 	"github.com/ayyshim/teef/backend/internal/orchestrator"
@@ -89,7 +90,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/auth/totp/disable", s.requireAuth(s.handleTOTPDisable))
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 
-	// Full snapshot & presets
+	// Full snapshot, avatars & presets
+	s.mux.HandleFunc("GET /api/avatars/rings", s.handleAvatarRings)
 	s.mux.HandleFunc("GET /api/state", s.requireAuth(s.handleGetState))
 	s.mux.HandleFunc("POST /api/reset-presets", s.requireAuth(s.handleResetPresets))
 
@@ -216,9 +218,25 @@ func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, board)
 }
 
+func (s *Server) handleAvatarRings(w http.ResponseWriter, r *http.Request) {
+	seed := r.URL.Query().Get("seed")
+	svg, err := avatar.RingsSVG(seed)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write([]byte(svg))
+}
+
 func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
+		Name              *string               `json:"name"`
+		Subtitle          *string               `json:"subtitle"`
+		Logo              *string               `json:"logo"`
+		Archived          *bool                 `json:"archived"`
 		Viewport          *domain.ViewportState `json:"viewport"`
 		SimulationRunning *bool                 `json:"simulationRunning"`
 		Board             *domain.Board         `json:"board"`
@@ -227,16 +245,59 @@ func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
 		return
 	}
-	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
-		if body.Board != nil {
-			*b = *body.Board
-			b.ID = id
+	metaChanged := body.Name != nil || body.Subtitle != nil || body.Logo != nil || body.Archived != nil
+	var updated domain.Board
+	found := false
+	err := s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		for i := range snap.Boards {
+			if snap.Boards[i].ID != id {
+				continue
+			}
+			b := &snap.Boards[i]
+			if body.Board != nil {
+				*b = *body.Board
+				b.ID = id
+			}
+			if body.Name != nil {
+				if trimmed := strings.TrimSpace(*body.Name); trimmed != "" {
+					b.Name = trimmed
+				}
+			}
+			if body.Subtitle != nil {
+				b.Subtitle = strings.TrimSpace(*body.Subtitle)
+			}
+			if body.Logo != nil {
+				b.Logo = strings.TrimSpace(*body.Logo)
+			}
+			if body.Archived != nil {
+				b.Archived = *body.Archived
+			}
+			if body.Viewport != nil {
+				b.Viewport = *body.Viewport
+			}
+			if body.SimulationRunning != nil {
+				b.SimulationRunning = *body.SimulationRunning
+			}
+			b.UpdatedAt = "Just now"
+			updated = *b
+			found = true
+			break
 		}
-		if body.Viewport != nil {
-			b.Viewport = *body.Viewport
+		if !found {
+			return fmt.Errorf("workspace not found")
 		}
-		if body.SimulationRunning != nil {
-			b.SimulationRunning = *body.SimulationRunning
+		// Ensure at least one non-archived workspace remains active
+		if body.Archived != nil && *body.Archived {
+			hasActive := false
+			for _, b := range snap.Boards {
+				if !b.Archived {
+					hasActive = true
+					break
+				}
+			}
+			if !hasActive {
+				snap.Boards = append(snap.Boards, store.CreateBlankBoard("Main Workspace", ""))
+			}
 		}
 		return nil
 	})
@@ -244,8 +305,15 @@ func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 		return
 	}
-	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
-	writeJSON(w, http.StatusOK, updated)
+	if metaChanged {
+		s.hub.BroadcastAll(protocol.EventSnapshot, s.store.Snapshot())
+	} else {
+		s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"board":    updated,
+		"snapshot": s.store.Snapshot(),
+	})
 }
 
 func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -1024,6 +1092,19 @@ func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
 	if team.ID == "" {
 		team.ID = uid("team")
 	}
+	for i := range team.Members {
+		m := &team.Members[i]
+		if m.ID == "" {
+			m.ID = uid("mem")
+		}
+		seed := strings.TrimSpace(m.Name)
+		if seed == "" {
+			seed = m.ID
+		}
+		if m.AvatarURL == "" || strings.HasPrefix(m.AvatarURL, "data:image/svg+xml") {
+			m.AvatarURL = avatar.RingsDataURI(seed)
+		}
+	}
 	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
 		for i := range snap.Teams {
 			if snap.Teams[i].ID == team.ID {
@@ -1041,9 +1122,6 @@ func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	tid := r.PathValue("id")
 	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
-		if len(snap.Teams) <= 1 {
-			return fmt.Errorf("keep at least one team")
-		}
 		next := make([]domain.AgentTeam, 0, len(snap.Teams))
 		for _, t := range snap.Teams {
 			if t.ID != tid {
@@ -1051,8 +1129,14 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		snap.Teams = next
+		for i := range snap.Boards {
+			if snap.Boards[i].ActiveTeamID == tid {
+				snap.Boards[i].ActiveTeamID = ""
+			}
+		}
 		return nil
 	})
+	s.hub.BroadcastAll(protocol.EventSnapshot, s.store.Snapshot())
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": tid})
 }
 

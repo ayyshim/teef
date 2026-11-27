@@ -22,6 +22,7 @@ import { AgentNodeView } from './nodes/AgentNodeView';
 import { DiffNodeView } from './nodes/DiffNodeView';
 import { MemoryNodeView } from './nodes/MemoryNodeView';
 import { STICKY_SWATCHES, StickyNodeView } from './nodes/StickyNodeView';
+import { MemberAvatar } from './MemberAvatar';
 
 interface CanvasViewportProps {
   board: Board;
@@ -600,14 +601,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           </span>
           <span className="flex items-center -space-x-1 ml-0.5">
             {teamMembers.slice(0, 5).map((m) => (
-              <span
+              <MemberAvatar
                 key={m.id}
-                title={`${m.name} · ${m.role} (${m.cliRuntime} · ${m.effortLevel} effort)`}
-                style={{ backgroundColor: m.accentHex }}
-                className="w-5 h-5 rounded-full text-[9px] font-mono-tabular font-semibold text-white inline-flex items-center justify-center ring-2 ring-white dark:ring-[#171B24]"
-              >
-                {m.monogram}
-              </span>
+                name={m.name}
+                avatarUrl={m.avatarUrl}
+                monogram={m.monogram}
+                accentHex={m.accentHex}
+                title={`${m.name} · ${m.role} (${m.cliRuntime}${m.model ? ` / ${m.model}` : ''} · ${m.effortLevel} effort)`}
+                className="w-5 h-5 rounded-full ring-2 ring-white dark:ring-[#171B24]"
+              />
             ))}
           </span>
         </button>

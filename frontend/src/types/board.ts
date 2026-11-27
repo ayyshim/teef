@@ -99,10 +99,12 @@ export interface TeamMember {
   role: string;
   monogram: string;
   accentHex: string;
+  avatarUrl?: string;
   personaId?: string;
   customInstructions?: string;
   skillIds: string[];
   cliRuntime: RuntimeEngine;
+  model?: string;
   effortLevel: EffortLevel;
   autonomy: AutonomyLevel;
   preferredDeviceId?: string;
@@ -181,7 +183,9 @@ export interface AgentNode extends BaseNode {
   roleLabel?: string;
   monogram?: string;
   accentHex?: string;
+  avatarUrl?: string;
   cliRuntime?: RuntimeEngine;
+  model?: string;
   effortLevel?: EffortLevel;
   deviceId?: string;
   deviceName?: string;
@@ -350,6 +354,8 @@ export interface Board {
   id: string;
   name: string;
   subtitle: string;
+  logo?: string;
+  archived?: boolean;
   activeTeamId: string;
   mountedDirectories: MountedDirectory[];
   viewport: ViewportState;

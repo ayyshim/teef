@@ -17,6 +17,15 @@ export const ALL_CLIS: RuntimeEngine[] = [
   'QA Runner',
 ];
 
+export const CLI_MODEL_PRESETS: Record<RuntimeEngine, string[]> = {
+  'Claude Code': ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+  'Antigravity CLI': ['gemini-2.5-pro', 'claude-sonnet-4-6', 'claude-opus-4-6', 'gemini-2.5-flash'],
+  'Gemini CLI': ['gemini-2.5-pro', 'gemini-2.5-flash'],
+  'Codex CLI': ['gpt-5.3-codex', 'gpt-5-mini', 'o3'],
+  OpenCode: ['claude-sonnet-4-6', 'gpt-5', 'gemini-2.5-pro', 'deepseek-r1'],
+  'QA Runner': [],
+};
+
 export const EFFORT_LEVELS: { value: EffortLevel; label: string; hint: string }[] = [
   { value: 'low', label: 'Low', hint: 'Fast triage & quick drafts' },
   { value: 'medium', label: 'Medium', hint: 'Balanced depth & speed' },

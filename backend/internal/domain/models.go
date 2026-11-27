@@ -92,10 +92,12 @@ type TeamMember struct {
 	Role               string   `json:"role"`
 	Monogram           string   `json:"monogram"`
 	AccentHex          string   `json:"accentHex"`
+	AvatarURL          string   `json:"avatarUrl,omitempty"`
 	PersonaID          string   `json:"personaId,omitempty"`
 	CustomInstructions string   `json:"customInstructions,omitempty"`
 	SkillIDs           []string `json:"skillIds"`
 	CliRuntime         string   `json:"cliRuntime"`
+	Model              string   `json:"model,omitempty"`
 	EffortLevel        string   `json:"effortLevel"`
 	Autonomy           string   `json:"autonomy"`
 	PreferredDeviceID  string   `json:"preferredDeviceId,omitempty"`
@@ -180,7 +182,9 @@ type CanvasNode struct {
 	RoleLabel        string         `json:"roleLabel,omitempty"`
 	Monogram         string         `json:"monogram,omitempty"`
 	AccentHex        string         `json:"accentHex,omitempty"`
+	AvatarURL        string         `json:"avatarUrl,omitempty"`
 	CliRuntime       string         `json:"cliRuntime,omitempty"`
+	Model            string         `json:"model,omitempty"`
 	EffortLevel      string         `json:"effortLevel,omitempty"`
 	DeviceID         string         `json:"deviceId,omitempty"`
 	DeviceName       string         `json:"deviceName,omitempty"`
@@ -287,6 +291,8 @@ type Board struct {
 	ID                 string             `json:"id"`
 	Name               string             `json:"name"`
 	Subtitle           string             `json:"subtitle"`
+	Logo               string             `json:"logo,omitempty"`
+	Archived           bool               `json:"archived,omitempty"`
 	ActiveTeamID       string             `json:"activeTeamId"`
 	MountedDirectories []MountedDirectory `json:"mountedDirectories"`
 	Viewport           ViewportState      `json:"viewport"`

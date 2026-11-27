@@ -18,8 +18,9 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { ALL_CLIS, DOMAIN_TAGS, EFFORT_LEVELS } from '../data/ideCatalog';
+import { ALL_CLIS, CLI_MODEL_PRESETS, DOMAIN_TAGS, EFFORT_LEVELS } from '../data/ideCatalog';
 import { hubApi } from '../lib/api';
+import { MemberAvatar } from './MemberAvatar';
 import {
   AgentTeam,
   AutonomyLevel,
@@ -135,6 +136,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const [memCustomNote, setMemCustomNote] = useState('');
   const [memSkillIds, setMemSkillIds] = useState<string[]>([]);
   const [memCli, setMemCli] = useState<RuntimeEngine>('Claude Code');
+  const [memModel, setMemModel] = useState<string>(CLI_MODEL_PRESETS['Claude Code'][0] ?? '');
   const [memEffort, setMemEffort] = useState<EffortLevel>('high');
   const [memAutonomy, setMemAutonomy] = useState<AutonomyLevel>('ask_risky');
   const [memDeviceId, setMemDeviceId] = useState<string>('');
@@ -215,6 +217,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       setMemCustomNote('');
       setMemSkillIds(domainPersona?.recommendedSkillIds ?? []);
       setMemCli('Claude Code');
+      setMemModel(CLI_MODEL_PRESETS['Claude Code'][0] ?? '');
       setMemEffort(domainPersona?.defaultEffort ?? 'high');
       setMemAutonomy('ask_risky');
       setMemDeviceId('');
@@ -229,6 +232,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setMemCustomNote(member.customInstructions ?? '');
     setMemSkillIds(member.skillIds);
     setMemCli(member.cliRuntime);
+    setMemModel(member.model ?? '');
     setMemEffort(member.effortLevel);
     setMemAutonomy(member.autonomy);
     setMemDeviceId(member.preferredDeviceId ?? '');
@@ -237,16 +241,19 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const handleSaveMemberIntoTeam = (e: React.FormEvent) => {
     e.preventDefault();
     if (!memName.trim() || !memRole.trim()) return;
+    const existing = teamMembers.find((m) => m.id === editingMemberId);
     const memberObj: TeamMember = {
       id: editingMemberId && editingMemberId !== 'new' ? editingMemberId : uid('mem'),
       name: memName.trim(),
       role: memRole.trim(),
       monogram: (memMonogram.trim() || memName.trim().slice(0, 2)).toUpperCase().slice(0, 2),
       accentHex: memAccent,
+      avatarUrl: existing?.name === memName.trim() ? existing.avatarUrl : undefined,
       personaId: memPersonaId || undefined,
       customInstructions: memCustomNote.trim() || undefined,
       skillIds: memSkillIds,
       cliRuntime: memCli,
+      model: memModel.trim() || undefined,
       effortLevel: memEffort,
       autonomy: memAutonomy,
       preferredDeviceId: memDeviceId || undefined,
@@ -523,14 +530,21 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         </p>
 
                         {/* Compact member preview */}
-                        <div className="mt-2.5 space-y-1">
+                        <div className="mt-2.5 space-y-1.5">
                           {team.members.slice(0, 4).map((m) => (
                             <div key={m.id} className="flex items-center justify-between text-[11px] gap-2">
-                              <span className="truncate text-[#2D3340] dark:text-[#CBD5E1]">
+                              <span className="flex items-center gap-1.5 truncate text-[#2D3340] dark:text-[#CBD5E1]">
+                                <MemberAvatar
+                                  name={m.name}
+                                  avatarUrl={m.avatarUrl}
+                                  monogram={m.monogram}
+                                  accentHex={m.accentHex}
+                                  className="w-4 h-4 rounded-full"
+                                />
                                 <span className="font-medium">{m.name}</span> · {m.role}
                               </span>
                               <span className="font-mono text-[10px] text-[#8D93A0] shrink-0">
-                                {m.cliRuntime.split(' ')[0]} · {m.effortLevel}
+                                {m.model || m.cliRuntime.split(' ')[0]} · {m.effortLevel}
                               </span>
                             </div>
                           ))}
@@ -719,6 +733,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                           personaId: p.id,
                                           skillIds: p.recommendedSkillIds,
                                           cliRuntime: preferredCli,
+                                          model: CLI_MODEL_PRESETS[preferredCli][0] || undefined,
                                           effortLevel: p.defaultEffort,
                                           autonomy: 'ask_risky',
                                         },
@@ -760,47 +775,63 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             </button>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div>
-                              <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
-                                Member Name
-                              </label>
-                              <input
-                                required
-                                value={memName}
-                                onChange={(e) => {
-                                  setMemName(e.target.value);
-                                  if (editingMemberId === 'new') {
-                                    setMemMonogram(e.target.value.slice(0, 2).toUpperCase());
-                                  }
-                                }}
-                                placeholder="e.g. Clara, Mateo, Dr. Lin"
-                                className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
-                              />
-                            </div>
-                            <div className="sm:col-span-2">
-                              <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
-                                Custom Role in Team (can be anything)
-                              </label>
-                              <input
-                                required
-                                value={memRole}
-                                onChange={(e) => setMemRole(e.target.value)}
-                                placeholder="e.g. Case Law Researcher, Cinematographer, Sound Designer, Contract Redliner..."
-                                className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
-                              />
+                          <div className="flex items-center gap-3">
+                            <MemberAvatar
+                              name={memName || 'New Member'}
+                              monogram={memMonogram}
+                              accentHex={memAccent}
+                              className="w-11 h-11 rounded-xl border border-[#E5E2D9] dark:border-[#283040]"
+                              title="Generated by dicebear-go (rings)"
+                            />
+                            <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div>
+                                <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                                  Member Name
+                                </label>
+                                <input
+                                  required
+                                  value={memName}
+                                  onChange={(e) => {
+                                    setMemName(e.target.value);
+                                    if (editingMemberId === 'new') {
+                                      setMemMonogram(e.target.value.slice(0, 2).toUpperCase());
+                                    }
+                                  }}
+                                  placeholder="e.g. Clara, Mateo, Ada"
+                                  className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                                  Custom Role in Team (can be anything)
+                                </label>
+                                <input
+                                  required
+                                  value={memRole}
+                                  onChange={(e) => setMemRole(e.target.value)}
+                                  placeholder="e.g. Go Backend Engineer, Frontend Dev, QA Lead..."
+                                  className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
+                                />
+                              </div>
                             </div>
                           </div>
 
-                          {/* CLI Agent + Effort Level */}
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {/* CLI Agent, AI Model & Effort Level */}
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                             <div>
                               <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                 Agentic CLI Runtime
                               </label>
                               <select
                                 value={memCli}
-                                onChange={(e) => setMemCli(e.target.value as RuntimeEngine)}
+                                onChange={(e) => {
+                                  const nextCli = e.target.value as RuntimeEngine;
+                                  setMemCli(nextCli);
+                                  const presets = CLI_MODEL_PRESETS[nextCli] ?? [];
+                                  if (!presets.includes(memModel)) {
+                                    setMemModel(presets[0] ?? '');
+                                  }
+                                }}
                                 className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none"
                               >
                                 {ALL_CLIS.map((cli) => (
@@ -809,6 +840,44 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                   </option>
                                 ))}
                               </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                                AI Agent Model
+                              </label>
+                              <input
+                                list={`teef-models-${memCli.replace(/\s+/g, '-')}`}
+                                value={memModel}
+                                onChange={(e) => setMemModel(e.target.value)}
+                                placeholder={
+                                  CLI_MODEL_PRESETS[memCli]?.[0] || 'CLI default model'
+                                }
+                                className="w-full font-mono text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
+                              />
+                              <datalist id={`teef-models-${memCli.replace(/\s+/g, '-')}`}>
+                                {(CLI_MODEL_PRESETS[memCli] ?? []).map((modelId) => (
+                                  <option key={modelId} value={modelId} />
+                                ))}
+                              </datalist>
+                              {(CLI_MODEL_PRESETS[memCli] ?? []).length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-1.5">
+                                  {(CLI_MODEL_PRESETS[memCli] ?? []).map((modelId) => (
+                                    <button
+                                      key={modelId}
+                                      type="button"
+                                      onClick={() => setMemModel(modelId)}
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                                        memModel === modelId
+                                          ? 'bg-[#E05A47]/15 border-[#E05A47] text-[#E05A47]'
+                                          : 'border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9]'
+                                      }`}
+                                    >
+                                      {modelId}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </div>
 
                             <div>
@@ -1009,15 +1078,13 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                 className="p-3 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] flex items-start justify-between gap-3"
                               >
                                 <div className="flex items-start gap-3 min-w-0">
-                                  <span
-                                    style={{
-                                      backgroundColor: `${member.accentHex}20`,
-                                      color: member.accentHex,
-                                    }}
-                                    className="w-8 h-8 rounded-lg font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5"
-                                  >
-                                    {member.monogram}
-                                  </span>
+                                  <MemberAvatar
+                                    name={member.name}
+                                    avatarUrl={member.avatarUrl}
+                                    monogram={member.monogram}
+                                    accentHex={member.accentHex}
+                                    className="w-8 h-8 rounded-lg mt-0.5"
+                                  />
                                   <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                                       <span className="font-semibold text-[#14171F] dark:text-[#F1F4F9]">
@@ -1033,6 +1100,14 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                         <Terminal className="w-3 h-3 text-[#E05A47]" />
                                         {member.cliRuntime}
                                       </span>
+                                      {member.model && (
+                                        <>
+                                          <span>·</span>
+                                          <span className="text-[#2563EB] dark:text-[#60A5FA]">
+                                            {member.model}
+                                          </span>
+                                        </>
+                                      )}
                                       <span>·</span>
                                       <span className="inline-flex items-center gap-1">
                                         <Gauge className="w-3 h-3" />

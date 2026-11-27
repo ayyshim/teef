@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentNode, Skill } from '../types/board';
+import { MemberAvatar } from './MemberAvatar';
 
 interface AgentInspectorModalProps {
   agent: AgentNode | null;
@@ -51,15 +52,13 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 border-b border-[#ECEAE3] dark:border-[#232A38] flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <span
-              style={{
-                backgroundColor: `${agent.accentHex || '#E05A47'}22`,
-                color: agent.accentHex || '#E05A47',
-              }}
-              className="w-9 h-9 rounded-lg font-mono-tabular text-xs font-bold inline-flex items-center justify-center shrink-0"
-            >
-              {agent.monogram || agent.persona.slice(0, 2).toUpperCase()}
-            </span>
+            <MemberAvatar
+              name={agent.persona}
+              avatarUrl={agent.avatarUrl}
+              monogram={agent.monogram}
+              accentHex={agent.accentHex || '#E05A47'}
+              className="w-9 h-9 rounded-lg"
+            />
             <div className="min-w-0">
               <h3 className="font-display text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9] truncate">
                 {agent.persona}
@@ -78,6 +77,7 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
                 <span aria-hidden="true">·</span>
                 <span className="font-mono text-[#14171F] dark:text-[#E2E8F0]">
                   {agent.cliRuntime || 'Agent CLI'}
+                  {agent.model ? ` · ${agent.model}` : ''}
                   {agent.effortLevel ? ` · Effort: ${agent.effortLevel.toUpperCase()}` : ''}
                 </span>
               </div>

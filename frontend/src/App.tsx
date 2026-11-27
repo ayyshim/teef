@@ -13,6 +13,7 @@ import { ToastStack } from './components/ToastStack';
 import { AuthGate } from './components/AuthGate';
 import { SecurityModal } from './components/SecurityModal';
 import { SetupWizard } from './components/SetupWizard';
+import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
 import { AgentNode, DiffNode, GoalNode, ToolMode } from './types/board';
 
 export default function App() {
@@ -34,6 +35,7 @@ export default function App() {
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>('outputs');
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 1080, height: 800 });
 
   const openInboxCount = useMemo(
@@ -329,6 +331,8 @@ export default function App() {
           setSelectedIds([]);
         }}
         onCreateBoard={store.createNewBoard}
+        onOpenWorkspaceSettings={() => setWorkspaceSettingsOpen(true)}
+        onUnarchiveBoard={(id) => store.updateWorkspaceSettings(id, { archived: false })}
         onResetPresets={store.resetPresets}
         onToggleSimulation={store.toggleSimulation}
         onTidyLayout={() => {
@@ -523,6 +527,14 @@ export default function App() {
         onRequestChanges={store.requestDiffChanges}
         onAddComment={store.addDiffComment}
         onResolveComment={store.resolveDiffComment}
+      />
+
+      {/* Workspace Settings Modal (Name, Logo, Archive) */}
+      <WorkspaceSettingsModal
+        open={workspaceSettingsOpen}
+        board={activeBoard}
+        onClose={() => setWorkspaceSettingsOpen(false)}
+        onSave={(patch) => store.updateWorkspaceSettings(activeBoard.id, patch)}
       />
 
       {/* Account & Optional 2FA TOTP Security Modal */}

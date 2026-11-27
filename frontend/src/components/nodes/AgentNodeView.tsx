@@ -9,6 +9,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { AgentNode, AgentStatus, Skill } from '../../types/board';
+import { MemberAvatar } from '../MemberAvatar';
 
 interface AgentNodeViewProps {
   node: AgentNode;
@@ -105,12 +106,13 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
         {/* Top Header Row — Member Name, Role & Status */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span
-              style={{ backgroundColor: `${accent}1F`, color: accent }}
-              className="w-6 h-6 rounded-md text-[10px] font-mono-tabular font-semibold inline-flex items-center justify-center shrink-0"
-            >
-              {monogram}
-            </span>
+            <MemberAvatar
+              name={node.persona}
+              avatarUrl={node.avatarUrl}
+              monogram={monogram}
+              accentHex={accent}
+              className="w-6 h-6 rounded-md"
+            />
             <div className="flex items-center gap-1.5 text-xs text-[#5B6270] dark:text-[#94A0B8] min-w-0 truncate">
               <span className="font-medium text-[#14171F] dark:text-[#F1F4F9] whitespace-nowrap">
                 {node.persona}
@@ -246,6 +248,7 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
         ) : (
           <span className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] font-mono-tabular whitespace-nowrap truncate">
             {node.cliRuntime || 'Agent'}
+            {node.model ? ` · ${node.model}` : ''}
             {node.effortLevel ? ` · ${node.effortLevel.toUpperCase()}` : ''}
           </span>
         )}

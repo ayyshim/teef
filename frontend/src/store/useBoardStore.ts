@@ -146,9 +146,12 @@ export function useBoardStore() {
     if (Array.isArray(snap.boards) && snap.boards.length > 0) {
       const normalized = snap.boards.map(normalizeBoard);
       setBoards(normalized);
-      setActiveBoardId((cur) =>
-        normalized.some((b) => b.id === cur) ? cur : normalized[0].id
-      );
+      setActiveBoardId((cur) => {
+        const current = normalized.find((b) => b.id === cur);
+        if (current && !current.archived) return cur;
+        const firstActive = normalized.find((b) => !b.archived);
+        return firstActive ? firstActive.id : normalized[0].id;
+      });
     }
     if (Array.isArray(snap.teams)) {
       setTeams(
@@ -390,6 +393,67 @@ export function useBoardStore() {
     setHistory({ past: [], future: [] });
     pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
   }, [applySnapshot, hubConnected, pushToast]);
+
+  const updateWorkspaceSettings = useCallback(
+    (
+      workspaceId: string,
+      patch: { name?: string; subtitle?: string; logo?: string; archived?: boolean }
+    ) => {
+      if (hubConnected) {
+        void hubApi.patchWorkspace(workspaceId, patch).then((res) => {
+          if (res.snapshot) {
+            applySnapshot(res.snapshot);
+          } else if (res.board) {
+            replaceBoard(res.board);
+          }
+          if (patch.archived === true) {
+            pushToast('Workspace archived', res.board?.name, 'default');
+          } else if (patch.archived === false) {
+            setActiveBoardId(workspaceId);
+            pushToast('Workspace restored', res.board?.name, 'success');
+          } else {
+            pushToast('Workspace settings saved', res.board?.name, 'success');
+          }
+        });
+        return;
+      }
+      setBoards((prev) => {
+        const next = prev.map((b) =>
+          b.id === workspaceId
+            ? {
+                ...b,
+                ...(patch.name !== undefined ? { name: patch.name } : {}),
+                ...(patch.subtitle !== undefined ? { subtitle: patch.subtitle } : {}),
+                ...(patch.logo !== undefined ? { logo: patch.logo } : {}),
+                ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+                updatedAt: nowLabel(),
+              }
+            : b
+        );
+        if (patch.archived === true && !next.some((b) => !b.archived)) {
+          const fresh = createBlankBoard('Main Workspace', '');
+          next.push(fresh);
+          setActiveBoardId(fresh.id);
+        } else if (patch.archived === true && workspaceId === activeBoardId) {
+          const fallback = next.find((b) => !b.archived);
+          if (fallback) setActiveBoardId(fallback.id);
+        } else if (patch.archived === false) {
+          setActiveBoardId(workspaceId);
+        }
+        return next;
+      });
+      pushToast(
+        patch.archived === true
+          ? 'Workspace archived'
+          : patch.archived === false
+            ? 'Workspace restored'
+            : 'Workspace settings saved',
+        undefined,
+        patch.archived === true ? 'default' : 'success'
+      );
+    },
+    [activeBoardId, applySnapshot, hubConnected, pushToast, replaceBoard]
+  );
 
   const toggleSimulation = useCallback(() => {
     const nextVal = !activeBoard.simulationRunning;
@@ -1144,6 +1208,7 @@ export function useBoardStore() {
     dismissToast,
     selectBoard,
     createNewBoard,
+    updateWorkspaceSettings,
     resetPresets,
     toggleSimulation,
     setViewport,

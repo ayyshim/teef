@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/auth"
+	"github.com/ayyshim/teef/backend/internal/avatar"
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/google/uuid"
 )
@@ -115,6 +116,7 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				s.settings = loaded.Settings
 			}
 			loaded.Snapshot.Normalize()
+			ensureTeamAvatars(loaded.Snapshot.Teams)
 			s.snapshot = loaded.Snapshot
 			return s, nil
 		}
@@ -122,8 +124,24 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 
 	s.seedDefaults(seedSim)
 	s.snapshot.Normalize()
+	ensureTeamAvatars(s.snapshot.Teams)
 	_ = s.flushLocked()
 	return s, nil
+}
+
+func ensureTeamAvatars(teams []domain.AgentTeam) {
+	for ti := range teams {
+		for mi := range teams[ti].Members {
+			m := &teams[ti].Members[mi]
+			if m.AvatarURL == "" {
+				seed := m.Name
+				if seed == "" {
+					seed = m.ID
+				}
+				m.AvatarURL = avatar.RingsDataURI(seed)
+			}
+		}
+	}
 }
 
 func (s *Store) seedDefaults(simMode bool) {
@@ -151,6 +169,7 @@ func (s *Store) ResetPresets(simMode bool) domain.WorkspaceSnapshot {
 	defer s.mu.Unlock()
 	s.seedDefaults(simMode)
 	s.snapshot.Normalize()
+	ensureTeamAvatars(s.snapshot.Teams)
 	_ = s.flushLocked()
 	return cloneSnapshot(s.snapshot)
 }

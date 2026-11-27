@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayyshim/teef/backend/internal/avatar"
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/google/uuid"
 )
@@ -1227,6 +1228,7 @@ func ProcessMessage(
 			Role:        newRole,
 			Monogram:    monogram,
 			AccentHex:   palette[(len(members)+1)%len(palette)],
+			AvatarURL:   avatar.RingsDataURI(newName),
 			PersonaID:   personaID,
 			SkillIDs:    skIDs,
 			CliRuntime:  cli,
@@ -1543,10 +1545,10 @@ func createAndDecomposeGoal(
 	}
 
 	makeAgent := func(id string, m *domain.TeamMember, tgt resolvedTarget, roleFallback, titleStr, status string, x, y, w, h float64, gateID string, steps []domain.AgentStep) domain.CanvasNode {
-		name, role, mono, hex, eff, pid := "Lead Member", roleFallback, "LM", "#E05A47", "high", ""
+		name, role, mono, hex, avURL, model, eff, pid := "Lead Member", roleFallback, "LM", "#E05A47", "", "", "high", ""
 		var skIDs []string
 		if m != nil {
-			name, role, mono, hex, eff, pid, skIDs = m.Name, m.Role, m.Monogram, m.AccentHex, m.EffortLevel, m.PersonaID, m.SkillIDs
+			name, role, mono, hex, avURL, model, eff, pid, skIDs = m.Name, m.Role, m.Monogram, m.AccentHex, m.AvatarURL, m.Model, m.EffortLevel, m.PersonaID, m.SkillIDs
 		}
 		return domain.CanvasNode{
 			ID: id, Type: "agent", MemberID: func() string {
@@ -1555,7 +1557,7 @@ func createAndDecomposeGoal(
 				}
 				return ""
 			}(), PersonaID: pid, PersonaName: findPersonaName(personas, pid), Persona: name, RoleLabel: role,
-			Monogram: mono, AccentHex: hex, CliRuntime: tgt.CliRuntime, EffortLevel: eff,
+			Monogram: mono, AccentHex: hex, AvatarURL: avURL, CliRuntime: tgt.CliRuntime, Model: model, EffortLevel: eff,
 			DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: skIDs,
 			Title: titleStr, Summary: fmt.Sprintf("%s (--effort %s) on %s in %s.", tgt.CliRuntime, eff, tgt.DeviceName, tgt.WorkingDir),
 			Status: status, ElapsedSeconds: 2, FilesTouched: 1, PendingGateID: gateID, Steps: steps,
@@ -1696,14 +1698,14 @@ func addSingleTask(
 	}
 
 	agentID := uid("agent")
-	name, role, mono, hex, pid, mid := "Team Agent", "Specialist", "AG", "#E05A47", "", ""
+	name, role, mono, hex, avURL, model, pid, mid := "Team Agent", "Specialist", "AG", "#E05A47", "", "", "", ""
 	var skIDs []string
 	if chosen != nil {
-		name, role, mono, hex, pid, mid, skIDs = chosen.Name, chosen.Role, chosen.Monogram, chosen.AccentHex, chosen.PersonaID, chosen.ID, chosen.SkillIDs
+		name, role, mono, hex, avURL, model, pid, mid, skIDs = chosen.Name, chosen.Role, chosen.Monogram, chosen.AccentHex, chosen.AvatarURL, chosen.Model, chosen.PersonaID, chosen.ID, chosen.SkillIDs
 	}
 	pod := domain.CanvasNode{
 		ID: agentID, Type: "agent", MemberID: mid, PersonaID: pid, PersonaName: findPersonaName(personas, pid),
-		Persona: name, RoleLabel: role, Monogram: mono, AccentHex: hex, CliRuntime: cli, EffortLevel: effort,
+		Persona: name, RoleLabel: role, Monogram: mono, AccentHex: hex, AvatarURL: avURL, CliRuntime: cli, Model: model, EffortLevel: effort,
 		DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: skIDs,
 		Title: title, Summary: fmt.Sprintf("Dispatched to %s (%s) via %s (--effort %s).", tgt.DeviceName, tgt.WorkingDir, cli, effort),
 		Status: "running", ElapsedSeconds: 2, FilesTouched: 1,

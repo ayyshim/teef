@@ -95,6 +95,7 @@ func (s *Scheduler) DispatchPod(workspaceID string, pod domain.CanvasNode) bool 
 		AgentName:           pod.Persona,
 		Role:                pod.RoleLabel,
 		CliRuntime:          pod.CliRuntime,
+		Model:               pod.Model,
 		EffortLevel:         pod.EffortLevel,
 		Autonomy:            autonomy,
 		WorkingDir:          pod.WorkingDir,

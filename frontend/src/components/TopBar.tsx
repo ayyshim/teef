@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
   Activity,
+  Archive,
+  ArchiveRestore,
   ChevronDown,
   Download,
   FileCode2,
@@ -14,6 +16,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Settings2,
   Shield,
   ShieldCheck,
   Sun,
@@ -43,6 +46,8 @@ interface TopBarProps {
   simMode?: boolean;
   onSelectBoard: (id: string) => void;
   onCreateBoard: (name: string) => void;
+  onOpenWorkspaceSettings: () => void;
+  onUnarchiveBoard: (id: string) => void;
   onResetPresets: () => void;
   onToggleSimulation: () => void;
   onTidyLayout: () => void;
@@ -74,6 +79,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   simMode,
   onSelectBoard,
   onCreateBoard,
+  onOpenWorkspaceSettings,
+  onUnarchiveBoard,
   onResetPresets,
   onToggleSimulation,
   onTidyLayout,
@@ -89,7 +96,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [creatingName, setCreatingName] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const activeBoards = boards.filter((b) => !b.archived);
+  const archivedBoards = boards.filter((b) => b.archived);
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,14 +124,36 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <span className="text-[#CBC7BC] dark:text-[#333C4F] select-none">/</span>
 
-        <div className="relative min-w-0">
+        <div className="relative flex items-center gap-0.5 min-w-0">
           <button
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] text-sm font-medium text-[#14171F] dark:text-[#F1F4F9] transition-colors max-w-[220px] cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] text-sm font-medium text-[#14171F] dark:text-[#F1F4F9] transition-colors max-w-[230px] cursor-pointer"
           >
+            {activeBoard.logo && (
+              <img
+                src={activeBoard.logo}
+                alt=""
+                className="w-4 h-4 rounded object-cover shrink-0"
+              />
+            )}
             <span className="truncate">{activeBoard.name}</span>
+            {activeBoard.archived && (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#FEF3C7] dark:bg-[#2E2411] text-[#B45309] dark:text-[#FCD34D] shrink-0">
+                Archived
+              </span>
+            )}
             <ChevronDown className="w-3.5 h-3.5 text-[#5B6270] dark:text-[#94A0B8] shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenWorkspaceSettings}
+            title="Workspace settings (logo, name, archive)"
+            aria-label="Workspace settings"
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[#5B6270] dark:text-[#94A0B8] hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors shrink-0 cursor-pointer"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
           </button>
 
           {menuOpen && (
@@ -132,12 +165,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                   setShowCreateInput(false);
                 }}
               />
-              <div className="absolute left-0 mt-1.5 w-80 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] shadow-lg z-50 p-1.5">
+              <div className="absolute left-0 top-full mt-1.5 w-80 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] shadow-lg z-50 p-1.5">
                 <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
                   Hub Workspaces
                 </div>
                 <div className="space-y-0.5 max-h-60 overflow-y-auto">
-                  {boards.map((board) => {
+                  {activeBoards.map((board) => {
                     const team = teams.find((t) => t.id === board.activeTeamId);
                     const dirs = board.mountedDirectories?.length ?? 0;
                     return (
@@ -148,22 +181,100 @@ export const TopBar: React.FC<TopBarProps> = ({
                           onSelectBoard(board.id);
                           setMenuOpen(false);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors flex items-center gap-2.5 cursor-pointer ${
                           board.id === activeBoard.id
                             ? 'bg-[#F2F0EB] dark:bg-[#232A38] text-[#14171F] dark:text-[#F1F4F9]'
                             : 'text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F7F6F3] dark:hover:bg-[#1E2430]'
                         }`}
                       >
-                        <div className="text-xs font-semibold truncate">{board.name}</div>
-                        <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] truncate">
-                          {team ? team.name : board.subtitle} · {dirs} mounted dir{dirs === 1 ? '' : 's'}
+                        {board.logo && (
+                          <img
+                            src={board.logo}
+                            alt=""
+                            className="w-6 h-6 rounded-md object-cover shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold truncate">{board.name}</div>
+                          <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] truncate">
+                            {team ? team.name : board.subtitle} · {dirs} mounted dir{dirs === 1 ? '' : 's'}
+                          </div>
                         </div>
                       </button>
                     );
                   })}
                 </div>
 
+                {archivedBoards.length > 0 && (
+                  <div className="mt-1.5 pt-1.5 border-t border-[#ECEAE3] dark:border-[#232A38]">
+                    <button
+                      type="button"
+                      onClick={() => setShowArchived((v) => !v)}
+                      className="w-full flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Archive className="w-3 h-3" />
+                        Archived ({archivedBoards.length})
+                      </span>
+                      <span>{showArchived ? 'Hide' : 'Show'}</span>
+                    </button>
+                    {showArchived && (
+                      <div className="space-y-0.5 mt-1 max-h-40 overflow-y-auto">
+                        {archivedBoards.map((board) => (
+                          <div
+                            key={board.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[#F7F6F3] dark:hover:bg-[#1E2430]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectBoard(board.id);
+                                setMenuOpen(false);
+                              }}
+                              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              {board.logo && (
+                                <img
+                                  src={board.logo}
+                                  alt=""
+                                  className="w-5 h-5 rounded object-cover opacity-70 shrink-0"
+                                />
+                              )}
+                              <span className="text-xs text-[#5B6270] dark:text-[#94A0B8] truncate">
+                                {board.name}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUnarchiveBoard(board.id);
+                                setMenuOpen(false);
+                              }}
+                              title="Unarchive workspace"
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#16A34A] dark:text-[#4ADE80] hover:underline shrink-0 cursor-pointer"
+                            >
+                              <ArchiveRestore className="w-3 h-3" />
+                              Restore
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="mt-1.5 pt-1.5 border-t border-[#ECEAE3] dark:border-[#232A38] space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenWorkspaceSettings();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] transition-colors cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5 text-[#5B6270] dark:text-[#94A0B8]" />
+                    Workspace settings…
+                  </button>
                   {showCreateInput ? (
                     <form onSubmit={handleCreateSubmit} className="flex items-center gap-1.5 px-1 py-1">
                       <input
