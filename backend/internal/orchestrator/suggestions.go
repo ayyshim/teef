@@ -245,14 +245,19 @@ func ComputeContextAwareSuggestions(
 				ID: "act-disband-goal", Label: "Disband active goal", Prompt: fmt.Sprintf("Disband goal %q mid-flight", g.Title), Kind: "disband",
 			})
 		}
-	} else {
-		tName := "this workspace"
-		if activeTeam != nil {
-			tName = activeTeam.Name
+	} else if activeTeam != nil {
+		hasOnlineDevice := false
+		for _, d := range devices {
+			if d.Status != "offline" {
+				hasOnlineDevice = true
+				break
+			}
 		}
-		actions = append(actions, domain.ContextActionSuggestion{
-			ID: "act-new-goal", Label: "Launch new goal", Prompt: "Create a new goal for " + tName, Kind: "steer",
-		})
+		if hasOnlineDevice {
+			actions = append(actions, domain.ContextActionSuggestion{
+				ID: "act-new-goal", Label: "Launch new goal", Prompt: "Create a new goal for " + activeTeam.Name, Kind: "steer",
+			})
+		}
 	}
 
 	if len(actions) > 4 {

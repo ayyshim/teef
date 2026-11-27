@@ -596,7 +596,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         >
           <Users className="w-3.5 h-3.5 text-[#E05A47]" />
           <span className="font-medium whitespace-nowrap">
-            {activeTeam?.name ?? 'Default Squad'}
+            {activeTeam?.name ?? 'No team selected'}
           </span>
           <span className="flex items-center -space-x-1 ml-0.5">
             {teamMembers.slice(0, 5).map((m) => (

@@ -1018,7 +1018,9 @@ export function computeContextAwareSuggestions(
   const existingPersonaIds = new Set(members.map((m) => m.personaId).filter(Boolean));
   const candidateNames = ['Nora', 'Devon', 'Sienna', 'Rafael', 'Tessa', 'Liam', 'Amara', 'Julian'];
 
-  const scoredPersonas = personas
+  const scoredPersonas = !activeTeam
+    ? []
+    : personas
     .filter((p) => !existingPersonaIds.has(p.id))
     .map((p, idx) => {
       let score = 0;
@@ -1151,11 +1153,11 @@ export function computeContextAwareSuggestions(
         kind: 'disband',
       });
     }
-  } else {
+  } else if (activeTeam && devices.some((d) => d.status !== 'offline')) {
     actionSuggestions.push({
       id: 'act-new-goal',
       label: 'Launch new goal',
-      prompt: `Create a new goal for ${activeTeam?.name ?? 'this workspace'}`,
+      prompt: `Create a new goal for ${activeTeam.name}`,
       kind: 'steer',
     });
   }

@@ -666,30 +666,16 @@ func CreateBlankBoard(name, activeTeamID string) domain.Board {
 	if name == "" {
 		name = "Untitled Workspace"
 	}
-	if activeTeamID == "" {
-		activeTeamID = "team-moot-court"
-	}
 	ts := time.Now().UnixNano()
 	return domain.Board{
-		ID: fmt.Sprintf("board-%x", ts), Name: name, Subtitle: "Custom Multi-Agent Workspace",
+		ID: fmt.Sprintf("board-%x", ts), Name: name, Subtitle: "Spatial Multi-Agent Workspace",
 		ActiveTeamID: activeTeamID, MountedDirectories: []domain.MountedDirectory{},
 		Viewport: domain.ViewportState{X: 80, Y: 60, Zoom: 0.9}, SimulationRunning: false, UpdatedAt: "Just now",
-		Nodes: []domain.CanvasNode{
-			{
-				ID: fmt.Sprintf("mem-%x", ts), Type: "memory", Title: "Shared Team Memory",
-				X: 96, Y: 120, Width: 356, Height: 240, ZIndex: 10,
-				Entries: []domain.MemoryEntry{
-					{ID: fmt.Sprintf("me-%x", ts), Category: "Convention", Text: "Chat with the Orchestrator to launch goals, mount folders, switch teams, or steer your agents.", Source: "Orchestrator", UpdatedAt: "Just now"},
-				},
-			},
-		},
-		Edges:      []domain.CanvasEdge{},
-		InboxItems: []domain.InboxItem{},
-		Activities: []domain.ActivityItem{
-			{ID: fmt.Sprintf("act-%x", ts), Actor: "Orchestrator", Action: fmt.Sprintf("initialized workspace %q", name), Detail: "Ready to dispatch your team across mounted client folders.", Timestamp: "Just now", Kind: "system"},
-		},
-		ChatMessages: []domain.ChatMessage{
-			{ID: fmt.Sprintf("chat-%x", ts), Sender: "orchestrator", IntentTag: "Workspace", Timestamp: "Just now", Text: fmt.Sprintf("Workspace %q is ready. Tell me your goal, switch teams, add members with any CLI & effort level, or mount folders from your devices.", name)},
-		},
+		Nodes:         []domain.CanvasNode{},
+		Edges:         []domain.CanvasEdge{},
+		InboxItems:    []domain.InboxItem{},
+		Activities:    []domain.ActivityItem{},
+		ChatMessages:  []domain.ChatMessage{},
+		ArchivedGoals: []domain.ArchivedGoal{},
 	}
 }

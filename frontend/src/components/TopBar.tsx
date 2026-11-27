@@ -40,6 +40,7 @@ interface TopBarProps {
   totpEnabled?: boolean;
   userEmail?: string;
   instanceTitle?: string;
+  simMode?: boolean;
   onSelectBoard: (id: string) => void;
   onCreateBoard: (name: string) => void;
   onResetPresets: () => void;
@@ -70,6 +71,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   totpEnabled,
   userEmail,
   instanceTitle,
+  simMode,
   onSelectBoard,
   onCreateBoard,
   onResetPresets,
@@ -198,7 +200,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#5B6270] dark:text-[#94A0B8] hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    Restore starter presets
+                    {simMode ? 'Restore starter presets' : 'Reset workspace'}
                   </button>
                 </div>
               </div>
@@ -281,27 +283,29 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <div className="w-px h-4 bg-[#E5E2D9] dark:bg-[#283040] shrink-0" />
 
-        <button
-          type="button"
-          onClick={onToggleSimulation}
-          className={`inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeBoard.simulationRunning
-              ? 'text-[#2563EB] dark:text-[#60A5FA]'
-              : 'hover:text-[#14171F] dark:hover:text-[#F1F4F9]'
-          }`}
-        >
-          {activeBoard.simulationRunning ? (
-            <>
-              <Pause className="w-3.5 h-3.5" />
-              <span>Pause</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-3.5 h-3.5" />
-              <span>Run</span>
-            </>
-          )}
-        </button>
+        {simMode && (
+          <button
+            type="button"
+            onClick={onToggleSimulation}
+            className={`inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeBoard.simulationRunning
+                ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                : 'hover:text-[#14171F] dark:hover:text-[#F1F4F9]'
+            }`}
+          >
+            {activeBoard.simulationRunning ? (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                <span>Pause</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                <span>Run</span>
+              </>
+            )}
+          </button>
+        )}
 
         <button
           type="button"

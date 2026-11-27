@@ -48,6 +48,7 @@ interface StudioModalProps {
   teams: AgentTeam[];
   personas: PersonaProfile[];
   skills: Skill[];
+  simMode?: boolean;
   onClose: () => void;
   onPairDevice: (device: Omit<ClientDevice, 'id' | 'lastSeen'>) => void;
   onToggleDeviceStatus: (deviceId: string) => void;
@@ -90,6 +91,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   teams,
   personas,
   skills,
+  simMode,
   onClose,
   onPairDevice,
   onToggleDeviceStatus,
@@ -483,6 +485,11 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 </div>
 
                 <div className="space-y-2.5">
+                  {teams.length === 0 && (
+                    <div className="p-4 rounded-xl border border-dashed border-[#D8D4C9] dark:border-[#2D3648] text-xs text-[#5B6270] dark:text-[#94A0B8] text-center">
+                      No teams yet. Click <span className="font-medium text-[#14171F] dark:text-[#F1F4F9]">New Team</span> to create your first team.
+                    </div>
+                  )}
                   {teams.map((team) => {
                     const isActive = team.id === activeTeamId;
                     const isEditing = editingTeamId === team.id;
@@ -1540,7 +1547,9 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-display text-xs font-semibold text-[#14171F] dark:text-[#F1F4F9]">
-                      Pair Real Client Device (`teefd`) or Add Virtual Device
+                      {simMode
+                        ? 'Pair Real Client Device (`teefd`) or Add Virtual Device'
+                        : 'Pair Client Device (`teefd`)'}
                     </span>
                     <button
                       type="button"
@@ -1569,7 +1578,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     </button>
                   </div>
 
-                  {livePairCmd && (
+                  {livePairCmd ? (
                     <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#16A34A]/40 font-mono text-[11px] flex items-center justify-between gap-2">
                       <code className="truncate text-[#14171F] dark:text-[#F1F4F9]">{livePairCmd}</code>
                       {livePairCode && (
@@ -1578,96 +1587,111 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         </span>
                       )}
                     </div>
+                  ) : (
+                    !simMode && (
+                      <p className="text-xs text-[#5B6270] dark:text-[#94A0B8]">
+                        Click <span className="font-mono text-[#E05A47]">Generate live `teefd pair` code</span> above, then run it on the machine you want to connect, share folders with <code className="font-mono">teefd share &lt;path&gt;</code>, and start <code className="font-mono">teefd start</code>.
+                      </p>
+                    )
                   )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <input
-                      required
-                      value={devName}
-                      onChange={(e) => setDevName(e.target.value)}
-                      placeholder="Device Name (e.g. Editing iMac, Law Library Laptop)"
-                      className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                    />
-                    <select
-                      value={devOs}
-                      onChange={(e) => setDevOs(e.target.value as DeviceOS)}
-                      className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                    >
-                      <option value="macOS">macOS</option>
-                      <option value="Linux">Linux</option>
-                      <option value="Windows">Windows</option>
-                    </select>
-                    <input
-                      value={devLoc}
-                      onChange={(e) => setDevLoc(e.target.value)}
-                      placeholder="Location (e.g. Studio Desk, Library)"
-                      className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                    />
-                  </div>
+                  {simMode && (
+                    <>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <input
+                          required
+                          value={devName}
+                          onChange={(e) => setDevName(e.target.value)}
+                          placeholder="Device Name (e.g. Editing iMac, Law Library Laptop)"
+                          className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                        />
+                        <select
+                          value={devOs}
+                          onChange={(e) => setDevOs(e.target.value as DeviceOS)}
+                          className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                        >
+                          <option value="macOS">macOS</option>
+                          <option value="Linux">Linux</option>
+                          <option value="Windows">Windows</option>
+                        </select>
+                        <input
+                          value={devLoc}
+                          onChange={(e) => setDevLoc(e.target.value)}
+                          placeholder="Location (e.g. Studio Desk, Library)"
+                          className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                        />
+                      </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <input
-                      value={devInitialPath}
-                      onChange={(e) => setDevInitialPath(e.target.value)}
-                      placeholder="Initial Folder Path (e.g. ~/films/doc-project)"
-                      className="text-xs font-mono px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                    />
-                    <input
-                      value={devInitialStack}
-                      onChange={(e) => setDevInitialStack(e.target.value)}
-                      placeholder="Folder Contents (e.g. Scripts · Research PDFs)"
-                      className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                    />
-                  </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <input
+                          value={devInitialPath}
+                          onChange={(e) => setDevInitialPath(e.target.value)}
+                          placeholder="Initial Folder Path (e.g. ~/films/doc-project)"
+                          className="text-xs font-mono px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                        />
+                        <input
+                          value={devInitialStack}
+                          onChange={(e) => setDevInitialStack(e.target.value)}
+                          placeholder="Folder Contents (e.g. Scripts · Research PDFs)"
+                          className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                        />
+                      </div>
 
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
-                      Installed Agentic CLIs on this machine
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {ALL_CLIS.map((cli) => {
-                        const on = devClis.includes(cli);
-                        return (
-                          <button
-                            key={cli}
-                            type="button"
-                            onClick={() =>
-                              setDevClis((prev) =>
-                                on ? prev.filter((c) => c !== cli) : [...prev, cli]
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-md border text-xs cursor-pointer ${
-                              on
-                                ? 'bg-[#E05A47]/15 border-[#E05A47] text-[#E05A47] font-medium'
-                                : 'border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
-                            }`}
-                          >
-                            {cli}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                          Installed Agentic CLIs on this machine
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {ALL_CLIS.map((cli) => {
+                            const on = devClis.includes(cli);
+                            return (
+                              <button
+                                key={cli}
+                                type="button"
+                                onClick={() =>
+                                  setDevClis((prev) =>
+                                    on ? prev.filter((c) => c !== cli) : [...prev, cli]
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-md border text-xs cursor-pointer ${
+                                  on
+                                    ? 'bg-[#E05A47]/15 border-[#E05A47] text-[#E05A47] font-medium'
+                                    : 'border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
+                                }`}
+                              >
+                                {cli}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
 
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPairingOpen(false)}
-                      className="px-3 py-1.5 rounded-lg text-xs text-[#5B6270] cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-4 py-1.5 rounded-lg bg-[#E05A47] hover:bg-[#C94937] text-white text-xs font-medium cursor-pointer"
-                    >
-                      Simulate Handshake &amp; Pair
-                    </button>
-                  </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPairingOpen(false)}
+                          className="px-3 py-1.5 rounded-lg text-xs text-[#5B6270] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="px-4 py-1.5 rounded-lg bg-[#E05A47] hover:bg-[#C94937] text-white text-xs font-medium cursor-pointer"
+                        >
+                          Simulate Handshake &amp; Pair
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </form>
               )}
 
               <div className="space-y-4">
+                {devices.length === 0 && (
+                  <div className="p-6 rounded-xl border border-dashed border-[#D8D4C9] dark:border-[#2D3648] text-xs text-[#5B6270] dark:text-[#94A0B8] text-center">
+                    No paired devices yet. Click <span className="font-medium text-[#14171F] dark:text-[#F1F4F9]">Pair New Device</span> to generate a <code className="font-mono">teefd pair</code> command.
+                  </div>
+                )}
                 {devices.map((dev) => (
                   <div
                     key={dev.id}

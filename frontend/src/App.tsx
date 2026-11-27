@@ -323,6 +323,7 @@ export default function App() {
         totpEnabled={store.authStatus.user?.totpEnabled}
         userEmail={store.authStatus.user?.email}
         instanceTitle={instanceTitle}
+        simMode={store.simMode}
         onSelectBoard={(id) => {
           store.selectBoard(id);
           setSelectedIds([]);
@@ -469,6 +470,7 @@ export default function App() {
         teams={store.teams}
         personas={store.personas}
         skills={store.skills}
+        simMode={store.simMode}
         onClose={() => setStudioOpen(false)}
         onPairDevice={store.pairDevice}
         onToggleDeviceStatus={store.toggleDeviceStatus}
@@ -502,7 +504,7 @@ export default function App() {
         open={explorerOpen}
         initialTab={explorerTab}
         board={activeBoard}
-        activeTeamName={store.activeTeam?.name ?? 'Default Squad'}
+        activeTeamName={store.activeTeam?.name ?? 'Workspace'}
         onClose={() => setExplorerOpen(false)}
         onFocusNode={focusNode}
         onInspectDiff={(id) => setInspectedDiffId(id)}

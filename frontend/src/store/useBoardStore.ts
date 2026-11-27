@@ -135,8 +135,11 @@ export function useBoardStore() {
   );
 
   const activeTeam = useMemo(
-    () => teams.find((t) => t.id === activeBoard?.activeTeamId) ?? teams[0],
-    [teams, activeBoard]
+    () =>
+      activeBoard?.activeTeamId
+        ? teams.find((t) => t.id === activeBoard.activeTeamId)
+        : undefined,
+    [teams, activeBoard?.activeTeamId]
   );
 
   const applySnapshot = useCallback((snap: WorkspaceSnapshot) => {
@@ -1129,6 +1132,7 @@ export function useBoardStore() {
     activeTeam,
     orchestratorThinking,
     hubConnected,
+    simMode: Boolean(authStatus.simMode),
     authLoading,
     authStatus,
     refreshAuthAndState,

@@ -21,6 +21,7 @@ export interface AuthStatus {
   initialized?: boolean;
   instanceTitle?: string;
   publicUrl?: string;
+  simMode?: boolean;
   authRequired: boolean;
   authenticated: boolean;
   totpRequired: boolean;

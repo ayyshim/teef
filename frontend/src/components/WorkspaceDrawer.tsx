@@ -288,7 +288,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             <div className="flex items-center gap-1.5 min-w-0 truncate">
               <FolderGit2 className="w-3.5 h-3.5 text-[#E05A47] shrink-0" />
               <span className="font-medium text-[#14171F] dark:text-[#F1F4F9] truncate">
-                {activeTeam?.name ?? 'Default Squad'}
+                {activeTeam?.name ?? 'No team yet'}
               </span>
               <span aria-hidden="true">·</span>
               <span className="truncate">
@@ -349,8 +349,19 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           {/* Chat Transcript with Nested Threads */}
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
             {threadedGroups.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[#5B6270] dark:text-[#94A0B8]">
-                No messages match this filter. Ask a question to start a thread or switch filters above.
+              <div className="py-10 text-center text-xs text-[#5B6270] dark:text-[#94A0B8] space-y-1.5">
+                {chatMessages.length === 0 ? (
+                  <>
+                    <div className="font-medium text-[#14171F] dark:text-[#F1F4F9]">
+                      Fresh workspace
+                    </div>
+                    <p>
+                      Pair a device via <code className="font-mono">teefd</code>, create a team in Studio, or send a message below.
+                    </p>
+                  </>
+                ) : (
+                  <p>No messages match this filter. Ask a question to start a thread or switch filters above.</p>
+                )}
               </div>
             ) : (
               threadedGroups.map(({ msg, replies }) => {
@@ -537,6 +548,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           </div>
 
           {/* Context-Aware Agent & Action Suggestions */}
+          {(contextSuggestions.agentSuggestions.length > 0 ||
+            contextSuggestions.actionSuggestions.length > 0) && (
           <div className="px-3.5 pt-2.5 pb-1.5 border-t border-[#F0EEE8] dark:border-[#1E2430] space-y-2 bg-[#FAF9F7] dark:bg-[#10141C]">
             {contextSuggestions.agentSuggestions[0] && (
               <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040]">
@@ -568,30 +581,33 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap gap-1.5">
-              {contextSuggestions.actionSuggestions.map((act) => (
-                <button
-                  key={act.id}
-                  type="button"
-                  onClick={() =>
-                    onSendOrchestrator(act.prompt, {
-                      goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
-                    })
-                  }
-                  disabled={orchestratorThinking}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 ${
-                    act.kind === 'disband'
-                      ? 'bg-[#FEF2F2] dark:bg-[#2A161A] text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1C22]'
-                      : act.kind === 'unblock'
-                        ? 'bg-[#FFFBEB] dark:bg-[#261E11] text-[#B45309] dark:text-[#FCD34D] hover:bg-[#FEF3C7] dark:hover:bg-[#332714]'
-                        : 'bg-white dark:bg-[#1B202C] border border-[#E5E2D9] dark:border-[#283040] text-[#374151] dark:text-[#CBD5E1] hover:border-[#E05A47]/60'
-                  }`}
-                >
-                  {act.label}
-                </button>
-              ))}
-            </div>
+            {contextSuggestions.actionSuggestions.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {contextSuggestions.actionSuggestions.map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    onClick={() =>
+                      onSendOrchestrator(act.prompt, {
+                        goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
+                      })
+                    }
+                    disabled={orchestratorThinking}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                      act.kind === 'disband'
+                        ? 'bg-[#FEF2F2] dark:bg-[#2A161A] text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1C22]'
+                        : act.kind === 'unblock'
+                          ? 'bg-[#FFFBEB] dark:bg-[#261E11] text-[#B45309] dark:text-[#FCD34D] hover:bg-[#FEF3C7] dark:hover:bg-[#332714]'
+                          : 'bg-white dark:bg-[#1B202C] border border-[#E5E2D9] dark:border-[#283040] text-[#374151] dark:text-[#CBD5E1] hover:border-[#E05A47]/60'
+                    }`}
+                  >
+                    {act.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
+          )}
 
           {/* Orchestrator Chat Composer */}
           <form onSubmit={handleChatSubmit} className="p-3 bg-white dark:bg-[#141821] space-y-1.5">

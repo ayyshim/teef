@@ -127,25 +127,22 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 }
 
 func (s *Store) seedDefaults(simMode bool) {
-	teams := DefaultTeams()
-	boards := []domain.Board{CreateBlankBoard("Main Workspace", "team-fullstack")}
-	devices := []domain.ClientDevice{}
 	if simMode {
-		boards = DefaultBoards()
-		devices = DefaultDevices()
-	} else {
-		for ti := range teams {
-			for mi := range teams[ti].Members {
-				teams[ti].Members[mi].PreferredDeviceID = ""
-			}
+		s.snapshot = domain.WorkspaceSnapshot{
+			Boards:   DefaultBoards(),
+			Teams:    DefaultTeams(),
+			Personas: DefaultPersonas(),
+			Skills:   DefaultSkills(),
+			Devices:  DefaultDevices(),
 		}
+		return
 	}
 	s.snapshot = domain.WorkspaceSnapshot{
-		Boards:   boards,
-		Teams:    teams,
-		Personas: DefaultPersonas(),
-		Skills:   DefaultSkills(),
-		Devices:  devices,
+		Boards:   []domain.Board{CreateBlankBoard("Main Workspace", "")},
+		Teams:    []domain.AgentTeam{},
+		Personas: []domain.PersonaProfile{},
+		Skills:   []domain.Skill{},
+		Devices:  []domain.ClientDevice{},
 	}
 }
 
