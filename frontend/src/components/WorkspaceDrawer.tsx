@@ -10,9 +10,12 @@ import {
   CornerDownRight,
   Crosshair,
   FileCode2,
+  FileText,
+  Folder,
   FolderGit2,
   HelpCircle,
   Inbox,
+  Laptop,
   Loader2,
   MessageSquareText,
   Reply,
@@ -25,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { computeContextAwareSuggestions } from '../engine/simulator';
+import { DeviceFileEntry, hubApi } from '../lib/api';
 import {
   ActivityItem,
   AgentTeam,
@@ -82,6 +86,152 @@ interface WorkspaceDrawerProps {
 
 type ChatFilterMode = 'all' | 'threads' | 'standalone';
 
+type ActiveMention =
+  | { stage: 'device'; start: number; end: number; query: string }
+  | { stage: 'path'; start: number; end: number; deviceHandle: string; pathQuery: string };
+
+interface DismissedSuggestionsState {
+  hidden: boolean;
+  agentIds: string[];
+  actionIds: string[];
+}
+
+const EMPTY_DISMISSED: DismissedSuggestionsState = {
+  hidden: false,
+  agentIds: [],
+  actionIds: [],
+};
+
+function getDeviceHandle(dev: ClientDevice): string {
+  if (dev.name && !/\s/.test(dev.name)) return dev.name;
+  if (dev.hostname && !/\s/.test(dev.hostname)) return dev.hostname;
+  return (dev.name || dev.id).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-|-$/g, '') || dev.id;
+}
+
+function matchDeviceByHandle(handle: string, devices: ClientDevice[]): ClientDevice | undefined {
+  const h = handle.trim().toLowerCase();
+  if (!h) return undefined;
+  return devices.find(
+    (d) =>
+      getDeviceHandle(d).toLowerCase() === h ||
+      d.name.toLowerCase() === h ||
+      d.hostname.toLowerCase() === h ||
+      d.id.toLowerCase() === h
+  );
+}
+
+function parseActiveMention(text: string, cursor: number): ActiveMention | null {
+  const safeCursor = Math.max(0, Math.min(cursor, text.length));
+  let start = safeCursor;
+  while (start > 0 && !/\s/.test(text[start - 1])) {
+    start--;
+  }
+  const token = text.slice(start, safeCursor);
+  if (!token.startsWith('@')) return null;
+  const body = token.slice(1);
+  const gtIdx = body.indexOf('>');
+  if (gtIdx === -1) {
+    return { stage: 'device', start, end: safeCursor, query: body };
+  }
+  return {
+    stage: 'path',
+    start,
+    end: safeCursor,
+    deviceHandle: body.slice(0, gtIdx),
+    pathQuery: body.slice(gtIdx + 1),
+  };
+}
+
+function compactMentionPath(pathStr: string): string {
+  const clean = pathStr.replace(/\/+$/, '');
+  const parts = clean.split('/').filter(Boolean);
+  if (parts.length <= 2) return pathStr;
+  const tail = `…/${parts.slice(-2).join('/')}`;
+  return pathStr.endsWith('/') ? `${tail}/` : tail;
+}
+
+const MENTION_REGEX = /@([A-Za-z0-9._-]+)>([^\s,;()[\]{}"']+)/g;
+
+function renderChatTextWithMentions(text: string, isOperatorBubble = false): React.ReactNode {
+  const nodes: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  MENTION_REGEX.lastIndex = 0;
+  while ((match = MENTION_REGEX.exec(text)) !== null) {
+    const start = match.index;
+    const handle = match[1];
+    let rawPath = match[2];
+    let trailing = '';
+    while (rawPath.length > 0 && /[?!:]/.test(rawPath[rawPath.length - 1])) {
+      trailing = rawPath[rawPath.length - 1] + trailing;
+      rawPath = rawPath.slice(0, -1);
+    }
+    while (rawPath.endsWith('.') && !rawPath.endsWith('/.') && !rawPath.endsWith('..')) {
+      trailing = '.' + trailing;
+      rawPath = rawPath.slice(0, -1);
+    }
+    if (!rawPath) continue;
+
+    if (start > lastIdx) {
+      nodes.push(text.slice(lastIdx, start));
+    }
+    const full = `@${handle}>${rawPath}`;
+    const isFolder = rawPath.endsWith('/');
+    nodes.push(
+      <span
+        key={`${start}-${full}`}
+        title={full}
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md font-mono text-[11px] align-baseline max-w-full ${
+          isOperatorBubble
+            ? 'bg-white/15 dark:bg-[#0F1218]/15 text-white dark:text-[#0F1218]'
+            : 'bg-[#E05A47]/12 text-[#C94937] dark:text-[#FDBA74] border border-[#E05A47]/25'
+        }`}
+      >
+        {isFolder ? (
+          <Folder className="w-3 h-3 shrink-0 opacity-85" />
+        ) : (
+          <FileCode2 className="w-3 h-3 shrink-0 opacity-85" />
+        )}
+        <span className="truncate max-w-[240px]">
+          {handle}&gt;{compactMentionPath(rawPath)}
+        </span>
+      </span>
+    );
+    if (trailing) {
+      nodes.push(trailing);
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx === 0) return text;
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx));
+  }
+  return nodes;
+}
+
+function loadDismissedSuggestions(boardId: string): DismissedSuggestionsState {
+  try {
+    const raw = window.localStorage.getItem(`teef:dismissed-suggestions:${boardId}`);
+    if (!raw) return EMPTY_DISMISSED;
+    const parsed = JSON.parse(raw) as Partial<DismissedSuggestionsState>;
+    return {
+      hidden: Boolean(parsed.hidden),
+      agentIds: Array.isArray(parsed.agentIds) ? parsed.agentIds : [],
+      actionIds: Array.isArray(parsed.actionIds) ? parsed.actionIds : [],
+    };
+  } catch {
+    return EMPTY_DISMISSED;
+  }
+}
+
+function saveDismissedSuggestions(boardId: string, state: DismissedSuggestionsState) {
+  try {
+    window.localStorage.setItem(`teef:dismissed-suggestions:${boardId}`, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   open,
   activeTab,
@@ -109,6 +259,18 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   onPinMemory,
 }) => {
   const [chatInput, setChatInput] = useState('');
+  const [chatCursor, setChatCursor] = useState(0);
+  const [mentionDismissedToken, setMentionDismissedToken] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionFiles, setMentionFiles] = useState<DeviceFileEntry[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [mentionFallback, setMentionFallback] = useState(false);
+  const [mentionDeviceOnline, setMentionDeviceOnline] = useState(true);
+  const mentionReqSeqRef = useRef(0);
+
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<DismissedSuggestionsState>(() =>
+    loadDismissedSuggestions(board.id)
+  );
   const [chatFilter, setChatFilter] = useState<ChatFilterMode>('all');
   const [goalFilterId, setGoalFilterId] = useState<string>('all');
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, boolean>>({});
@@ -124,8 +286,23 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
+    setDismissedSuggestions(loadDismissedSuggestions(board.id));
+  }, [board.id]);
+
+  const updateDismissedSuggestions = (
+    updater: (prev: DismissedSuggestionsState) => DismissedSuggestionsState
+  ) => {
+    setDismissedSuggestions((prev) => {
+      const next = updater(prev);
+      saveDismissedSuggestions(board.id, next);
+      return next;
+    });
+  };
+
+  useEffect(() => {
     if (chatSeedText) {
       setChatInput(chatSeedText);
+      setChatCursor(chatSeedText.length);
       onClearChatSeed();
       window.setTimeout(() => chatInputRef.current?.focus(), 40);
     }
@@ -136,6 +313,83 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [chatMessages.length, orchestratorThinking, activeTab, replyingToId]);
+
+  const activeMention = useMemo(() => {
+    const parsed = parseActiveMention(chatInput, chatCursor);
+    if (!parsed) return null;
+    const rawTok = chatInput.slice(parsed.start, parsed.end);
+    if (mentionDismissedToken === rawTok) return null;
+    return parsed;
+  }, [chatInput, chatCursor, mentionDismissedToken]);
+
+  const matchedMentionDevice = useMemo(() => {
+    if (!activeMention || activeMention.stage !== 'path') return undefined;
+    return matchDeviceByHandle(activeMention.deviceHandle, devices);
+  }, [activeMention, devices]);
+
+  const mentionDeviceOptions = useMemo(() => {
+    if (!activeMention || activeMention.stage !== 'device') return [];
+    const q = activeMention.query.trim().toLowerCase();
+    return [...devices]
+      .filter((d) => {
+        if (!q) return true;
+        return (
+          d.name.toLowerCase().includes(q) ||
+          d.hostname.toLowerCase().includes(q) ||
+          getDeviceHandle(d).toLowerCase().includes(q) ||
+          d.os.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aOn = a.status === 'offline' ? 1 : 0;
+        const bOn = b.status === 'offline' ? 1 : 0;
+        if (aOn !== bOn) return aOn - bOn;
+        return a.name.localeCompare(b.name);
+      });
+  }, [activeMention, devices]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [
+    activeMention?.stage,
+    activeMention?.stage === 'device' ? activeMention.query : activeMention?.deviceHandle,
+    activeMention?.stage === 'path' ? activeMention.pathQuery : '',
+  ]);
+
+  useEffect(() => {
+    if (!activeMention || activeMention.stage !== 'path' || !matchedMentionDevice) {
+      setMentionFiles([]);
+      setMentionLoading(false);
+      setMentionFallback(false);
+      return;
+    }
+    const seq = ++mentionReqSeqRef.current;
+    setMentionLoading(true);
+    const timer = window.setTimeout(() => {
+      void hubApi
+        .listDeviceFiles(matchedMentionDevice.id, activeMention.pathQuery, 30)
+        .then((res) => {
+          if (seq !== mentionReqSeqRef.current) return;
+          setMentionFiles(res.entries ?? []);
+          setMentionFallback(Boolean(res.fallback));
+          setMentionDeviceOnline(Boolean(res.online));
+          setMentionLoading(false);
+        })
+        .catch(() => {
+          if (seq !== mentionReqSeqRef.current) return;
+          setMentionFiles([]);
+          setMentionFallback(true);
+          setMentionDeviceOnline(matchedMentionDevice.status !== 'offline');
+          setMentionLoading(false);
+        });
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeMention?.stage,
+    activeMention?.stage === 'path' ? activeMention.pathQuery : '',
+    matchedMentionDevice?.id,
+    matchedMentionDevice?.status,
+  ]);
 
   // Group top-level messages + nested replies (threaded non-mutating Q&A and thread replies)
   const threadedGroups = useMemo(() => {
@@ -195,6 +449,57 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     );
   });
 
+  const visibleAgentSuggestions = contextSuggestions.agentSuggestions.filter(
+    (s) => !dismissedSuggestions.agentIds.includes(s.id)
+  );
+  const visibleActionSuggestions = contextSuggestions.actionSuggestions.filter(
+    (a) => !dismissedSuggestions.actionIds.includes(a.id)
+  );
+  const hasAnyRawSuggestions =
+    contextSuggestions.agentSuggestions.length > 0 ||
+    contextSuggestions.actionSuggestions.length > 0;
+  const showSuggestionsBar =
+    !dismissedSuggestions.hidden &&
+    (visibleAgentSuggestions.length > 0 || visibleActionSuggestions.length > 0);
+  const hasDismissedAny =
+    dismissedSuggestions.hidden ||
+    dismissedSuggestions.agentIds.length > 0 ||
+    dismissedSuggestions.actionIds.length > 0;
+
+  const replaceActiveMention = (replacement: string) => {
+    if (!activeMention) return;
+    const before = chatInput.slice(0, activeMention.start);
+    const after = chatInput.slice(activeMention.end);
+    const next = `${before}${replacement}${after}`;
+    const nextPos = before.length + replacement.length;
+    setChatInput(next);
+    setChatCursor(nextPos);
+    setMentionDismissedToken(null);
+    window.requestAnimationFrame(() => {
+      if (chatInputRef.current) {
+        chatInputRef.current.focus();
+        chatInputRef.current.setSelectionRange(nextPos, nextPos);
+      }
+    });
+  };
+
+  const handleSelectMentionDevice = (dev: ClientDevice) => {
+    replaceActiveMention(`@${getDeviceHandle(dev)}>`);
+  };
+
+  const handleSelectMentionEntry = (entry: DeviceFileEntry, forceFinish = false) => {
+    if (!activeMention || activeMention.stage !== 'path') return;
+    const handle = matchedMentionDevice
+      ? getDeviceHandle(matchedMentionDevice)
+      : activeMention.deviceHandle;
+    const cleanPath = entry.path.replace(/\/+$/, '');
+    if (entry.isDir && !forceFinish) {
+      replaceActiveMention(`@${handle}>${cleanPath}/`);
+    } else {
+      replaceActiveMention(`@${handle}>${cleanPath}${entry.isDir ? '/' : ''} `);
+    }
+  };
+
   const handleChatSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!chatInput.trim() || orchestratorThinking) return;
@@ -202,6 +507,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
       goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
     });
     setChatInput('');
+    setChatCursor(0);
+    setMentionDismissedToken(null);
   };
 
   const handleThreadSubmit = (parentMsg: ChatMessage) => {
@@ -403,7 +710,9 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                             : 'bg-[#F7F6F3] dark:bg-[#1B202C] text-[#1E2430] dark:text-[#DCE3F0] border border-[#E5E2D9] dark:border-[#283040]'
                         }`}
                       >
-                        <p className="whitespace-pre-wrap">{msg.text}</p>
+                        <p className="whitespace-pre-wrap break-words">
+                          {renderChatTextWithMentions(msg.text, isOperator)}
+                        </p>
 
                         {msg.actions && msg.actions.length > 0 && (
                           <div className="mt-2.5 pt-2 border-t border-[#E5E2D9] dark:border-[#2C3547] flex flex-wrap gap-2">
@@ -485,8 +794,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                                 <span aria-hidden="true">·</span>
                                 <span>{reply.timestamp}</span>
                               </div>
-                              <p className="text-xs leading-relaxed text-[#242B3A] dark:text-[#D5DCE8] whitespace-pre-wrap">
-                                {reply.text}
+                              <p className="text-xs leading-relaxed text-[#242B3A] dark:text-[#D5DCE8] whitespace-pre-wrap break-words">
+                                {renderChatTextWithMentions(reply.text, false)}
                               </p>
                               {reply.actions && reply.actions.length > 0 && (
                                 <div className="pt-1.5 flex flex-wrap gap-2">
@@ -549,83 +858,338 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             <div ref={chatEndRef} />
           </div>
 
-          {/* Context-Aware Agent & Action Suggestions */}
-          {(contextSuggestions.agentSuggestions.length > 0 ||
-            contextSuggestions.actionSuggestions.length > 0) && (
-          <div className="px-3.5 pt-2.5 pb-1.5 border-t border-[#F0EEE8] dark:border-[#1E2430] space-y-2 bg-[#FAF9F7] dark:bg-[#10141C]">
-            {contextSuggestions.agentSuggestions[0] && (
+          {/* Context-Aware Agent & Action Suggestions (Dismissible) */}
+          {showSuggestionsBar && (
+          <div className="px-3.5 pt-2.5 pb-2 border-t border-[#F0EEE8] dark:border-[#1E2430] space-y-2 bg-[#FAF9F7] dark:bg-[#10141C]">
+            <div className="flex items-center justify-between text-[10.5px] text-[#8D93A0]">
+              <span>Context-aware suggestions</span>
+              <button
+                type="button"
+                onClick={() =>
+                  updateDismissedSuggestions((prev) => ({ ...prev, hidden: true }))
+                }
+                title="Dismiss suggestions"
+                className="inline-flex items-center gap-0.5 hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                <span>Dismiss</span>
+              </button>
+            </div>
+            {visibleAgentSuggestions[0] && (
               <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040]">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#14171F] dark:text-[#F1F4F9]">
                     <Sparkles className="w-3 h-3 text-[#E05A47] shrink-0" />
                     <span className="truncate">
-                      Suggest: {contextSuggestions.agentSuggestions[0].personaName}
+                      Suggest: {visibleAgentSuggestions[0].personaName}
                     </span>
                     <span className="text-[#8D93A0] font-mono text-[10px] shrink-0">
-                      · {contextSuggestions.agentSuggestions[0].cliRuntime}
+                      · {visibleAgentSuggestions[0].cliRuntime}
                     </span>
                   </div>
                   <div className="text-[10.5px] text-[#5B6270] dark:text-[#94A0B8] truncate pl-4.5">
-                    {contextSuggestions.agentSuggestions[0].reason}
+                    {visibleAgentSuggestions[0].reason}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={orchestratorThinking}
-                  onClick={() =>
-                    onSendOrchestrator(contextSuggestions.agentSuggestions[0].chatCommand)
-                  }
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#14171F] dark:bg-[#F1F4F9] text-white dark:text-[#0F1218] text-[11px] font-medium hover:opacity-90 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <UserPlus className="w-3 h-3" />
-                  Add
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={orchestratorThinking}
+                    onClick={() =>
+                      onSendOrchestrator(visibleAgentSuggestions[0].chatCommand)
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#14171F] dark:bg-[#F1F4F9] text-white dark:text-[#0F1218] text-[11px] font-medium hover:opacity-90 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                  >
+                    <UserPlus className="w-3 h-3" />
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss agent suggestion"
+                    onClick={() => {
+                      const id = visibleAgentSuggestions[0].id;
+                      updateDismissedSuggestions((prev) => ({
+                        ...prev,
+                        agentIds: prev.agentIds.includes(id) ? prev.agentIds : [...prev.agentIds, id],
+                      }));
+                    }}
+                    className="p-1 rounded-md text-[#8D93A0] hover:text-[#14171F] dark:hover:text-[#F1F4F9] hover:bg-[#F2F0EB] dark:hover:bg-[#232A38] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             )}
 
-            {contextSuggestions.actionSuggestions.length > 0 && (
+            {visibleActionSuggestions.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
-                {contextSuggestions.actionSuggestions.map((act) => (
-                  <button
+                {visibleActionSuggestions.map((act) => (
+                  <div
                     key={act.id}
-                    type="button"
-                    onClick={() =>
-                      onSendOrchestrator(act.prompt, {
-                        goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
-                      })
-                    }
-                    disabled={orchestratorThinking}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                    className={`inline-flex items-center rounded-md text-[11px] font-medium transition-colors ${
                       act.kind === 'disband'
-                        ? 'bg-[#FEF2F2] dark:bg-[#2A161A] text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#3A1C22]'
+                        ? 'bg-[#FEF2F2] dark:bg-[#2A161A] text-[#B91C1C] dark:text-[#FCA5A5]'
                         : act.kind === 'unblock'
-                          ? 'bg-[#FFFBEB] dark:bg-[#261E11] text-[#B45309] dark:text-[#FCD34D] hover:bg-[#FEF3C7] dark:hover:bg-[#332714]'
-                          : 'bg-white dark:bg-[#1B202C] border border-[#E5E2D9] dark:border-[#283040] text-[#374151] dark:text-[#CBD5E1] hover:border-[#E05A47]/60'
+                          ? 'bg-[#FFFBEB] dark:bg-[#261E11] text-[#B45309] dark:text-[#FCD34D]'
+                          : 'bg-white dark:bg-[#1B202C] border border-[#E5E2D9] dark:border-[#283040] text-[#374151] dark:text-[#CBD5E1]'
                     }`}
                   >
-                    {act.label}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSendOrchestrator(act.prompt, {
+                          goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
+                        })
+                      }
+                      disabled={orchestratorThinking}
+                      className="pl-2.5 pr-1.5 py-1 hover:underline cursor-pointer disabled:opacity-40"
+                    >
+                      {act.label}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Dismiss ${act.label}`}
+                      onClick={() =>
+                        updateDismissedSuggestions((prev) => ({
+                          ...prev,
+                          actionIds: prev.actionIds.includes(act.id)
+                            ? prev.actionIds
+                            : [...prev.actionIds, act.id],
+                        }))
+                      }
+                      className="pr-1.5 pl-0.5 py-1 opacity-60 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
           </div>
           )}
 
-          {/* Orchestrator Chat Composer */}
-          <form onSubmit={handleChatSubmit} className="p-3 bg-white dark:bg-[#141821] space-y-1.5">
+          {/* Orchestrator Chat Composer with @device>/path Autocomplete */}
+          <form onSubmit={handleChatSubmit} className="relative p-3 bg-white dark:bg-[#141821] space-y-1.5">
+            {activeMention && (
+              <div className="absolute left-3 right-3 bottom-full mb-1.5 z-40 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] shadow-xl overflow-hidden">
+                {activeMention.stage === 'device' ? (
+                  <>
+                    <div className="px-3 py-1.5 border-b border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F6] dark:bg-[#11151E] flex items-center justify-between text-[10.5px] text-[#5B6270] dark:text-[#94A0B8]">
+                      <span>Mention device → <code className="font-mono">@device&gt;/path</code></span>
+                      <span className="font-mono text-[10px] opacity-75">↑↓ · Enter</span>
+                    </div>
+                    {mentionDeviceOptions.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-[#8D93A0]">
+                        {devices.length === 0
+                          ? 'No paired devices yet. Pair one in Studio → Devices.'
+                          : `No devices match "@${activeMention.query}".`}
+                      </div>
+                    ) : (
+                      <div className="max-h-48 overflow-y-auto py-1">
+                        {mentionDeviceOptions.map((dev, idx) => {
+                          const selected = idx === mentionIndex;
+                          const isOnline = dev.status !== 'offline';
+                          return (
+                            <button
+                              key={dev.id}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                handleSelectMentionDevice(dev);
+                              }}
+                              onMouseEnter={() => setMentionIndex(idx)}
+                              className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                                selected
+                                  ? 'bg-[#E05A47]/12 text-[#14171F] dark:text-[#F1F4F9]'
+                                  : 'text-[#2D3340] dark:text-[#CBD5E1] hover:bg-[#F7F6F3] dark:hover:bg-[#1E2430]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Laptop className="w-3.5 h-3.5 text-[#E05A47] shrink-0" />
+                                <span className="font-mono font-medium truncate">
+                                  @{getDeviceHandle(dev)}&gt;
+                                </span>
+                                <span className="text-[10.5px] text-[#8D93A0] truncate">
+                                  {dev.os} · {dev.directories.length} folder{dev.directories.length === 1 ? '' : 's'}
+                                </span>
+                              </div>
+                              <span
+                                className={`inline-flex items-center gap-1 text-[10px] shrink-0 ${
+                                  isOnline
+                                    ? 'text-[#16A34A] dark:text-[#4ADE80]'
+                                    : 'text-[#DC2626] dark:text-[#FCA5A5]'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    isOnline ? 'bg-[#16A34A]' : 'bg-[#DC2626]'
+                                  }`}
+                                />
+                                {isOnline ? 'Online' : 'Offline'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="px-3 py-1.5 border-b border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F6] dark:bg-[#11151E] flex items-center justify-between gap-2 text-[10.5px] text-[#5B6270] dark:text-[#94A0B8]">
+                      <div className="flex items-center gap-1.5 min-w-0 truncate">
+                        <Laptop className="w-3 h-3 text-[#E05A47] shrink-0" />
+                        <span className="font-mono font-medium text-[#14171F] dark:text-[#F1F4F9] truncate">
+                          {matchedMentionDevice?.name ?? activeMention.deviceHandle}
+                        </span>
+                        {mentionLoading && <Loader2 className="w-3 h-3 animate-spin text-[#E05A47] shrink-0" />}
+                        {!mentionLoading && mentionFallback && (
+                          <span className="text-[10px] text-[#D97706] dark:text-[#FBBF24] shrink-0">
+                            {mentionDeviceOnline ? 'shared folders' : 'offline · shared folders'}
+                          </span>
+                        )}
+                      </div>
+                      {activeMention.pathQuery && activeMention.pathQuery.endsWith('/') && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            const handle = matchedMentionDevice
+                              ? getDeviceHandle(matchedMentionDevice)
+                              : activeMention.deviceHandle;
+                            replaceActiveMention(`@${handle}>${activeMention.pathQuery} `);
+                          }}
+                          className="text-[10px] font-medium text-[#E05A47] hover:underline shrink-0 cursor-pointer"
+                        >
+                          Use folder
+                        </button>
+                      )}
+                    </div>
+
+                    {!matchedMentionDevice ? (
+                      <div className="px-3 py-3 text-xs text-[#8D93A0]">
+                        Device <code className="font-mono">{activeMention.deviceHandle}</code> not found. Type <code className="font-mono">@</code> to pick a paired device.
+                      </div>
+                    ) : !mentionLoading && mentionFiles.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-[#8D93A0] space-y-1">
+                        {matchedMentionDevice.directories.length === 0 ? (
+                          <>
+                            <div>No shared folders on {matchedMentionDevice.name} yet.</div>
+                            <div className="font-mono text-[10.5px] text-[#5B6270] dark:text-[#94A0B8]">
+                              Run: teefd share &lt;path&gt;
+                            </div>
+                          </>
+                        ) : (
+                          <div>No files or folders match &ldquo;{activeMention.pathQuery}&rdquo;.</div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="max-h-56 overflow-y-auto py-1">
+                        {mentionFiles.map((entry, idx) => {
+                          const selected = idx === mentionIndex;
+                          return (
+                            <div
+                              key={entry.path}
+                              onMouseEnter={() => setMentionIndex(idx)}
+                              className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs ${
+                                selected
+                                  ? 'bg-[#E05A47]/12 text-[#14171F] dark:text-[#F1F4F9]'
+                                  : 'text-[#2D3340] dark:text-[#CBD5E1] hover:bg-[#F7F6F3] dark:hover:bg-[#1E2430]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleSelectMentionEntry(entry, false);
+                                }}
+                                className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                              >
+                                {entry.isDir ? (
+                                  <Folder className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                                ) : (
+                                  <FileText className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-mono text-[11.5px] font-medium truncate">
+                                    {entry.name}
+                                    {entry.isDir ? '/' : ''}
+                                  </div>
+                                  <div className="font-mono text-[10px] text-[#8D93A0] truncate">
+                                    {entry.path}
+                                  </div>
+                                </div>
+                              </button>
+                              {entry.isDir && (
+                                <button
+                                  type="button"
+                                  title="Mention this folder directly"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    handleSelectMentionEntry(entry, true);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded border border-[#E5E2D9] dark:border-[#283040] text-[10px] text-[#5B6270] dark:text-[#94A0B8] hover:border-[#E05A47] hover:text-[#E05A47] shrink-0 cursor-pointer"
+                                >
+                                  Mention
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
             <div className="rounded-xl border border-[#E5E2D9] dark:border-[#283040] bg-[#F7F6F3] dark:bg-[#0F1218] focus-within:border-[#E05A47] p-2 flex items-end gap-2">
               <textarea
                 ref={chatInputRef}
                 rows={2}
                 value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
+                onChange={(e) => {
+                  setChatInput(e.target.value);
+                  setChatCursor(e.target.selectionStart ?? e.target.value.length);
+                  setMentionDismissedToken(null);
+                }}
+                onClick={(e) => setChatCursor(e.currentTarget.selectionStart ?? chatInput.length)}
+                onKeyUp={(e) => setChatCursor(e.currentTarget.selectionStart ?? chatInput.length)}
                 onKeyDown={(e) => {
+                  if (activeMention) {
+                    const count =
+                      activeMention.stage === 'device'
+                        ? mentionDeviceOptions.length
+                        : mentionFiles.length;
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setMentionDismissedToken(chatInput.slice(activeMention.start, activeMention.end));
+                      return;
+                    }
+                    if (count > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                      e.preventDefault();
+                      setMentionIndex((prev) =>
+                        e.key === 'ArrowDown' ? (prev + 1) % count : (prev - 1 + count) % count
+                      );
+                      return;
+                    }
+                    if (count > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+                      e.preventDefault();
+                      if (activeMention.stage === 'device') {
+                        const dev = mentionDeviceOptions[mentionIndex] ?? mentionDeviceOptions[0];
+                        if (dev) handleSelectMentionDevice(dev);
+                      } else {
+                        const entry = mentionFiles[mentionIndex] ?? mentionFiles[0];
+                        if (entry) handleSelectMentionEntry(entry, false);
+                      }
+                      return;
+                    }
+                  }
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     handleChatSubmit();
                   }
                 }}
-                placeholder="Ask a question (threaded), steer pods, close or disband goals/tasks..."
+                placeholder="Type @device>/path to mention files, ask a question, or steer pods..."
                 className="flex-1 resize-none bg-transparent text-xs leading-relaxed text-[#14171F] dark:text-[#F1F4F9] outline-none placeholder:text-[#8D93A0]"
               />
               <button
@@ -637,9 +1201,20 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                 <Send className="w-3.5 h-3.5" />
               </button>
             </div>
-            <p className="text-[11px] text-[#8D93A0] dark:text-[#636F85]">
-              Questions reply threaded without interrupting pods · Commands control goals, teams &amp; layout.
-            </p>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#8D93A0] dark:text-[#636F85]">
+              <span className="truncate">
+                Use <code className="font-mono">@device&gt;/path</code> to reference shared files · Questions reply threaded.
+              </span>
+              {hasAnyRawSuggestions && !showSuggestionsBar && hasDismissedAny && (
+                <button
+                  type="button"
+                  onClick={() => updateDismissedSuggestions(() => EMPTY_DISMISSED)}
+                  className="text-[10.5px] text-[#E05A47] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Show suggestions
+                </button>
+              )}
+            </div>
           </form>
         </div>
       )}

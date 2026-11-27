@@ -110,6 +110,23 @@ export interface BrowserWSEvent {
   payload: unknown;
 }
 
+export interface DeviceFileEntry {
+  path: string;
+  relPath: string;
+  name: string;
+  isDir: boolean;
+  root: string;
+}
+
+export interface DeviceFilesResponse {
+  deviceId: string;
+  deviceName: string;
+  online: boolean;
+  fallback?: boolean;
+  entries: DeviceFileEntry[];
+  error?: string;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
@@ -341,6 +358,15 @@ export const hubApi = {
       method: 'POST',
       body: JSON.stringify(dir),
     }),
+  listDeviceFiles: (deviceId: string, q = '', limit = 30) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (limit) params.set('limit', String(limit));
+    const qs = params.toString();
+    return request<DeviceFilesResponse>(
+      `/api/devices/${encodeURIComponent(deviceId)}/files${qs ? `?${qs}` : ''}`
+    );
+  },
   deleteDevice: (deviceId: string) =>
     request<{ deleted: string }>(`/api/devices/${deviceId}`, { method: 'DELETE' }),
   toggleMount: (workspaceId: string, deviceId: string, directoryId: string) =>
