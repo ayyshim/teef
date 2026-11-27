@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+bin/
+backend/webdist/dist/*
+!backend/webdist/dist/index.html

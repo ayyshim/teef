@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reef.local/schemas/events.schema.json",
+  "title": "ReefBrowserEvent",
+  "type": "object",
+  "required": ["type", "workspaceId", "timestamp", "payload"],
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "SNAPSHOT",
+        "NODE_UPSERT",
+        "NODE_DELETE",
+        "EDGE_SYNC",
+        "TERMINAL_LINE",
+        "GATE_OPENED",
+        "GATE_RESOLVED",
+        "CHAT_MESSAGE",
+        "ACTIVITY_APPEND",
+        "DEVICE_STATUS",
+        "GOAL_ARCHIVED",
+        "GOAL_DISBANDED",
+        "HEATMAP_TICK"
+      ]
+    },
+    "workspaceId": { "type": "string" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  }
+}
