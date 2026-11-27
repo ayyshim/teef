@@ -6,7 +6,7 @@ interface ChatMarkdownProps {
   isOperator?: boolean;
 }
 
-const MENTION_REGEX = /@([A-Za-z0-9._-]+)>([^\s,;()[\]{}"'`]+)/g;
+const MENTION_PATTERN = '@([A-Za-z0-9._-]+)>([^\\s,;()[\\]{}"\'`]+)';
 
 function compactMentionPath(rawPath: string): string {
   const parts = rawPath.split('/').filter(Boolean);
@@ -20,10 +20,10 @@ function renderMentionsInPlainText(
   keyPrefix: string
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
+  const mentionRegex = new RegExp(MENTION_PATTERN, 'g');
   let lastIdx = 0;
   let match: RegExpExecArray | null;
-  MENTION_REGEX.lastIndex = 0;
-  while ((match = MENTION_REGEX.exec(text)) !== null) {
+  while ((match = mentionRegex.exec(text)) !== null) {
     const start = match.index;
     const handle = match[1];
     let rawPath = match[2];
@@ -76,17 +76,30 @@ function renderMentionsInPlainText(
 }
 
 // Inline Markdown tokenizer: inline code, links, bold, italic, strikethrough, and @device>/path chips.
-const INLINE_TOKEN_REGEX =
-  /(`[^`\n]+`)|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))|(\*\*([^*\n]+?)\*\*)|(__([^_\n]+?)__)|(~~([^~\n]+?)~~)|(\*([^*\n]+?)\*)/g;
+// Always instantiate a fresh RegExp per call so recursive inline calls never reset an outer loop's lastIndex.
+const INLINE_TOKEN_PATTERN =
+  '(`[^`\\n]+`)|(\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s)]+)\\))|(\\*\\*([^*\\n]+?)\\*\\*)|(__([^_\\n]+?)__)|(~~([^~\\n]+?)~~)|(\\*([^*\\n]+?)\\*)';
 
-function renderInline(text: string, isOperator: boolean, keyPrefix: string): React.ReactNode {
+function renderInline(
+  text: string,
+  isOperator: boolean,
+  keyPrefix: string,
+  depth = 0
+): React.ReactNode {
+  if (depth > 4) {
+    return renderMentionsInPlainText(text, isOperator, `${keyPrefix}-max`);
+  }
+  const regex = new RegExp(INLINE_TOKEN_PATTERN, 'g');
   const out: React.ReactNode[] = [];
   let lastIdx = 0;
   let m: RegExpExecArray | null;
   let tokenIdx = 0;
-  INLINE_TOKEN_REGEX.lastIndex = 0;
 
-  while ((m = INLINE_TOKEN_REGEX.exec(text)) !== null) {
+  while ((m = regex.exec(text)) !== null) {
+    if (m[0].length === 0) {
+      regex.lastIndex++;
+      continue;
+    }
     if (m.index > lastIdx) {
       out.push(
         ...renderMentionsInPlainText(
@@ -131,19 +144,19 @@ function renderInline(text: string, isOperator: boolean, keyPrefix: string): Rea
       const inner = m[6] ?? m[8] ?? '';
       out.push(
         <strong key={k} className="font-semibold">
-          {renderInline(inner, isOperator, `${k}-b`)}
+          {renderInline(inner, isOperator, `${k}-b`, depth + 1)}
         </strong>
       );
     } else if (m[9]) {
       out.push(
         <del key={k} className="opacity-70">
-          {renderInline(m[10], isOperator, `${k}-s`)}
+          {renderInline(m[10], isOperator, `${k}-s`, depth + 1)}
         </del>
       );
     } else if (m[11]) {
       out.push(
         <em key={k} className="italic">
-          {renderInline(m[12], isOperator, `${k}-i`)}
+          {renderInline(m[12], isOperator, `${k}-i`, depth + 1)}
         </em>
       );
     }
@@ -377,6 +390,10 @@ export const ChatMarkdown: React.FC<ChatMarkdownProps> = ({ text, isOperator = f
         break;
       }
       paraLines.push(cur);
+      i++;
+    }
+    if (paraLines.length === 0 && i < lines.length) {
+      paraLines.push(lines[i]);
       i++;
     }
     const bk = `b-${blockIdx++}`;
