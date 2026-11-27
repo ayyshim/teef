@@ -287,7 +287,7 @@ func (t *Tunnel) handleInbound(frame protocol.DeviceFrame) {
 	case protocol.FrameSteerPod:
 		var p protocol.SteerPodPayload
 		if err := json.Unmarshal(frame.Payload, &p); err == nil {
-			t.runner.Steer(frame.JobID, p.Directive)
+			go t.runner.Steer(frame.JobID, p)
 		}
 	case protocol.FrameGateResolved:
 		var p protocol.GateResolvedPayload

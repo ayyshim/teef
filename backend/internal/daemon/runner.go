@@ -3,9 +3,13 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +22,7 @@ type activeJob struct {
 	jobID       string
 	workspaceID string
 	nodeID      string
+	adapter     CLIAdapter
 	cmd         *exec.Cmd
 	stdin       io.WriteCloser
 	watcher     *DirWatcher
@@ -26,6 +31,12 @@ type activeJob struct {
 	gateWaitCh  chan protocol.GateResolvedPayload
 	mu          sync.Mutex
 	disbanded   bool
+	steering    bool
+}
+
+type fileOwnerEntry struct {
+	jobID string
+	at    time.Time
 }
 
 type Runner struct {
@@ -34,17 +45,25 @@ type Runner struct {
 	adapters []CLIAdapter
 	emit     func(protocol.DeviceFrame)
 
-	mu   sync.Mutex
-	jobs map[string]*activeJob // jobID -> activeJob
+	mu         sync.Mutex
+	jobs       map[string]*activeJob                  // jobID -> activeJob
+	lastJobs   map[string]protocol.DispatchJobPayload // jobID -> most recent payload (for resume/steer)
+	sessions   map[string]string                      // jobID -> captured CLI session/conversation ID
+	fileOwners map[string]fileOwnerEntry              // absPath -> most recent editing job
+	diffDedup  map[string]string                      // absPath -> last emitted diff fingerprint
 }
 
 func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(protocol.DeviceFrame)) *Runner {
 	return &Runner{
-		deviceID: deviceID,
-		sandbox:  sb,
-		adapters: adapters,
-		emit:     emit,
-		jobs:     make(map[string]*activeJob),
+		deviceID:   deviceID,
+		sandbox:    sb,
+		adapters:   adapters,
+		emit:       emit,
+		jobs:       make(map[string]*activeJob),
+		lastJobs:   make(map[string]protocol.DispatchJobPayload),
+		sessions:   make(map[string]string),
+		fileOwners: make(map[string]fileOwnerEntry),
+		diffDedup:  make(map[string]string),
 	}
 }
 
@@ -69,6 +88,48 @@ func (r *Runner) emitLine(jobID, wsID, nodeID, kind, text string) {
 	})
 }
 
+func (r *Runner) claimFileOwner(workDir, rawPath, jobID string) {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		return
+	}
+	abs := rawPath
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(workDir, abs)
+	}
+	abs = filepath.Clean(abs)
+	r.mu.Lock()
+	r.fileOwners[abs] = fileOwnerEntry{jobID: jobID, at: time.Now()}
+	r.mu.Unlock()
+}
+
+func diffFingerprint(lines []domain.DiffLine) string {
+	h := sha256.New()
+	for _, l := range lines {
+		_, _ = fmt.Fprintf(h, "%s:%d:%s\n", l.Type, l.LineNumber, l.Content)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (r *Runner) shouldEmitDiff(jobID, workDir string, diff protocol.DiffProducedPayload) bool {
+	abs := filepath.Clean(filepath.Join(workDir, diff.FilePath))
+	fp := diffFingerprint(diff.Lines)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// If another live job explicitly edited this exact file via a tool call recently, attribute it only to that job.
+	if owner, ok := r.fileOwners[abs]; ok && owner.jobID != jobID && time.Since(owner.at) < 20*time.Second {
+		if _, alive := r.jobs[owner.jobID]; alive {
+			return false
+		}
+	}
+	// Deduplicate identical diffs when multiple concurrent pods watch the same directory.
+	if r.diffDedup[abs] == fp {
+		return false
+	}
+	r.diffDedup[abs] = fp
+	return true
+}
+
 func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 	workDir, err := r.sandbox.Validate(job.WorkingDir)
 	if err != nil {
@@ -86,6 +147,13 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 		return err
 	}
 
+	r.mu.Lock()
+	r.lastJobs[job.JobID] = job
+	if job.SessionID != "" {
+		r.sessions[job.JobID] = job.SessionID
+	}
+	r.mu.Unlock()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd, err := adapter.BuildCommand(ctx, workDir, job)
 	if err != nil {
@@ -100,7 +168,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 	configureProcessGroup(cmd)
 	var stdin io.WriteCloser
 	var err error
-	if !isNonInteractiveCLI(adapter) {
+	if !isNonInteractiveCLI(adapter) && cmd.Stdin == nil {
 		stdin, err = cmd.StdinPipe()
 		if err != nil {
 			cancel()
@@ -119,7 +187,9 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 	}
 
 	dw, _ := StartDirWatcher(workDir, func(diff protocol.DiffProducedPayload) {
-		r.send(protocol.FrameDiffProduced, job.JobID, job.WorkspaceID, job.NodeID, diff)
+		if r.shouldEmitDiff(job.JobID, workDir, diff) {
+			r.send(protocol.FrameDiffProduced, job.JobID, job.WorkspaceID, job.NodeID, diff)
+		}
 	})
 
 	if err := cmd.Start(); err != nil {
@@ -135,6 +205,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		jobID:       job.JobID,
 		workspaceID: job.WorkspaceID,
 		nodeID:      job.NodeID,
+		adapter:     adapter,
 		cmd:         cmd,
 		stdin:       stdin,
 		watcher:     dw,
@@ -147,8 +218,17 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 	r.jobs[job.JobID] = aj
 	r.mu.Unlock()
 
-	r.send(protocol.FrameJobStarted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Message: "started in " + workDir})
-	r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, "cmd", fmt.Sprintf("$ %s (dir=%s)", cmd.Path, workDir))
+	startMsg := "started in " + workDir
+	if job.SessionID != "" {
+		startMsg = "resumed session " + shortID(job.SessionID) + " in " + workDir
+	}
+	r.send(protocol.FrameJobStarted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
+		Message:   startMsg,
+		SessionID: job.SessionID,
+	})
+	r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, "cmd", fmt.Sprintf("$ %s (dir=%s)", filepath.Base(cmd.Path), workDir))
+
+	binName := adapterBinaryName(adapter)
 
 	go func() {
 		defer close(aj.done)
@@ -157,57 +237,91 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 				aj.watcher.Close()
 			}
 			r.mu.Lock()
-			delete(r.jobs, job.JobID)
+			if r.jobs[job.JobID] == aj {
+				delete(r.jobs, job.JobID)
+			}
 			r.mu.Unlock()
 		}()
+
+		var parseMu sync.Mutex
+		parserState := &StreamParserState{SessionID: job.SessionID}
 
 		var wg sync.WaitGroup
 		scanPipe := func(rdr io.Reader, defaultKind string) {
 			defer wg.Done()
 			sc := bufio.NewScanner(rdr)
-			sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+			sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 			for sc.Scan() {
 				line := sc.Text()
-				ev, ok := adapter.ParseStreamLine(line)
-				if !ok {
-					continue
+				parseMu.Lock()
+				upd := ParseCLILine(binName, line, parserState, adapter.ParseStreamLine)
+				var autoSteps []int
+				if len(job.Steps) >= 2 && parserState.SawReadOrSearch && !parserState.EmittedAutoStep1 {
+					parserState.EmittedAutoStep1 = true
+					autoSteps = append(autoSteps, 0)
 				}
-				if ev.Kind == "gate_permission" || ev.Kind == "gate_question" {
-					gateID := "gate-" + uuid.NewString()[:8]
-					kind := "permission"
-					if ev.Kind == "gate_question" {
-						kind = "question"
-					}
-					r.send(protocol.FrameGateRequested, job.JobID, job.WorkspaceID, job.NodeID, protocol.GateRequestedPayload{
-						GateID:         gateID,
-						AgentName:      job.AgentName,
-						Kind:           kind,
-						Title:          fmt.Sprintf("%s needs input", job.AgentName),
-						Detail:         ev.Text,
-						CommandPreview: ev.CommandPreview,
+				if len(job.Steps) >= 3 && parserState.SawWriteOrExec && !parserState.EmittedAutoStep2 {
+					parserState.EmittedAutoStep2 = true
+					autoSteps = append(autoSteps, 1)
+				}
+				parseMu.Unlock()
+
+				if upd.SessionID != "" {
+					r.mu.Lock()
+					r.sessions[job.JobID] = upd.SessionID
+					r.mu.Unlock()
+					r.send(protocol.FrameJobStarted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
+						SessionID: upd.SessionID,
 					})
-					// Pause waiting for Hub gate resolution or cancellation
-					select {
-					case res := <-aj.gateWaitCh:
-						reply := "y\n"
-						if res.Action == "deny" {
-							reply = "n\n"
-						} else if res.Action == "answer" && res.Resolution != "" {
-							reply = res.Resolution + "\n"
-						}
-						if aj.stdin != nil {
-							_, _ = io.WriteString(aj.stdin, reply)
-						}
-					case <-ctx.Done():
-						return
+				}
+				for _, p := range upd.TouchedPaths {
+					r.claimFileOwner(workDir, p, job.JobID)
+				}
+				for _, idx := range append(upd.CompletedSteps, autoSteps...) {
+					if idx >= 0 && idx < len(job.Steps) {
+						r.send(protocol.FrameStepProgress, job.JobID, job.WorkspaceID, job.NodeID, protocol.StepProgressPayload{
+							StepIndex: idx,
+							Done:      true,
+						})
 					}
-					continue
 				}
-				k := ev.Kind
-				if k == "" {
-					k = defaultKind
+				for _, ev := range upd.Events {
+					if ev.Kind == "gate_permission" || ev.Kind == "gate_question" {
+						gateID := "gate-" + uuid.NewString()[:8]
+						kind := "permission"
+						if ev.Kind == "gate_question" {
+							kind = "question"
+						}
+						r.send(protocol.FrameGateRequested, job.JobID, job.WorkspaceID, job.NodeID, protocol.GateRequestedPayload{
+							GateID:         gateID,
+							AgentName:      job.AgentName,
+							Kind:           kind,
+							Title:          fmt.Sprintf("%s needs input", job.AgentName),
+							Detail:         ev.Text,
+							CommandPreview: ev.CommandPreview,
+						})
+						select {
+						case res := <-aj.gateWaitCh:
+							reply := "y\n"
+							if res.Action == "deny" {
+								reply = "n\n"
+							} else if res.Action == "answer" && res.Resolution != "" {
+								reply = res.Resolution + "\n"
+							}
+							if aj.stdin != nil {
+								_, _ = io.WriteString(aj.stdin, reply)
+							}
+						case <-ctx.Done():
+							return
+						}
+						continue
+					}
+					k := ev.Kind
+					if k == "" {
+						k = defaultKind
+					}
+					r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, k, ev.Text)
 				}
-				r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, k, ev.Text)
 			}
 		}
 
@@ -219,33 +333,129 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		waitErr := cmd.Wait()
 		aj.mu.Lock()
 		wasDisbanded := aj.disbanded
+		wasSteering := aj.steering
 		aj.mu.Unlock()
 
+		if wasSteering {
+			return
+		}
 		if wasDisbanded {
 			r.send(protocol.FrameJobDisbanded, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Message: "process group terminated"})
 			return
 		}
-		if waitErr != nil {
-			r.send(protocol.FrameJobFailed, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Error: waitErr.Error()})
+
+		parseMu.Lock()
+		finalSession := parserState.SessionID
+		finalSummary := parserState.ResultSummary
+		if finalSummary == "" {
+			finalSummary = parserState.LastAssistantText
+		}
+		resIsErr := parserState.ResultIsError
+		resErrText := parserState.ResultError
+		denials := append([]string{}, parserState.PermissionDenials...)
+		parseMu.Unlock()
+
+		if waitErr != nil || resIsErr {
+			errMsg := resErrText
+			if errMsg == "" && waitErr != nil {
+				errMsg = waitErr.Error()
+			}
+			r.send(protocol.FrameJobFailed, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
+				Error:     errMsg,
+				SessionID: finalSession,
+			})
 			return
 		}
-		r.send(protocol.FrameJobCompleted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Message: "completed"})
+		r.send(protocol.FrameJobCompleted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
+			Message:           "completed",
+			SessionID:         finalSession,
+			ResultSummary:     finalSummary,
+			PermissionDenials: denials,
+		})
 	}()
 
 	return nil
 }
 
-func (r *Runner) Steer(jobID, directive string) {
-	r.mu.Lock()
-	aj := r.jobs[jobID]
-	r.mu.Unlock()
-	if aj == nil {
+// Steer delivers a mid-flight or post-completion directive via live stdin (interactive CLIs) or CLI session resume.
+func (r *Runner) Steer(jobID string, payload protocol.SteerPodPayload) {
+	directive := strings.TrimSpace(payload.Directive)
+	if directive == "" {
 		return
 	}
-	r.emitLine(aj.jobID, aj.workspaceID, aj.nodeID, "warn", "Mid-flight steer: "+directive)
-	if aj.stdin != nil {
+
+	r.mu.Lock()
+	aj := r.jobs[jobID]
+	cachedJob, hasCached := r.lastJobs[jobID]
+	cachedSess := r.sessions[jobID]
+	r.mu.Unlock()
+
+	// Interactive CLI with live stdin pipe
+	if aj != nil && aj.stdin != nil {
+		r.emitLine(aj.jobID, aj.workspaceID, aj.nodeID, "warn", "Mid-flight steer: "+directive)
 		_, _ = io.WriteString(aj.stdin, directive+"\n")
+		return
 	}
+
+	// Build resume job from payload (preferred) or cached job
+	var resumeJob protocol.DispatchJobPayload
+	switch {
+	case payload.ResumeJob != nil:
+		resumeJob = *payload.ResumeJob
+	case hasCached:
+		resumeJob = cachedJob
+	default:
+		if aj != nil {
+			r.emitLine(aj.jobID, aj.workspaceID, aj.nodeID, "warn", "Mid-flight steer logged (no resume context): "+directive)
+		}
+		return
+	}
+	if resumeJob.JobID == "" {
+		resumeJob.JobID = jobID
+	}
+	if len(payload.SharedMemory) > 0 {
+		resumeJob.SharedMemory = payload.SharedMemory
+	}
+
+	// If currently running a non-interactive CLI turn, interrupt cleanly before resuming session
+	if aj != nil {
+		r.emitLine(aj.jobID, aj.workspaceID, aj.nodeID, "warn", "Mid-flight steer (re-engaging session): "+directive)
+		aj.mu.Lock()
+		aj.steering = true
+		aj.mu.Unlock()
+		aj.cancel()
+		terminateProcessGroup(aj.cmd, aj.done)
+		<-aj.done
+		// Refresh captured session ID after process drains
+		r.mu.Lock()
+		if latest := r.sessions[jobID]; latest != "" {
+			cachedSess = latest
+		}
+		r.mu.Unlock()
+	} else {
+		r.emitLine(resumeJob.JobID, resumeJob.WorkspaceID, resumeJob.NodeID, "warn", "Resuming pod with directive: "+directive)
+	}
+
+	sessionID := cachedSess
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(resumeJob.SessionID)
+	}
+
+	adapter := FindAdapter(r.adapters, resumeJob.CliRuntime)
+	canResume := sessionID != "" && adapter != nil && supportsSessionResume(adapterBinaryName(adapter))
+	if canResume {
+		resumeJob.SessionID = sessionID
+		resumeJob.Prompt = directive
+	} else {
+		resumeJob.SessionID = ""
+		if hasCached && strings.TrimSpace(cachedJob.Prompt) != "" && !strings.Contains(cachedJob.Prompt, directive) {
+			resumeJob.Prompt = strings.TrimSpace(cachedJob.Prompt) + "\n\nOperator Steering / Revision Directive:\n" + directive
+		} else {
+			resumeJob.Prompt = directive
+		}
+	}
+
+	_ = r.StartJob(resumeJob)
 }
 
 func (r *Runner) ResolveGate(jobID string, payload protocol.GateResolvedPayload) {
@@ -290,4 +500,11 @@ func (r *Runner) CancelAll(reason string) {
 	for _, id := range ids {
 		r.Cancel(id, reason)
 	}
+}
+
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
 }

@@ -26,12 +26,25 @@ type CLIAdapter interface {
 }
 
 func isNonInteractiveCLI(a CLIAdapter) bool {
-	ga, ok := a.(*genericCLIAdapter)
-	if !ok {
+	switch adapterBinaryName(a) {
+	case "claude", "agy", "antigravity", "gemini", "codex", "opencode":
+		return true
+	default:
 		return false
 	}
-	switch ga.binary {
-	case "claude", "agy", "antigravity", "gemini", "codex", "opencode":
+}
+
+func adapterBinaryName(a CLIAdapter) string {
+	ga, ok := a.(*genericCLIAdapter)
+	if !ok {
+		return ""
+	}
+	return ga.binary
+}
+
+func supportsSessionResume(binName string) bool {
+	switch binName {
+	case "claude", "agy", "antigravity":
 		return true
 	default:
 		return false
@@ -91,77 +104,125 @@ func (a *genericCLIAdapter) Detect() (string, bool) {
 	return ver, true
 }
 
-func AssemblePrompt(job protocol.DispatchJobPayload) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Task: %s\n", job.Title)
-	if job.Prompt != "" {
-		fmt.Fprintf(&b, "Instructions: %s\n", job.Prompt)
+// claudeAllowedTools maps abstract Teef skill capabilities (or explicit Claude tool names) to Claude --allowedTools.
+func claudeAllowedTools(job protocol.DispatchJobPayload) string {
+	if len(job.AllowedTools) == 0 {
+		return "Read,Glob,Grep,Edit,Write,MultiEdit,Bash"
 	}
-	if job.PersonaInstructions != "" {
-		fmt.Fprintf(&b, "\nPersona (%s - %s):\n%s\n", job.AgentName, job.Role, job.PersonaInstructions)
-	}
-	if len(job.SkillChecklists) > 0 {
-		b.WriteString("\nSkill Checklist:\n")
-		for _, step := range job.SkillChecklists {
-			fmt.Fprintf(&b, "- %s\n", step)
+	seen := map[string]bool{"Read": true, "Glob": true, "Grep": true}
+	out := []string{"Read", "Glob", "Grep"}
+	add := func(tools ...string) {
+		for _, t := range tools {
+			if t != "" && !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
 		}
 	}
-	if len(job.AllowedTools) > 0 {
-		fmt.Fprintf(&b, "\nAllowed Tools: %s\n", strings.Join(job.AllowedTools, ", "))
-	}
-	if len(job.SharedMemory) > 0 {
-		b.WriteString("\nShared Team Memory (MUST honor):\n")
-		for _, m := range job.SharedMemory {
-			fmt.Fprintf(&b, "- %s\n", m)
+	for _, raw := range job.AllowedTools {
+		cap := strings.TrimSpace(raw)
+		switch strings.ToLower(cap) {
+		case "read_files", "search_corpus", "preview_assets":
+			add("Read", "Glob", "Grep")
+		case "edit_drafts":
+			add("Edit", "Write", "MultiEdit")
+		case "run_shell":
+			add("Bash")
+		default:
+			if cap != "" && cap[0] >= 'A' && cap[0] <= 'Z' {
+				add(cap)
+			}
 		}
 	}
-	return b.String()
+	return strings.Join(out, ",")
 }
 
 func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, job protocol.DispatchJobPayload) (*exec.Cmd, error) {
-	prompt := AssemblePrompt(job)
 	binName, binPath, ok := a.resolveBinary()
 	if !ok {
 		return nil, fmt.Errorf("cli %q (%s) not found in PATH", a.displayName, a.binary)
 	}
 	var args []string
+	var stdinPrompt string
+
 	switch binName {
 	case "claude":
+		args = append(args, "-p", "--output-format", "stream-json", "--verbose")
 		if job.Model != "" {
 			args = append(args, "--model", job.Model)
 		}
-		args = append(args, "-p", prompt)
+		if eff := strings.TrimSpace(job.EffortLevel); eff != "" {
+			args = append(args, "--effort", eff)
+		}
+		switch strings.ToLower(strings.TrimSpace(job.Autonomy)) {
+		case "full_auto":
+			args = append(args, "--permission-mode", "bypassPermissions")
+		case "ask_all":
+			args = append(args, "--permission-mode", "plan")
+		default:
+			args = append(args, "--permission-mode", "acceptEdits", "--allowedTools", claudeAllowedTools(job))
+		}
+		if sid := strings.TrimSpace(job.SessionID); sid != "" {
+			args = append(args, "--resume", sid)
+		} else if sysPrompt := AssembleSystemPrompt(job); sysPrompt != "" {
+			args = append(args, "--append-system-prompt", sysPrompt)
+		}
+		stdinPrompt = AssembleTaskPrompt(job)
+
+	case "agy", "antigravity":
+		args = append(args, "--output-format", "stream-json")
+		if job.Model != "" {
+			args = append(args, "--model", job.Model)
+		}
+		if eff := strings.TrimSpace(job.EffortLevel); eff != "" {
+			args = append(args, "--effort", eff)
+		}
+		switch strings.ToLower(strings.TrimSpace(job.Autonomy)) {
+		case "full_auto":
+			args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
+		case "ask_all":
+			args = append(args, "--mode", "plan")
+		default:
+			args = append(args, "--mode", "accept-edits")
+		}
+		if sid := strings.TrimSpace(job.SessionID); sid != "" {
+			args = append(args, "--conversation", sid)
+		}
+		args = append(args, "-p", AssemblePrompt(job))
+
 	case "gemini":
 		if job.Model != "" {
 			args = append(args, "--model", job.Model)
 		}
-		args = append(args, "-p", prompt)
-	case "agy", "antigravity":
-		if job.Model != "" {
-			args = append(args, "--model", job.Model)
-		}
-		if job.EffortLevel != "" {
-			args = append(args, "--effort", job.EffortLevel)
-		}
-		args = append(args, "-p", prompt)
+		args = append(args, "-p", AssemblePrompt(job))
+
 	case "codex":
 		args = append(args, "exec")
 		if job.Model != "" {
 			args = append(args, "--model", job.Model)
 		}
-		args = append(args, prompt)
+		if strings.EqualFold(strings.TrimSpace(job.Autonomy), "full_auto") {
+			args = append(args, "--full-auto")
+		}
+		args = append(args, AssemblePrompt(job))
+
 	case "opencode":
 		args = append(args, "run")
 		if job.Model != "" {
 			args = append(args, "--model", job.Model)
 		}
-		args = append(args, prompt)
+		args = append(args, AssemblePrompt(job))
+
 	default:
 		args = append(args, a.extraArgs...)
-		args = append(args, prompt)
+		args = append(args, AssemblePrompt(job))
 	}
+
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = workDir
+	if stdinPrompt != "" {
+		cmd.Stdin = strings.NewReader(stdinPrompt)
+	}
 	cmd.Env = append(cmd.Environ(),
 		"TEEF_JOB_ID="+job.JobID,
 		"TEEF_EFFORT="+job.EffortLevel,
