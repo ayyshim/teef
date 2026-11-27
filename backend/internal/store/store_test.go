@@ -37,3 +37,27 @@ func TestStoreSeedWithoutSimStartsClean(t *testing.T) {
 		t.Fatalf("expected blank board with 0 nodes and 0 chat messages, got nodes=%d chats=%d", len(b.Nodes), len(b.ChatMessages))
 	}
 }
+
+func TestDefaultPersonasAndSkillsIntegrity(t *testing.T) {
+	skills := DefaultSkills()
+	skillIDs := make(map[string]bool, len(skills))
+	for _, sk := range skills {
+		if skillIDs[sk.ID] {
+			t.Fatalf("duplicate skill ID %q", sk.ID)
+		}
+		skillIDs[sk.ID] = true
+	}
+	personas := DefaultPersonas()
+	personaIDs := make(map[string]bool, len(personas))
+	for _, p := range personas {
+		if personaIDs[p.ID] {
+			t.Fatalf("duplicate persona ID %q", p.ID)
+		}
+		personaIDs[p.ID] = true
+		for _, sid := range p.RecommendedSkillIDs {
+			if !skillIDs[sid] {
+				t.Fatalf("persona %q references unknown skill %q", p.ID, sid)
+			}
+		}
+	}
+}
