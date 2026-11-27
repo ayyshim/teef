@@ -36,7 +36,38 @@ import {
 } from '../types/board';
 
 const THEME_KEY = 'teef-theme-v1';
+const VIEWPORT_KEY_PREFIX = 'teef-vp-v1:';
 const MAX_HISTORY = 30;
+
+function loadSavedViewport(boardId: string): ViewportState | null {
+  try {
+    const raw = localStorage.getItem(VIEWPORT_KEY_PREFIX + boardId);
+    if (!raw) return null;
+    const vp = JSON.parse(raw) as Partial<ViewportState>;
+    if (
+      typeof vp.x === 'number' &&
+      Number.isFinite(vp.x) &&
+      typeof vp.y === 'number' &&
+      Number.isFinite(vp.y) &&
+      typeof vp.zoom === 'number' &&
+      Number.isFinite(vp.zoom) &&
+      vp.zoom > 0
+    ) {
+      return { x: vp.x, y: vp.y, zoom: vp.zoom };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveViewport(boardId: string, vp: ViewportState) {
+  try {
+    localStorage.setItem(VIEWPORT_KEY_PREFIX + boardId, JSON.stringify(vp));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
@@ -142,62 +173,114 @@ export function useBoardStore() {
     [teams, activeBoard?.activeTeamId]
   );
 
-  const applySnapshot = useCallback((snap: WorkspaceSnapshot) => {
-    if (Array.isArray(snap.boards) && snap.boards.length > 0) {
-      const normalized = snap.boards.map(normalizeBoard);
-      setBoards(normalized);
-      setActiveBoardId((cur) => {
-        const current = normalized.find((b) => b.id === cur);
-        if (current && !current.archived) return cur;
-        const firstActive = normalized.find((b) => !b.archived);
-        return firstActive ? firstActive.id : normalized[0].id;
-      });
+  const dragSnapshotRef = useRef<Board | null>(null);
+  const inFlightLayoutBoardIdRef = useRef<string | null>(null);
+  const layoutCommitSeqRef = useRef(0);
+  const hasLoadedHubRef = useRef(false);
+
+  const mergeServerBoard = useCallback((incoming: Board, prev?: Board): Board => {
+    const clean = normalizeBoard(incoming);
+    // Preserve local camera viewport so heartbeats, WS updates, and node drops never snap the canvas back to center.
+    let viewport = clean.viewport;
+    if (prev && hasLoadedHubRef.current) {
+      viewport = prev.viewport;
+    } else {
+      const saved = loadSavedViewport(clean.id);
+      if (saved) viewport = saved;
     }
-    if (Array.isArray(snap.teams)) {
-      setTeams(
-        snap.teams.map((t) => ({
-          ...t,
-          members: Array.isArray(t.members)
-            ? t.members.map((m) => ({ ...m, skillIds: Array.isArray(m.skillIds) ? m.skillIds : [] }))
-            : [],
-          guardrails: Array.isArray(t.guardrails) ? t.guardrails : [],
-        }))
-      );
+
+    // While dragging/resizing or saving a node layout batch, preserve live local node geometry.
+    const lockLayout =
+      (dragSnapshotRef.current && prev?.id === dragSnapshotRef.current.id) ||
+      (inFlightLayoutBoardIdRef.current && prev?.id === inFlightLayoutBoardIdRef.current);
+    if (prev && lockLayout) {
+      const prevGeom = new Map(prev.nodes.map((n) => [n.id, n]));
+      return {
+        ...clean,
+        viewport,
+        nodes: clean.nodes.map((n) => {
+          const local = prevGeom.get(n.id);
+          return local
+            ? { ...n, x: local.x, y: local.y, width: local.width, height: local.height }
+            : n;
+        }),
+      };
     }
-    if (Array.isArray(snap.personas)) {
-      setPersonas(
-        snap.personas.map((p) => ({
-          ...p,
-          recommendedSkillIds: Array.isArray(p.recommendedSkillIds) ? p.recommendedSkillIds : [],
-        }))
-      );
-    }
-    if (Array.isArray(snap.skills)) {
-      setSkills(
-        snap.skills.map((s) => ({
-          ...s,
-          triggers: Array.isArray(s.triggers) ? s.triggers : [],
-          checklistSteps: Array.isArray(s.checklistSteps) ? s.checklistSteps : [],
-          allowedTools: Array.isArray(s.allowedTools) ? s.allowedTools : [],
-        }))
-      );
-    }
-    if (Array.isArray(snap.devices)) {
-      setDevices(
-        snap.devices.map((d) => ({
-          ...d,
-          installedClis: Array.isArray(d.installedClis) ? d.installedClis : [],
-          installedModels: d.installedModels && typeof d.installedModels === 'object' ? d.installedModels : undefined,
-          directories: Array.isArray(d.directories) ? d.directories : [],
-        }))
-      );
-    }
+
+    return { ...clean, viewport };
   }, []);
 
-  const replaceBoard = useCallback((nextBoard: Board) => {
-    const clean = normalizeBoard(nextBoard);
-    setBoards((prev) => prev.map((b) => (b.id === clean.id ? clean : b)));
-  }, []);
+  const applySnapshot = useCallback(
+    (snap: WorkspaceSnapshot, resetViewports = false) => {
+      if (Array.isArray(snap.boards) && snap.boards.length > 0) {
+        setBoards((prevBoards) => {
+          const prevById = new Map(prevBoards.map((b) => [b.id, b]));
+          return snap.boards.map((b) =>
+            resetViewports ? normalizeBoard(b) : mergeServerBoard(b, prevById.get(b.id))
+          );
+        });
+        hasLoadedHubRef.current = true;
+        setActiveBoardId((cur) => {
+          const current = snap.boards.find((b) => b.id === cur);
+          if (current && !current.archived) return cur;
+          const firstActive = snap.boards.find((b) => !b.archived);
+          return firstActive ? firstActive.id : snap.boards[0].id;
+        });
+      }
+      if (Array.isArray(snap.teams)) {
+        setTeams(
+          snap.teams.map((t) => ({
+            ...t,
+            members: Array.isArray(t.members)
+              ? t.members.map((m) => ({ ...m, skillIds: Array.isArray(m.skillIds) ? m.skillIds : [] }))
+              : [],
+            guardrails: Array.isArray(t.guardrails) ? t.guardrails : [],
+          }))
+        );
+      }
+      if (Array.isArray(snap.personas)) {
+        setPersonas(
+          snap.personas.map((p) => ({
+            ...p,
+            recommendedSkillIds: Array.isArray(p.recommendedSkillIds) ? p.recommendedSkillIds : [],
+          }))
+        );
+      }
+      if (Array.isArray(snap.skills)) {
+        setSkills(
+          snap.skills.map((s) => ({
+            ...s,
+            triggers: Array.isArray(s.triggers) ? s.triggers : [],
+            checklistSteps: Array.isArray(s.checklistSteps) ? s.checklistSteps : [],
+            allowedTools: Array.isArray(s.allowedTools) ? s.allowedTools : [],
+          }))
+        );
+      }
+      if (Array.isArray(snap.devices)) {
+        setDevices(
+          snap.devices.map((d) => ({
+            ...d,
+            installedClis: Array.isArray(d.installedClis) ? d.installedClis : [],
+            installedModels:
+              d.installedModels && typeof d.installedModels === 'object'
+                ? d.installedModels
+                : undefined,
+            directories: Array.isArray(d.directories) ? d.directories : [],
+          }))
+        );
+      }
+    },
+    [mergeServerBoard]
+  );
+
+  const replaceBoard = useCallback(
+    (nextBoard: Board) => {
+      setBoards((prev) =>
+        prev.map((b) => (b.id === nextBoard.id ? mergeServerBoard(nextBoard, b) : b))
+      );
+    },
+    [mergeServerBoard]
+  );
 
   const refreshAuthAndState = useCallback(async () => {
     try {
@@ -343,6 +426,7 @@ export function useBoardStore() {
     (updater: ViewportState | ((v: ViewportState) => ViewportState)) => {
       updateActiveBoard((board) => {
         const nextVp = typeof updater === 'function' ? updater(board.viewport) : updater;
+        saveViewport(board.id, nextVp);
         return { ...board, viewport: nextVp };
       }, false);
     },
@@ -378,7 +462,7 @@ export function useBoardStore() {
   const resetPresets = useCallback(() => {
     if (hubConnected) {
       void hubApi.resetPresets().then((snap) => {
-        applySnapshot(snap);
+        applySnapshot(snap, true);
         setHistory({ past: [], future: [] });
         pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
       });
@@ -503,7 +587,6 @@ export function useBoardStore() {
   );
 
   // Optimistic dragging synced to Hub on drop
-  const dragSnapshotRef = useRef<Board | null>(null);
   const activeBoardRef = useRef<Board>(activeBoard);
   activeBoardRef.current = activeBoard;
 
@@ -555,7 +638,13 @@ export function useBoardStore() {
       dragSnapshotRef.current = null;
       if (hubConnected) {
         const cur = activeBoardRef.current;
-        void hubApi.batchNodes(cur.id, cur.nodes);
+        const seq = ++layoutCommitSeqRef.current;
+        inFlightLayoutBoardIdRef.current = cur.id;
+        void hubApi.batchNodes(cur.id, cur.nodes).finally(() => {
+          if (layoutCommitSeqRef.current === seq) {
+            inFlightLayoutBoardIdRef.current = null;
+          }
+        });
       }
     }
   }, [hubConnected]);

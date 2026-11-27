@@ -316,10 +316,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (dragNodeRef.current) {
       const dx = (e.clientX - dragNodeRef.current.startClientX) / board.viewport.zoom;
       const dy = (e.clientY - dragNodeRef.current.startClientY) / board.viewport.zoom;
-      if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) {
+      if (!dragNodeRef.current.moved && (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5)) {
         dragNodeRef.current.moved = true;
+        onBeginDrag();
       }
-      onMoveNodesBy(dragNodeRef.current.ids, dx, dy, snapToGrid);
+      if (dragNodeRef.current.moved) {
+        onMoveNodesBy(dragNodeRef.current.ids, dx, dy, snapToGrid);
+      }
       return;
     }
 
@@ -385,7 +388,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
 
     onSelectIds(nextSelected);
-    onBeginDrag();
     dragNodeRef.current = {
       ids: nextSelected,
       startClientX: e.clientX,
