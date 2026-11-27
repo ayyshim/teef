@@ -1,12 +1,14 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowUpRight,
   BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   CornerDownRight,
   Crosshair,
   FileCode2,
@@ -14,6 +16,7 @@ import {
   Folder,
   FolderGit2,
   HelpCircle,
+  Hourglass,
   Inbox,
   Laptop,
   Loader2,
@@ -31,10 +34,12 @@ import { computeContextAwareSuggestions } from '../engine/simulator';
 import { DeviceFileEntry, hubApi } from '../lib/api';
 import {
   ActivityItem,
+  AgentNode,
   AgentTeam,
   Board,
   ChatMessage,
   ClientDevice,
+  GoalNode,
   InboxItem,
   MemoryEntry,
   PersonaProfile,
@@ -282,6 +287,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const CHAT_PAGE_SIZE = 20;
   const [visibleGroupCount, setVisibleGroupCount] = useState(CHAT_PAGE_SIZE);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const [liveMonitorOpen, setLiveMonitorOpen] = useState(true);
+  const [expandedMonitorPods, setExpandedMonitorPods] = useState<Record<string, boolean>>({});
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
@@ -682,6 +689,240 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               ))}
             </select>
           </div>
+
+          {/* Live Goal & Task Execution Monitor (real-time pod telemetry right inside Orchestrator chat) */}
+          {(() => {
+            const liveGoals = board.nodes.filter((n): n is GoalNode => n.type === 'goal');
+            const liveAgents = board.nodes.filter((n): n is AgentNode => n.type === 'agent');
+            if (liveAgents.length === 0 && liveGoals.length === 0) return null;
+
+            const activeCount = liveAgents.filter(
+              (a) => a.status === 'running' || a.status === 'revising'
+            ).length;
+            const queuedCount = liveAgents.filter(
+              (a) => a.status === 'queued' || a.status === 'paused' || a.status === 'needs_you'
+            ).length;
+            const alertCount = liveAgents.filter(
+              (a) => a.status === 'error' || a.status === 'stuck'
+            ).length;
+            const doneCount = liveAgents.filter(
+              (a) => a.status === 'done' || a.status === 'approved'
+            ).length;
+
+            const goalOwnedPodIds = new Set(liveGoals.flatMap((g) => g.spawnedTaskIds));
+            const standaloneAgents = liveAgents.filter((a) => !goalOwnedPodIds.has(a.id));
+
+            const fmtSec = (sec: number) => {
+              if (sec <= 0) return '0s';
+              const m = Math.floor(sec / 60);
+              const s = sec % 60;
+              return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
+            };
+
+            const renderPodRow = (pod: AgentNode) => {
+              const stepsDone = pod.steps.filter((s) => s.done).length;
+              const stepsTotal = pod.steps.length;
+              const latestTerm =
+                pod.terminalLines && pod.terminalLines.length > 0
+                  ? pod.terminalLines[pod.terminalLines.length - 1].text
+                  : pod.logs[pod.logs.length - 1] || '';
+              const liveLine =
+                pod.status === 'error'
+                  ? pod.errorMessage || pod.waitingOn || latestTerm
+                  : (pod.status === 'stuck' || pod.status === 'queued' || pod.status === 'paused' || pod.status === 'needs_you') &&
+                      pod.waitingOn
+                    ? pod.waitingOn
+                    : pod.status === 'done' && pod.resultSummary
+                      ? pod.resultSummary.split('\n')[0]
+                      : latestTerm || 'Starting…';
+              const isExpanded = Boolean(expandedMonitorPods[pod.id]);
+              const remSec =
+                pod.estimatedSeconds && pod.estimatedSeconds > pod.elapsedSeconds
+                  ? pod.estimatedSeconds - pod.elapsedSeconds
+                  : 0;
+
+              return (
+                <div
+                  key={pod.id}
+                  className="rounded-lg bg-white dark:bg-[#161B25] border border-[#E7E4DC] dark:border-[#262E3E] px-2.5 py-1.5 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {pod.status === 'running' || pod.status === 'revising' ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                      ) : pod.status === 'error' ? (
+                        <AlertTriangle className="w-3 h-3 text-[#DC2626] shrink-0" />
+                      ) : pod.status === 'stuck' ? (
+                        <Hourglass className="w-3 h-3 text-[#EA580C] animate-pulse shrink-0" />
+                      ) : pod.status === 'done' || pod.status === 'approved' ? (
+                        <CheckCircle2 className="w-3 h-3 text-[#16A34A] shrink-0" />
+                      ) : (
+                        <Clock className="w-3 h-3 text-[#D97706] shrink-0" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onFocusNode(pod.id)}
+                        className="font-semibold text-[#14171F] dark:text-[#F1F4F9] hover:text-[#E05A47] truncate cursor-pointer text-left"
+                        title={`${pod.persona} — ${pod.title}`}
+                      >
+                        {pod.persona}
+                        <span className="font-normal text-[#5B6270] dark:text-[#94A0B8]">
+                          {' '}· {pod.title}
+                        </span>
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-[#6D7483] dark:text-[#8692A8]">
+                      {stepsTotal > 0 && (
+                        <span>
+                          {stepsDone}/{stepsTotal}
+                        </span>
+                      )}
+                      <span>{fmtSec(pod.elapsedSeconds)}</span>
+                      {remSec > 0 && pod.status !== 'done' && pod.status !== 'approved' && (
+                        <span>~{Math.max(1, Math.round(remSec / 60))}m</span>
+                      )}
+                      {pod.filesTouched > 0 && <span>{pod.filesTouched}f</span>}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedMonitorPods((prev) => ({
+                            ...prev,
+                            [pod.id]: !prev[pod.id],
+                          }))
+                        }
+                        aria-label={`Toggle live stream for ${pod.persona}`}
+                        className="p-0.5 rounded hover:bg-[#F2F0EB] dark:hover:bg-[#232A38] cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-3 h-3" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className={`text-[10.5px] font-mono truncate pl-4.5 ${
+                      pod.status === 'error'
+                        ? 'text-[#DC2626] dark:text-[#F87171]'
+                        : pod.status === 'stuck'
+                          ? 'text-[#EA580C] dark:text-[#FB923C]'
+                          : pod.status === 'queued' || pod.status === 'paused' || pod.status === 'needs_you'
+                            ? 'text-[#B45309] dark:text-[#FBBF24]'
+                            : 'text-[#5B6270] dark:text-[#94A0B8]'
+                    }`}
+                    title={liveLine}
+                  >
+                    {liveLine}
+                  </div>
+                  {isExpanded && (
+                    <div className="mt-1 ml-4 pl-2 border-l border-[#E5E2D9] dark:border-[#2C3547] space-y-1">
+                      {(pod.terminalLines ?? []).slice(-5).map((tl) => (
+                        <div
+                          key={tl.id}
+                          className="text-[10px] font-mono text-[#5B6270] dark:text-[#94A0B8] leading-snug break-words"
+                        >
+                          <span className="opacity-60 mr-1.5">{tl.time}</span>
+                          <span
+                            className={
+                              tl.kind === 'warn'
+                                ? 'text-[#D97706] dark:text-[#FBBF24]'
+                                : tl.kind === 'ok'
+                                  ? 'text-[#16A34A] dark:text-[#4ADE80]'
+                                  : tl.kind === 'patch'
+                                    ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                                    : ''
+                            }
+                          >
+                            {tl.text}
+                          </span>
+                        </div>
+                      ))}
+                      {pod.resultSummary && (
+                        <div className="text-[10.5px] text-[#14171F] dark:text-[#E2E8F0] pt-1 border-t border-[#ECEAE3] dark:border-[#232A38] whitespace-pre-wrap line-clamp-4">
+                          {pod.resultSummary}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            return (
+              <div className="border-b border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F6] dark:bg-[#11151E]">
+                <button
+                  type="button"
+                  onClick={() => setLiveMonitorOpen((v) => !v)}
+                  className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-[11px] hover:bg-[#F3F1EB] dark:hover:bg-[#161B26] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {alertCount > 0 ? (
+                      <span className="w-2 h-2 rounded-full bg-[#DC2626] animate-pulse shrink-0" />
+                    ) : activeCount > 0 ? (
+                      <span className="w-2 h-2 rounded-full bg-[#2563EB] animate-pulse shrink-0" />
+                    ) : queuedCount > 0 ? (
+                      <span className="w-2 h-2 rounded-full bg-[#D97706] shrink-0" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-[#16A34A] shrink-0" />
+                    )}
+                    <span className="font-semibold text-[#14171F] dark:text-[#F1F4F9] truncate">
+                      Live Goals & Tasks
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10.5px] text-[#5B6270] dark:text-[#94A0B8]">
+                    {activeCount > 0 && <span className="text-[#2563EB] dark:text-[#60A5FA]">{activeCount} active</span>}
+                    {queuedCount > 0 && <span className="text-[#D97706] dark:text-[#FBBF24]">{queuedCount} waiting</span>}
+                    {alertCount > 0 && <span className="text-[#DC2626] dark:text-[#F87171]">{alertCount} alert</span>}
+                    {doneCount > 0 && <span className="text-[#16A34A] dark:text-[#4ADE80]">{doneCount} done</span>}
+                    {liveMonitorOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                </button>
+                {liveMonitorOpen && (
+                  <div className="px-3 pb-2.5 space-y-2 max-h-56 overflow-y-auto">
+                    {liveGoals.map((g) => {
+                      const pods = g.spawnedTaskIds
+                        .map((id) => liveAgents.find((a) => a.id === id))
+                        .filter((a): a is AgentNode => Boolean(a));
+                      const gDone = pods.filter((p) => p.status === 'done' || p.status === 'approved').length;
+                      return (
+                        <div key={g.id} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 px-1 text-[10.5px]">
+                            <button
+                              type="button"
+                              onClick={() => onFocusNode(g.id)}
+                              className="font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline truncate cursor-pointer"
+                            >
+                              Goal: {g.title}
+                            </button>
+                            <span className="font-mono text-[#6D7483] dark:text-[#8692A8] shrink-0">
+                              {gDone}/{pods.length}
+                              {g.estimatedSeconds ? ` · ~${Math.max(1, Math.round(g.estimatedSeconds / 60))}m` : ''}
+                            </span>
+                          </div>
+                          <div className="space-y-1">{pods.map(renderPodRow)}</div>
+                        </div>
+                      );
+                    })}
+                    {standaloneAgents.length > 0 && (
+                      <div className="space-y-1">
+                        {liveGoals.length > 0 && (
+                          <div className="px-1 text-[10px] font-medium uppercase tracking-wider text-[#8D93A0]">
+                            Independent Tasks
+                          </div>
+                        )}
+                        {standaloneAgents.map(renderPodRow)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Chat Transcript with Nested Threads (Lazy-loaded, last 20 first) */}
           {(() => {
