@@ -365,13 +365,24 @@ type DiscordConfig struct {
 	NotifyDevice  bool   `json:"notifyDevice"`
 }
 
+type OrchestratorConfig struct {
+	Provider           string `json:"provider"`                     // "auto" | "device_cli" | "anthropic" | "openai" | "gemini"
+	Model              string `json:"model,omitempty"`              // flagship model override
+	APIKey             string `json:"apiKey,omitempty"`             // direct LLM provider key
+	BaseURL            string `json:"baseUrl,omitempty"`            // optional OpenAI-compatible base URL
+	CliRuntime         string `json:"cliRuntime,omitempty"`         // "auto" | "Claude Code" | "Antigravity CLI" | ...
+	EffortLevel        string `json:"effortLevel,omitempty"`        // "medium" | "high" | "xhigh" | "max"
+	CustomSystemPrompt string `json:"customSystemPrompt,omitempty"` // optional custom steering rules
+}
+
 type HubSettings struct {
-	Initialized   bool          `json:"initialized"`
-	InstanceTitle string        `json:"instanceTitle"`
-	PublicURL     string        `json:"publicUrl"`
-	AdminEmail    string        `json:"adminEmail"`
-	Email         EmailConfig   `json:"email"`
-	Discord       DiscordConfig `json:"discord"`
+	Initialized   bool               `json:"initialized"`
+	InstanceTitle string             `json:"instanceTitle"`
+	PublicURL     string             `json:"publicUrl"`
+	AdminEmail    string             `json:"adminEmail"`
+	Email         EmailConfig        `json:"email"`
+	Discord       DiscordConfig      `json:"discord"`
+	Orchestrator  OrchestratorConfig `json:"orchestrator"`
 }
 
 // MaskedCopy strips raw credentials before returning HubSettings to the browser.
@@ -399,6 +410,27 @@ func (h HubSettings) MaskedCopy() map[string]any {
 		"notifyDisband": h.Discord.NotifyDisband,
 		"notifyDevice":  h.Discord.NotifyDevice,
 	}
+	orchProvider := h.Orchestrator.Provider
+	if orchProvider == "" {
+		orchProvider = "auto"
+	}
+	orchCLI := h.Orchestrator.CliRuntime
+	if orchCLI == "" {
+		orchCLI = "auto"
+	}
+	orchEffort := h.Orchestrator.EffortLevel
+	if orchEffort == "" {
+		orchEffort = "high"
+	}
+	orchOut := map[string]any{
+		"provider":           orchProvider,
+		"model":              h.Orchestrator.Model,
+		"hasApiKey":          h.Orchestrator.APIKey != "",
+		"baseUrl":            h.Orchestrator.BaseURL,
+		"cliRuntime":         orchCLI,
+		"effortLevel":        orchEffort,
+		"customSystemPrompt": h.Orchestrator.CustomSystemPrompt,
+	}
 	return map[string]any{
 		"initialized":   h.Initialized,
 		"instanceTitle": h.InstanceTitle,
@@ -406,5 +438,6 @@ func (h HubSettings) MaskedCopy() map[string]any {
 		"adminEmail":    h.AdminEmail,
 		"email":         emailOut,
 		"discord":       discordOut,
+		"orchestrator":  orchOut,
 	}
 }

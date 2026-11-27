@@ -1,21 +1,25 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/notify"
+	"github.com/ayyshim/teef/backend/internal/orchestrator"
 )
 
 type setupPayload struct {
-	InstanceTitle string               `json:"instanceTitle"`
-	PublicURL     string               `json:"publicUrl"`
-	AdminEmail    string               `json:"adminEmail"`
-	AdminName     string               `json:"adminName"`
-	Email         domain.EmailConfig   `json:"email"`
-	Discord       domain.DiscordConfig `json:"discord"`
+	InstanceTitle string                     `json:"instanceTitle"`
+	PublicURL     string                     `json:"publicUrl"`
+	AdminEmail    string                     `json:"adminEmail"`
+	AdminName     string                     `json:"adminName"`
+	Email         domain.EmailConfig         `json:"email"`
+	Discord       domain.DiscordConfig       `json:"discord"`
+	Orchestrator  *domain.OrchestratorConfig `json:"orchestrator,omitempty"`
 }
 
 func (s *Server) handleSetupStatus(w http.ResponseWriter, _ *http.Request) {
@@ -138,8 +142,54 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		cur.Discord.NotifySteer = body.Discord.NotifySteer
 		cur.Discord.NotifyDisband = body.Discord.NotifyDisband
 		cur.Discord.NotifyDevice = body.Discord.NotifyDevice
+
+		if body.Orchestrator != nil {
+			o := body.Orchestrator
+			if p := strings.TrimSpace(o.Provider); p != "" {
+				cur.Orchestrator.Provider = p
+			}
+			cur.Orchestrator.Model = strings.TrimSpace(o.Model)
+			cur.Orchestrator.BaseURL = strings.TrimSpace(o.BaseURL)
+			if cli := strings.TrimSpace(o.CliRuntime); cli != "" {
+				cur.Orchestrator.CliRuntime = cli
+			}
+			if eff := strings.TrimSpace(o.EffortLevel); eff != "" {
+				cur.Orchestrator.EffortLevel = eff
+			}
+			cur.Orchestrator.CustomSystemPrompt = strings.TrimSpace(o.CustomSystemPrompt)
+			if strings.TrimSpace(o.APIKey) != "" {
+				cur.Orchestrator.APIKey = strings.TrimSpace(o.APIKey)
+			}
+		}
 	})
 	writeJSON(w, http.StatusOK, updated.MaskedCopy())
+}
+
+func (s *Server) handleTestOrchestrator(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Orchestrator *domain.OrchestratorConfig `json:"orchestrator"`
+	}
+	_ = decodeJSON(r, &body)
+	cur := s.store.GetSettings().Orchestrator
+	cfg := cur
+	if body.Orchestrator != nil {
+		cfg = *body.Orchestrator
+		if strings.TrimSpace(cfg.APIKey) == "" {
+			cfg.APIKey = cur.APIKey
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	reply, meta, err := orchestrator.TestBrain(ctx, cfg, s.buildDeviceOrchestratorAsker(s.store.Snapshot().Devices))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"backend": meta.Backend,
+		"reply":   reply,
+	})
 }
 
 func (s *Server) handleTestEmail(w http.ResponseWriter, r *http.Request) {

@@ -63,8 +63,9 @@ var (
 	reFrame        = regexp.MustCompile(`\b(create a? ?frame|add a? ?frame|new frame|create a? ?zone)\b`)
 	reSticky       = regexp.MustCompile(`\b(add a? ?sticky|create a? ?sticky|sticky note)\b`)
 	rePauseResume  = regexp.MustCompile(`\b(pause|stop all|halt|resume|unpause|start all|continue)\b`)
-	reNewGoal      = regexp.MustCompile(`\b(create a goal|new goal|launch goal|start a goal|build a new|draft a new|plan a new|implement a new)\b`)
-	reAddTask      = regexp.MustCompile(`\b(add a? ?task|assign|have \w+ (write|draft|add|test|audit|check|drill|build|research)|spin up|create a task)\b`)
+	reNewGoal      = regexp.MustCompile(`\b(create a goal|new goal|launch goal|start a goal|build a new|draft a new|plan a new|implement a new|dispatch a? ?goal)\b`)
+	reAddTask      = regexp.MustCompile(`\b(add a? ?task|assign|have \w+ (write|draft|add|test|audit|check|drill|build|research)|spin up|create a task|dispatch a? ?task)\b`)
+	reSteerExplicit = regexp.MustCompile(`\b(steer|pivot|redirect|change course|switch approach|refocus|update the pods|tell (?:the )?(?:agents?|pods?))\b`)
 	reNameExtract  = regexp.MustCompile(`(?i)(?:named|called)\s+([a-zA-Z0-9_-]+)`)
 	reRoleExtract  = regexp.MustCompile(`(?i)(?:as|for|role)\s+(?:a\s+|an\s+)?([a-zA-Z0-9\s&-]{3,32}?)(?:\s+(?:using|with|at|on)|$)`)
 	reFrameTitle   = regexp.MustCompile(`(?i)(?:called|named|titled)\s+["']?([^"'\n]+?)["']?(?:\s+and\s+|$)`)
@@ -1510,14 +1511,8 @@ func ProcessMessage(
 		return Result{Board: board}
 	}
 
-	// 10. CREATE NEW GOAL & DECOMPOSE
-	agentCount := 0
-	for _, n := range board.Nodes {
-		if n.Type == "agent" {
-			agentCount++
-		}
-	}
-	if reNewGoal.MatchString(lower) || agentCount == 0 {
+	// 10. CREATE NEW GOAL & DECOMPOSE (only on explicit goal intent — never auto-spawn on casual chat!)
+	if reNewGoal.MatchString(lower) {
 		return createAndDecomposeGoal(board, opMsg, text, activeTeam, personas, skills, devices, opts.SimMode)
 	}
 
@@ -1526,8 +1521,29 @@ func ProcessMessage(
 		return addSingleTask(board, opMsg, text, activeTeam, personas, skills, devices, opts.SimMode)
 	}
 
-	// 12. DEFAULT: MID-FLIGHT STEERING
-	return steerMidFlight(board, opMsg, text, activeTeam, skills, devices)
+	// 12. EXPLICIT MID-FLIGHT STEERING (only when active pods exist and user explicitly steers)
+	activePodCount := 0
+	for _, n := range board.Nodes {
+		if n.Type == "agent" && (n.Status == "running" || n.Status == "revising" || n.Status == "needs_you") {
+			activePodCount++
+		}
+	}
+	if activePodCount > 0 && reSteerExplicit.MatchString(lower) {
+		return steerMidFlight(board, opMsg, text, activeTeam, skills, devices)
+	}
+
+	// 13. SAFE CONVERSATIONAL FALLBACK (never mutates canvas or spawns agents on casual messages)
+	reply := domain.ChatMessage{
+		ID:        uid("chat"),
+		Sender:    "orchestrator",
+		Category:  "standalone",
+		IntentTag: "Chat",
+		Timestamp: "Just now",
+		Text:      "Standing by (offline fallback — no AI backend connected). Connect a paired `teefd` device with Claude Code / Antigravity CLI or configure an AI API key in Hub Settings → Orchestrator AI for full AI reasoning, or use an explicit command like `new goal: ...` or `add a task to ...`.",
+	}
+	board.ChatMessages = append(board.ChatMessages, opMsg, reply)
+	board.UpdatedAt = "Just now"
+	return Result{Board: board}
 }
 
 func createAndDecomposeGoal(

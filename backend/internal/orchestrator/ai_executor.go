@@ -1,0 +1,791 @@
+package orchestrator
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/ayyshim/teef/backend/internal/avatar"
+	"github.com/ayyshim/teef/backend/internal/domain"
+)
+
+// ApplyAIDecision applies a structured AIDecision returned by the AI Orchestrator brain onto the workspace board.
+func ApplyAIDecision(
+	board domain.Board,
+	rawText string,
+	decision AIDecision,
+	teams []domain.AgentTeam,
+	personas []domain.PersonaProfile,
+	skills []domain.Skill,
+	devices []domain.ClientDevice,
+	opts Options,
+) Result {
+	text := strings.TrimSpace(rawText)
+	activeTeam := findTeam(teams, board.ActiveTeamID)
+
+	var activeGoals []domain.CanvasNode
+	for _, n := range board.Nodes {
+		if n.Type == "goal" {
+			activeGoals = append(activeGoals, n)
+		}
+	}
+	var contextGoal *domain.CanvasNode
+	if opts.GoalID != "" {
+		for i := range activeGoals {
+			if activeGoals[i].ID == opts.GoalID {
+				contextGoal = &activeGoals[i]
+				break
+			}
+		}
+	}
+	if contextGoal == nil && len(activeGoals) > 0 {
+		contextGoal = &activeGoals[0]
+	}
+
+	action := normalizeAIAction(decision.Action)
+	intentTag := decision.IntentTag
+	if intentTag == "" {
+		intentTag = defaultIntentTag(action)
+	}
+
+	opCat := "standalone"
+	if action == "chat" && opts.ReplyToMessageID != "" {
+		opCat = "inquiry"
+	} else if contextGoal != nil {
+		opCat = "goal"
+	}
+	opMsg := domain.ChatMessage{
+		ID:              uid("chat"),
+		Sender:          "operator",
+		Text:            text,
+		Timestamp:       "Just now",
+		Category:        opCat,
+		ParentMessageID: opts.ReplyToMessageID,
+	}
+	if contextGoal != nil {
+		opMsg.GoalID = contextGoal.ID
+		opMsg.GoalTitle = contextGoal.Title
+	}
+
+	replyMsg := domain.ChatMessage{
+		ID:        uid("chat"),
+		Sender:    "orchestrator",
+		Text:      strings.TrimSpace(decision.Reply),
+		Timestamp: "Just now",
+		Category:  opCat,
+		GoalID:    opMsg.GoalID,
+		GoalTitle: opMsg.GoalTitle,
+		IntentTag: intentTag,
+	}
+	if opts.ReplyToMessageID != "" {
+		replyMsg.ParentMessageID = opts.ReplyToMessageID
+	}
+
+	switch action {
+	case "chat":
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		board.UpdatedAt = "Just now"
+		return Result{Board: board}
+
+	case "dispatch_goal":
+		return applyAIDispatchGoal(board, opMsg, replyMsg, text, decision.Goal, activeTeam, personas, skills, devices)
+
+	case "dispatch_task":
+		return applyAIDispatchTask(board, opMsg, replyMsg, text, decision.Task, activeTeam, personas, skills, devices)
+
+	case "steer_pods":
+		directive := text
+		var targetMembers []string
+		if decision.Steer != nil {
+			if strings.TrimSpace(decision.Steer.Directive) != "" {
+				directive = strings.TrimSpace(decision.Steer.Directive)
+			}
+			targetMembers = decision.Steer.TargetMembers
+		}
+		return applyAISteerPods(board, opMsg, replyMsg, directive, targetMembers, devices)
+
+	case "add_member":
+		return applyAIAddMember(board, opMsg, replyMsg, decision.AddMember, activeTeam, teams, personas, skills, devices)
+
+	case "switch_team":
+		want := strings.ToLower(strings.TrimSpace(decision.TargetID))
+		for _, t := range teams {
+			if strings.ToLower(t.ID) == want || strings.ToLower(t.Name) == want ||
+				(want != "" && strings.Contains(strings.ToLower(t.Name), want)) {
+				board.ActiveTeamID = t.ID
+				board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+				board.UpdatedAt = "Just now"
+				return Result{Board: board, ToastTitle: "Active team switched", ToastDetail: t.Name, ToastTone: "success"}
+			}
+		}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board}
+
+	case "pin_memory":
+		memText := text
+		memCat := "Decision"
+		if decision.Memory != nil {
+			if strings.TrimSpace(decision.Memory.Text) != "" {
+				memText = strings.TrimSpace(decision.Memory.Text)
+			}
+			if strings.TrimSpace(decision.Memory.Category) != "" {
+				memCat = strings.TrimSpace(decision.Memory.Category)
+			}
+		}
+		entry := domain.MemoryEntry{
+			ID: uid("mem"), Category: memCat, Text: memText,
+			Source: "Orchestrator", UpdatedAt: "Just now",
+		}
+		memID := ""
+		for i := range board.Nodes {
+			if board.Nodes[i].Type == "memory" {
+				memID = board.Nodes[i].ID
+				board.Nodes[i].Entries = append([]domain.MemoryEntry{entry}, board.Nodes[i].Entries...)
+				break
+			}
+		}
+		if memID == "" {
+			memID = uid("memory")
+			board.Nodes = append(board.Nodes, domain.CanvasNode{
+				ID: memID, Type: "memory", Title: "Shared Team Memory", CreatedBy: "orchestrator",
+				X: 96, Y: 410, Width: 356, Height: 250, ZIndex: 10, Entries: []domain.MemoryEntry{entry},
+			})
+		}
+		replyMsg.Actions = []domain.ChatActionRef{{Label: "Shared Team Memory", NodeID: memID}}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		board.UpdatedAt = "Just now"
+		return Result{Board: board, FocusNodeID: memID, ToastTitle: "Pinned to Shared Memory", ToastDetail: memCat, ToastTone: "success"}
+
+	case "close_goal":
+		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
+		if goalID != "" {
+			teamName := "Active Team"
+			if activeTeam != nil {
+				teamName = activeTeam.Name
+			}
+			nextBoard, arch := CloseGoal(board, goalID, teamName)
+			nextBoard.ChatMessages = append(nextBoard.ChatMessages, opMsg, replyMsg)
+			return Result{Board: nextBoard, ArchivedGoal: arch, ToastTitle: "Goal closed & archived", ToastTone: "success"}
+		}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board}
+
+	case "disband_goal":
+		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
+		if goalID != "" {
+			nextBoard, gTitle, disbandedPods, _, _ := DisbandGoal(board, goalID)
+			nextBoard.ChatMessages = append(nextBoard.ChatMessages, opMsg, replyMsg)
+			return Result{Board: nextBoard, DisbandPods: disbandedPods, ToastTitle: "Goal disbanded", ToastDetail: gTitle, ToastTone: "warning"}
+		}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board}
+
+	case "disband_task":
+		targetAgentID := ""
+		want := strings.ToLower(strings.TrimSpace(decision.TargetID))
+		for _, n := range board.Nodes {
+			if n.Type != "agent" {
+				continue
+			}
+			if want != "" && (strings.ToLower(n.ID) == want || strings.ToLower(n.Persona) == want || strings.Contains(strings.ToLower(n.Title), want)) {
+				targetAgentID = n.ID
+				break
+			}
+		}
+		if targetAgentID != "" {
+			nextBoard, removed, _ := DisbandTask(board, targetAgentID)
+			nextBoard.ChatMessages = append(nextBoard.ChatMessages, opMsg, replyMsg)
+			var disbanded []domain.CanvasNode
+			if removed != nil {
+				disbanded = append(disbanded, *removed)
+			}
+			return Result{Board: nextBoard, DisbandPods: disbanded, ToastTitle: "Task disbanded", ToastTone: "warning"}
+		}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board}
+
+	case "approve_all":
+		for i := range board.Nodes {
+			if board.Nodes[i].Type == "diff" && board.Nodes[i].ReviewStatus != "approved" {
+				board.Nodes[i].ReviewStatus = "approved"
+			} else if board.Nodes[i].Type == "agent" && board.Nodes[i].Status == "needs_you" {
+				board.Nodes[i].Status = "running"
+				board.Nodes[i].PendingGateID = ""
+			}
+		}
+		for i := range board.InboxItems {
+			if board.InboxItems[i].Status == "open" {
+				board.InboxItems[i].Status = "resolved"
+				board.InboxItems[i].Resolution = "Approved via Orchestrator"
+			}
+		}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		board.UpdatedAt = "Just now"
+		return Result{Board: board, ToastTitle: "Workspace approvals cleared", ToastTone: "success"}
+
+	case "pause_pods", "resume_pods":
+		isPause := action == "pause_pods"
+		for i := range board.Nodes {
+			if board.Nodes[i].Type != "agent" {
+				continue
+			}
+			if isPause && (board.Nodes[i].Status == "running" || board.Nodes[i].Status == "revising") {
+				board.Nodes[i].Status = "paused"
+			} else if !isPause && (board.Nodes[i].Status == "paused" || board.Nodes[i].Status == "queued") {
+				board.Nodes[i].Status = "running"
+			}
+		}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		board.UpdatedAt = "Just now"
+		return Result{Board: board}
+
+	case "tidy_board":
+		board = AutoTidy(board)
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, ToastTitle: "Canvas tidied", ToastTone: "success"}
+
+	case "create_frame":
+		title := strings.TrimSpace(decision.TargetID)
+		if title == "" {
+			title = "Workspace Zone"
+		}
+		maxRight, frameCount := 60.0, 0
+		for _, n := range board.Nodes {
+			if n.X+n.Width > maxRight {
+				maxRight = n.X + n.Width
+			}
+			if n.Type == "frame" {
+				frameCount++
+			}
+		}
+		frameID := uid("frame")
+		board.Nodes = append(board.Nodes, domain.CanvasNode{
+			ID: frameID, Type: "frame", Title: title, PhaseLabel: fmt.Sprintf("%02d", frameCount+1),
+			Tone: "amber", CreatedBy: "orchestrator", X: maxRight + 64, Y: 60, Width: 440, Height: 520, ZIndex: 1,
+		})
+		replyMsg.Actions = []domain.ChatActionRef{{Label: title, NodeID: frameID}}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, FocusNodeID: frameID, ToastTitle: "Frame created", ToastDetail: title, ToastTone: "success"}
+
+	case "create_sticky":
+		stickyText := strings.TrimSpace(decision.TargetID)
+		if stickyText == "" {
+			stickyText = text
+		}
+		stickyID := uid("sticky")
+		board.Nodes = append(board.Nodes, domain.CanvasNode{
+			ID: stickyID, Type: "sticky", Color: "butter", Text: stickyText, Author: "Orchestrator",
+			X: 140, Y: 720, Width: 230, Height: 132, ZIndex: 20,
+		})
+		replyMsg.Actions = []domain.ChatActionRef{{Label: "Sticky Note", NodeID: stickyID}}
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, FocusNodeID: stickyID}
+
+	default:
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board}
+	}
+}
+
+func resolveGoalID(goals []domain.CanvasNode, targetID string, contextGoal *domain.CanvasNode) string {
+	want := strings.ToLower(strings.TrimSpace(targetID))
+	if want != "" {
+		for _, g := range goals {
+			if strings.ToLower(g.ID) == want || strings.ToLower(g.Title) == want || strings.Contains(strings.ToLower(g.Title), want) {
+				return g.ID
+			}
+		}
+	}
+	if contextGoal != nil {
+		return contextGoal.ID
+	}
+	return ""
+}
+
+func resolveMemberForTask(memberName string, prompt string, team *domain.AgentTeam, skills []domain.Skill) *domain.TeamMember {
+	if team == nil || len(team.Members) == 0 {
+		return nil
+	}
+	want := strings.ToLower(strings.TrimSpace(memberName))
+	if want != "" {
+		for i := range team.Members {
+			if strings.ToLower(team.Members[i].Name) == want || strings.Contains(strings.ToLower(team.Members[i].Name), want) {
+				return &team.Members[i]
+			}
+		}
+	}
+	return pickMember(prompt, team.Members, skills)
+}
+
+func resolveTargetForTask(board domain.Board, member *domain.TeamMember, devices []domain.ClientDevice, task AITaskPlan, rawText string) resolvedTarget {
+	// If AI specified explicit deviceHandle + workingDir, validate it against real shared folders on that device.
+	if task.DeviceHandle != "" {
+		if dev := matchDeviceByHandle(task.DeviceHandle, devices); dev != nil {
+			cli := "Claude Code"
+			if member != nil && member.CliRuntime != "" {
+				cli = member.CliRuntime
+			}
+			if task.WorkingDir != "" {
+				trimmed := strings.TrimRight(task.WorkingDir, "/")
+				for _, dir := range dev.Directories {
+					dPath := strings.TrimRight(dir.Path, "/")
+					if trimmed == dPath || strings.HasPrefix(trimmed, dPath+"/") {
+						return resolvedTarget{dev.ID, dev.Name, dir.Path, cli}
+					}
+				}
+			}
+			if len(dev.Directories) > 0 {
+				return resolvedTarget{dev.ID, dev.Name, dev.Directories[0].Path, cli}
+			}
+		}
+	}
+	return resolveDeviceTarget(board, member, devices, task.Prompt+" "+rawText)
+}
+
+func applyAIDispatchGoal(
+	board domain.Board,
+	opMsg, replyMsg domain.ChatMessage,
+	rawText string,
+	plan *AIGoalPlan,
+	team *domain.AgentTeam,
+	personas []domain.PersonaProfile,
+	skills []domain.Skill,
+	devices []domain.ClientDevice,
+) Result {
+	if team == nil || len(team.Members) == 0 {
+		replyMsg.Text = "No active team with members is configured on this workspace yet. Create a team and add at least one member in Studio → Teams before dispatching work."
+		replyMsg.IntentTag = "Team"
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, ToastTitle: "No team configured", ToastDetail: "Open Studio → Teams to add members", ToastTone: "warning"}
+	}
+
+	title := "Orchestrated Goal"
+	var taskPlans []AITaskPlan
+	if plan != nil {
+		if strings.TrimSpace(plan.Title) != "" {
+			title = strings.TrimSpace(plan.Title)
+		}
+		taskPlans = plan.Tasks
+	}
+	if len(taskPlans) == 0 {
+		taskPlans = []AITaskPlan{{
+			MemberName: team.Members[0].Name,
+			Title:      title,
+			Prompt:     rawText,
+		}}
+	}
+	if len(taskPlans) > 4 {
+		taskPlans = taskPlans[:4]
+	}
+
+	firstMember := resolveMemberForTask(taskPlans[0].MemberName, taskPlans[0].Prompt, team, skills)
+	firstTarget := resolveTargetForTask(board, firstMember, devices, taskPlans[0], rawText)
+	if firstTarget.DeviceID == "" {
+		replyMsg.Text = "No online device with a shared folder is available. Run `teefd share <path>` on your machine to authorize a folder, then try dispatching again."
+		replyMsg.IntentTag = "Workspace"
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, ToastTitle: "No shared device folder", ToastDetail: "Run teefd share <path> on your machine", ToastTone: "warning"}
+	}
+
+	maxBottom, frameCount := 60.0, 0
+	for _, n := range board.Nodes {
+		if n.Y+n.Height > maxBottom {
+			maxBottom = n.Y + n.Height
+		}
+		if n.Type == "frame" {
+			frameCount++
+		}
+	}
+	goalY := 120.0
+	if len(board.Nodes) > 2 {
+		goalY = maxBottom + 76
+	}
+	goalID := uid("goal")
+	frameID := uid("frame")
+	baseX, baseY := 96.0+356.0+90.0, math.Max(60, goalY-68)
+
+	mentions := ExtractDevicePathMentions(rawText, devices)
+	spawned := make([]domain.CanvasNode, 0, len(taskPlans))
+	spawnedIDs := make([]string, 0, len(taskPlans))
+
+	for idx, tp := range taskPlans {
+		m := resolveMemberForTask(tp.MemberName, tp.Prompt, team, skills)
+		if m == nil {
+			m = &team.Members[idx%len(team.Members)]
+		}
+		tgt := resolveTargetForTask(board, m, devices, tp, rawText)
+		if tgt.DeviceID == "" {
+			tgt = firstTarget
+		}
+		eff := m.EffortLevel
+		if eff == "" {
+			eff = "high"
+		}
+		taskTitle := strings.TrimSpace(tp.Title)
+		if taskTitle == "" {
+			taskTitle = title
+		}
+		taskPrompt := strings.TrimSpace(tp.Prompt)
+		if taskPrompt == "" {
+			taskPrompt = rawText
+		}
+		taskPrompt = FormatPromptWithMentions(taskPrompt, mentions)
+
+		var steps []domain.AgentStep
+		for _, st := range tp.Steps {
+			if s := strings.TrimSpace(st); s != "" {
+				steps = append(steps, domain.AgentStep{ID: uid("st"), Label: s, Done: false})
+			}
+		}
+		if len(steps) == 0 {
+			steps = []domain.AgentStep{
+				{ID: uid("st"), Label: "Dispatch to " + tgt.DeviceName, Done: false},
+				{ID: uid("st"), Label: "Execute: " + taskTitle, Done: false},
+				{ID: uid("st"), Label: "Verify & complete output", Done: false},
+			}
+		}
+
+		podID := uid("agent")
+		spawnedIDs = append(spawnedIDs, podID)
+		pod := domain.CanvasNode{
+			ID: podID, Type: "agent", MemberID: m.ID, PersonaID: m.PersonaID, PersonaName: findPersonaName(personas, m.PersonaID),
+			Persona: m.Name, RoleLabel: m.Role, Monogram: m.Monogram, AccentHex: m.AccentHex, AvatarURL: m.AvatarURL,
+			CliRuntime: tgt.CliRuntime, Model: m.Model, EffortLevel: eff,
+			DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, m.SkillIDs...),
+			Title: taskTitle, Summary: taskPrompt,
+			Status: "running", ElapsedSeconds: 0, FilesTouched: 0, Steps: steps,
+			Logs: []string{fmt.Sprintf("Dispatched to %s (%s) via %s", tgt.DeviceName, tgt.WorkingDir, tgt.CliRuntime)},
+			TerminalLines: []domain.TerminalLine{{
+				ID: uid("tl"), Time: clockTime(), Kind: "info",
+				Text: fmt.Sprintf("Dispatching to %s (%s) via %s…", tgt.DeviceName, tgt.WorkingDir, tgt.CliRuntime),
+			}},
+			X: baseX + 34 + float64(idx%2)*388, Y: baseY + 68 + float64(idx/2)*276, Width: 364, Height: 248, ZIndex: 12,
+		}
+		spawned = append(spawned, pod)
+	}
+
+	count := len(spawned)
+	frameW := 436.0
+	if count > 1 {
+		frameW = 824.0
+	}
+	frameH := 356.0
+	if count > 2 {
+		frameH = 632.0
+	}
+	frameTitle := "Workstream: " + title
+	if len(frameTitle) > 38 {
+		frameTitle = frameTitle[:38]
+	}
+	goalNode := domain.CanvasNode{
+		ID: goalID, Type: "goal", Title: title, Prompt: rawText, Status: "orchestrating",
+		SpawnedTaskIDs: spawnedIDs, TargetBranch: "workstream/" + slugify(title, 26),
+		X: 96, Y: goalY, Width: 356, Height: 245, ZIndex: 12,
+	}
+	frameNode := domain.CanvasNode{
+		ID: frameID, Type: "frame", Title: frameTitle, PhaseLabel: fmt.Sprintf("%02d", frameCount+1),
+		Tone: "blue", CreatedBy: "orchestrator", X: baseX, Y: baseY, Width: frameW, Height: frameH, ZIndex: 1,
+	}
+	board.Nodes = append(board.Nodes, goalNode, frameNode)
+	board.Nodes = append(board.Nodes, spawned...)
+	for _, pod := range spawned {
+		board.Edges = append(board.Edges, domain.CanvasEdge{ID: uid("edge"), SourceID: goalID, TargetID: pod.ID, Kind: "dependency", Label: pod.RoleLabel})
+	}
+	for _, n := range board.Nodes {
+		if n.Type == "memory" && len(spawned) > 0 {
+			board.Edges = append(board.Edges, domain.CanvasEdge{ID: uid("edge"), SourceID: n.ID, TargetID: spawned[0].ID, Kind: "context"})
+			break
+		}
+	}
+
+	opMsg.Category = "goal"
+	opMsg.GoalID = goalID
+	opMsg.GoalTitle = title
+	replyMsg.Category = "goal"
+	replyMsg.GoalID = goalID
+	replyMsg.GoalTitle = title
+	actions := []domain.ChatActionRef{{Label: "Goal Card", NodeID: goalID}}
+	for _, pod := range spawned {
+		actions = append(actions, domain.ChatActionRef{Label: pod.Persona + " Pod", NodeID: pod.ID})
+	}
+	replyMsg.Actions = actions
+	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	board.Activities = append([]domain.ActivityItem{{
+		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("dispatched %q", title),
+		Detail: fmt.Sprintf("%d pod(s) on %s", len(spawned), firstTarget.DeviceName), NodeID: goalID, Timestamp: "Just now", Kind: "handoff",
+	}}, board.Activities...)
+	board.UpdatedAt = "Just now"
+	return Result{
+		Board:       board,
+		FocusNodeID: goalID,
+		SpawnedPods: spawned,
+		ToastTitle:  "Goal dispatched",
+		ToastDetail: fmt.Sprintf("%d pod(s) running on %s", len(spawned), firstTarget.DeviceName),
+		ToastTone:   "success",
+	}
+}
+
+func applyAIDispatchTask(
+	board domain.Board,
+	opMsg, replyMsg domain.ChatMessage,
+	rawText string,
+	plan *AITaskPlan,
+	team *domain.AgentTeam,
+	personas []domain.PersonaProfile,
+	skills []domain.Skill,
+	devices []domain.ClientDevice,
+) Result {
+	tp := AITaskPlan{Title: "Focused Task", Prompt: rawText}
+	if plan != nil {
+		tp = *plan
+	}
+	if team == nil || len(team.Members) == 0 {
+		replyMsg.Text = "No team members configured yet. Create a team and add a member in Studio → Teams first."
+		replyMsg.IntentTag = "Team"
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, ToastTitle: "No team members", ToastDetail: "Add a member in Studio → Teams", ToastTone: "warning"}
+	}
+	chosen := resolveMemberForTask(tp.MemberName, tp.Prompt, team, skills)
+	tgt := resolveTargetForTask(board, chosen, devices, tp, rawText)
+	if tgt.DeviceID == "" {
+		replyMsg.Text = "No online device with a shared folder is available. Run `teefd share <path>` on your machine first."
+		replyMsg.IntentTag = "Workspace"
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, ToastTitle: "No shared device folder", ToastDetail: "Run teefd share <path>", ToastTone: "warning"}
+	}
+
+	taskTitle := strings.TrimSpace(tp.Title)
+	if taskTitle == "" {
+		taskTitle = "Focused Task"
+	}
+	taskPrompt := strings.TrimSpace(tp.Prompt)
+	if taskPrompt == "" {
+		taskPrompt = rawText
+	}
+	taskPrompt = FormatPromptWithMentions(taskPrompt, ExtractDevicePathMentions(rawText, devices))
+
+	var steps []domain.AgentStep
+	for _, st := range tp.Steps {
+		if s := strings.TrimSpace(st); s != "" {
+			steps = append(steps, domain.AgentStep{ID: uid("st"), Label: s, Done: false})
+		}
+	}
+	if len(steps) == 0 {
+		steps = []domain.AgentStep{
+			{ID: uid("st"), Label: "Dispatch to " + tgt.DeviceName, Done: false},
+			{ID: uid("st"), Label: "Execute: " + taskTitle, Done: false},
+			{ID: uid("st"), Label: "Verify & complete output", Done: false},
+		}
+	}
+
+	eff := chosen.EffortLevel
+	if eff == "" {
+		eff = "high"
+	}
+	agentID := uid("agent")
+	pod := domain.CanvasNode{
+		ID: agentID, Type: "agent", MemberID: chosen.ID, PersonaID: chosen.PersonaID, PersonaName: findPersonaName(personas, chosen.PersonaID),
+		Persona: chosen.Name, RoleLabel: chosen.Role, Monogram: chosen.Monogram, AccentHex: chosen.AccentHex, AvatarURL: chosen.AvatarURL,
+		CliRuntime: tgt.CliRuntime, Model: chosen.Model, EffortLevel: eff,
+		DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, chosen.SkillIDs...),
+		Title: taskTitle, Summary: taskPrompt, Status: "running", Steps: steps,
+		Logs: []string{fmt.Sprintf("Dispatched to %s · %s (%s)", tgt.DeviceName, tgt.CliRuntime, eff), "Working dir: " + tgt.WorkingDir},
+		TerminalLines: []domain.TerminalLine{{
+			ID: uid("tl"), Time: clockTime(), Kind: "info",
+			Text: fmt.Sprintf("Dispatching to %s (%s) via %s…", tgt.DeviceName, tgt.WorkingDir, tgt.CliRuntime),
+		}},
+		X: 564, Y: 140, Width: 372, Height: 248, ZIndex: 14,
+	}
+	board.Nodes = append(board.Nodes, pod)
+	for _, n := range board.Nodes {
+		if n.Type == "goal" {
+			board.Edges = append(board.Edges, domain.CanvasEdge{ID: uid("edge"), SourceID: n.ID, TargetID: agentID, Kind: "dependency", Label: "Added"})
+			break
+		}
+	}
+	replyMsg.Actions = []domain.ChatActionRef{{Label: pod.Persona + " Pod", NodeID: agentID}}
+	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	board.Activities = append([]domain.ActivityItem{{
+		ID: uid("act"), Actor: "Orchestrator", Action: "assigned task to " + pod.Persona,
+		Detail: fmt.Sprintf("%s · %s", taskTitle, tgt.CliRuntime), NodeID: agentID, Timestamp: "Just now", Kind: "steer",
+	}}, board.Activities...)
+	board.UpdatedAt = "Just now"
+	return Result{Board: board, FocusNodeID: agentID, SpawnedPods: []domain.CanvasNode{pod}, ToastTitle: "Task dispatched", ToastDetail: pod.Persona + " · " + taskTitle, ToastTone: "success"}
+}
+
+func applyAISteerPods(
+	board domain.Board,
+	opMsg, replyMsg domain.ChatMessage,
+	directive string,
+	targetMembers []string,
+	devices []domain.ClientDevice,
+) Result {
+	fullDirective := FormatPromptWithMentions(directive, ExtractDevicePathMentions(directive, devices))
+	targetSet := make(map[string]bool, len(targetMembers))
+	for _, t := range targetMembers {
+		targetSet[strings.ToLower(strings.TrimSpace(t))] = true
+	}
+
+	shortDir := directive
+	if len(shortDir) > 48 {
+		shortDir = shortDir[:46] + "…"
+	}
+	var steered []domain.CanvasNode
+	for i := range board.Nodes {
+		if board.Nodes[i].Type != "agent" {
+			continue
+		}
+		match := false
+		if len(targetSet) > 0 {
+			match = targetSet[strings.ToLower(board.Nodes[i].Persona)]
+		} else {
+			match = board.Nodes[i].Status == "running" || board.Nodes[i].Status == "revising"
+		}
+		if match {
+			if board.Nodes[i].Status != "needs_you" {
+				board.Nodes[i].Status = "revising"
+			}
+			board.Nodes[i].Steps = append(board.Nodes[i].Steps, domain.AgentStep{ID: uid("st"), Label: "Apply steering: " + shortDir, Done: false})
+			board.Nodes[i].Logs = append(board.Nodes[i].Logs, "Orchestrator steered: "+shortDir)
+			board.Nodes[i].TerminalLines = append(board.Nodes[i].TerminalLines, domain.TerminalLine{
+				ID: uid("tl"), Time: clockTime(), Kind: "warn", Text: fmt.Sprintf("Mid-flight directive: %q", shortDir),
+			})
+			steered = append(steered, board.Nodes[i])
+		}
+	}
+
+	entry := domain.MemoryEntry{
+		ID: uid("mem"), Category: "Decision", Text: "Mid-flight steering: " + directive,
+		Source: "Orchestrator", UpdatedAt: "Just now",
+	}
+	memID := ""
+	for i := range board.Nodes {
+		if board.Nodes[i].Type == "memory" {
+			memID = board.Nodes[i].ID
+			board.Nodes[i].Entries = append([]domain.MemoryEntry{entry}, board.Nodes[i].Entries...)
+			break
+		}
+	}
+	if memID == "" && len(steered) > 0 {
+		memID = uid("memory")
+		board.Nodes = append(board.Nodes, domain.CanvasNode{
+			ID: memID, Type: "memory", Title: "Shared Team Memory",
+			X: 96, Y: 410, Width: 356, Height: 250, ZIndex: 10, Entries: []domain.MemoryEntry{entry},
+		})
+	}
+	for i, a := range steered {
+		if i < 2 {
+			replyMsg.Actions = append(replyMsg.Actions, domain.ChatActionRef{Label: "Steered: " + a.Persona, NodeID: a.ID})
+		}
+	}
+	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	board.UpdatedAt = "Just now"
+	focusID := memID
+	if len(steered) > 0 {
+		focusID = steered[0].ID
+	}
+	return Result{Board: board, FocusNodeID: focusID, SteeredPods: steered, SteerText: fullDirective}
+}
+
+func applyAIAddMember(
+	board domain.Board,
+	opMsg, replyMsg domain.ChatMessage,
+	plan *AIAddMemberPlan,
+	activeTeam *domain.AgentTeam,
+	teams []domain.AgentTeam,
+	personas []domain.PersonaProfile,
+	skills []domain.Skill,
+	devices []domain.ClientDevice,
+) Result {
+	if activeTeam == nil {
+		replyMsg.Text = "No team is active on this workspace yet. Create a team in Studio → Teams first, then I can add members to it."
+		replyMsg.IntentTag = "Team"
+		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		return Result{Board: board, ToastTitle: "Create a team first", ToastDetail: "Open Studio → Teams", ToastTone: "warning"}
+	}
+	p := AIAddMemberPlan{Name: "Taylor", Role: "Specialist Engineer", EffortLevel: "high"}
+	if plan != nil {
+		if strings.TrimSpace(plan.Name) != "" {
+			p.Name = strings.TrimSpace(plan.Name)
+		}
+		if strings.TrimSpace(plan.Role) != "" {
+			p.Role = strings.TrimSpace(plan.Role)
+		}
+		p.PersonaName = strings.TrimSpace(plan.PersonaName)
+		p.CliRuntime = strings.TrimSpace(plan.CliRuntime)
+		p.Model = strings.TrimSpace(plan.Model)
+		if strings.TrimSpace(plan.EffortLevel) != "" {
+			p.EffortLevel = strings.TrimSpace(plan.EffortLevel)
+		}
+	}
+	if p.CliRuntime == "" {
+		for _, d := range devices {
+			if d.Status != "offline" && len(d.InstalledClis) > 0 {
+				p.CliRuntime = d.InstalledClis[0]
+				break
+			}
+		}
+		if p.CliRuntime == "" {
+			p.CliRuntime = "Claude Code"
+		}
+	}
+
+	var matchedPersona *domain.PersonaProfile
+	wantP := strings.ToLower(p.PersonaName)
+	wantRole := strings.ToLower(p.Role)
+	for i := range personas {
+		pn := strings.ToLower(personas[i].Name)
+		if (wantP != "" && (pn == wantP || strings.Contains(pn, wantP))) || strings.Contains(wantRole, pn) {
+			matchedPersona = &personas[i]
+			break
+		}
+	}
+	var fallbackSkills []string
+	personaID := ""
+	if matchedPersona != nil {
+		personaID = matchedPersona.ID
+		fallbackSkills = matchedPersona.RecommendedSkillIDs
+	}
+	matchedSk := matchSkills(p.Role+" "+p.PersonaName, skills, fallbackSkills)
+	skIDs := make([]string, 0, len(matchedSk))
+	for _, sk := range matchedSk {
+		skIDs = append(skIDs, sk.ID)
+	}
+
+	palette := []string{"#E05A47", "#2563EB", "#0D9488", "#7C3AED", "#16A34A", "#D97706"}
+	monogram := strings.ToUpper(p.Name)
+	if len(monogram) > 2 {
+		monogram = monogram[:2]
+	}
+	newMember := domain.TeamMember{
+		ID:          uid("mem"),
+		Name:        p.Name,
+		Role:        p.Role,
+		Monogram:    monogram,
+		AccentHex:   palette[(len(activeTeam.Members)+1)%len(palette)],
+		AvatarURL:   avatar.RingsDataURI(p.Name),
+		PersonaID:   personaID,
+		SkillIDs:    skIDs,
+		CliRuntime:  p.CliRuntime,
+		Model:       p.Model,
+		EffortLevel: p.EffortLevel,
+		Autonomy:    "ask_risky",
+	}
+	updatedTeams := make([]domain.AgentTeam, len(teams))
+	copy(updatedTeams, teams)
+	for i := range updatedTeams {
+		if updatedTeams[i].ID == activeTeam.ID {
+			updatedTeams[i].Members = append(updatedTeams[i].Members, newMember)
+		}
+	}
+	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	board.Activities = append([]domain.ActivityItem{{
+		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("added %s (%s) to team", newMember.Name, newMember.Role),
+		Detail: fmt.Sprintf("%s · %s effort", newMember.CliRuntime, newMember.EffortLevel), Timestamp: "Just now", Kind: "system",
+	}}, board.Activities...)
+	board.UpdatedAt = "Just now"
+	return Result{
+		Board: board, UpdatedTeams: updatedTeams,
+		ToastTitle: newMember.Name + " joined " + activeTeam.Name, ToastDetail: newMember.CliRuntime + " · " + newMember.EffortLevel + " effort", ToastTone: "success",
+	}
+}

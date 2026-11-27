@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -82,6 +84,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/settings", s.requireAuth(s.handleUpdateSettings))
 	s.mux.HandleFunc("POST /api/settings/test-email", s.requireAuth(s.handleTestEmail))
 	s.mux.HandleFunc("POST /api/settings/test-discord", s.requireAuth(s.handleTestDiscord))
+	s.mux.HandleFunc("POST /api/settings/test-orchestrator", s.requireAuth(s.handleTestOrchestrator))
 	s.mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
 	s.mux.HandleFunc("POST /api/auth/magic-link", s.handleRequestMagicLink)
 	s.mux.HandleFunc("POST /api/auth/verify", s.handleVerifyMagicLink)
@@ -652,6 +655,65 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 	}
 
 	var result orchestrator.Result
+	var aiBackend string
+	if !s.cfg.SimMode {
+		boardSnap, ok := s.store.GetBoard(id)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+			return
+		}
+		fullSnap := s.store.Snapshot()
+		settings := s.store.GetSettings()
+		refFiles := s.fetchReferencedFiles(r.Context(), body.Text, fullSnap.Devices)
+		thinkCtx, cancel := context.WithTimeout(r.Context(), 80*time.Second)
+		decision, meta, thinkErr := orchestrator.Think(
+			thinkCtx,
+			settings.Orchestrator,
+			orchestrator.ThinkInput{
+				Board:           boardSnap,
+				UserText:        body.Text,
+				Teams:           fullSnap.Teams,
+				Personas:        fullSnap.Personas,
+				Skills:          fullSnap.Skills,
+				Devices:         fullSnap.Devices,
+				ReferencedFiles: refFiles,
+				Options: orchestrator.Options{
+					ReplyToMessageID: replyTo,
+					GoalID:           goalID,
+					SimMode:          false,
+				},
+			},
+			s.buildDeviceOrchestratorAsker(fullSnap.Devices),
+		)
+		cancel()
+
+		if thinkErr == nil {
+			aiBackend = meta.Backend
+			log.Printf("[orchestrator] AI (%s) -> action=%s intent=%s", meta.Backend, decision.Action, decision.IntentTag)
+			updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+				result = orchestrator.ApplyAIDecision(*b, body.Text, decision, snap.Teams, snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
+					ReplyToMessageID: replyTo,
+					GoalID:           goalID,
+					SimMode:          false,
+				})
+				*b = result.Board
+				if result.UpdatedTeams != nil {
+					snap.Teams = result.UpdatedTeams
+				}
+				return nil
+			})
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+				return
+			}
+			s.finishOrchestratorMessage(w, id, updated, result, aiBackend)
+			return
+		}
+		if !errors.Is(thinkErr, orchestrator.ErrNoAIBackend) {
+			log.Printf("[orchestrator] AI backend error (%v); falling back to safe local handler", thinkErr)
+		}
+	}
+
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
 		result = orchestrator.ProcessMessage(*b, body.Text, snap.Teams, snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
 			ReplyToMessageID: replyTo,
@@ -668,7 +730,10 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 		return
 	}
+	s.finishOrchestratorMessage(w, id, updated, result, aiBackend)
+}
 
+func (s *Server) finishOrchestratorMessage(w http.ResponseWriter, id string, updated domain.Board, result orchestrator.Result, aiBackend string) {
 	// Dispatch live device commands to connected teefd daemons
 	for _, pod := range result.DisbandPods {
 		s.scheduler.CancelPod(id, pod, "Operator disbanded mid-flight")
@@ -718,7 +783,7 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 	st := s.store.GetSettings()
 	if len(updated.ChatMessages) > 0 {
 		last := updated.ChatMessages[len(updated.ChatMessages)-1]
-		if last.Sender == "orchestrator" && last.IntentTag != "Inquiry" {
+		if last.Sender == "orchestrator" && last.IntentTag != "Inquiry" && last.IntentTag != "Chat" && last.IntentTag != "Plan" {
 			kind := "steer"
 			switch last.IntentTag {
 			case "Goal", "Task":
@@ -745,12 +810,122 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		"board":       updated,
 		"teams":       s.store.Snapshot().Teams,
 		"focusNodeId": result.FocusNodeID,
+		"aiBackend":   aiBackend,
 		"toast": map[string]any{
 			"title":  result.ToastTitle,
 			"detail": result.ToastDetail,
 			"tone":   result.ToastTone,
 		},
 	})
+}
+
+func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices []domain.ClientDevice) []orchestrator.ReferencedFileContext {
+	mentions := orchestrator.ExtractDevicePathMentions(text, devices)
+	if len(mentions) == 0 {
+		return nil
+	}
+	if len(mentions) > 4 {
+		mentions = mentions[:4]
+	}
+	out := make([]orchestrator.ReferencedFileContext, 0, len(mentions))
+	for _, m := range mentions {
+		if m.Device == nil {
+			out = append(out, orchestrator.ReferencedFileContext{
+				RawMention: m.Raw, DeviceName: m.DeviceHandle, Path: m.Path,
+				Error: "device is not paired",
+			})
+			continue
+		}
+		if !s.hub.IsDeviceConnected(m.Device.ID) {
+			out = append(out, orchestrator.ReferencedFileContext{
+				RawMention: m.Raw, DeviceName: m.Device.Name, Path: m.Path,
+				Error: "device is currently offline",
+			})
+			continue
+		}
+		reqFrame, err := protocol.NewDeviceFrame(
+			protocol.FrameReadFileReq, m.Device.ID, "", "", "",
+			protocol.ReadFileReqPayload{Path: m.Path, MaxBytes: 12 * 1024},
+		)
+		if err != nil {
+			continue
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		resp, rErr := s.hub.RequestDevice(reqCtx, m.Device.ID, reqFrame)
+		cancel()
+		if rErr != nil {
+			out = append(out, orchestrator.ReferencedFileContext{
+				RawMention: m.Raw, DeviceName: m.Device.Name, Path: m.Path,
+				Error: rErr.Error(),
+			})
+			continue
+		}
+		var payload protocol.ReadFileResPayload
+		if uErr := json.Unmarshal(resp.Payload, &payload); uErr != nil {
+			continue
+		}
+		out = append(out, orchestrator.ReferencedFileContext{
+			RawMention: m.Raw,
+			DeviceName: m.Device.Name,
+			Path:       m.Path,
+			IsDir:      payload.IsDir,
+			Content:    payload.Content,
+			Truncated:  payload.Truncated,
+			Error:      payload.Error,
+		})
+	}
+	return out
+}
+
+func (s *Server) buildDeviceOrchestratorAsker(devices []domain.ClientDevice) orchestrator.DeviceAskFunc {
+	return func(ctx context.Context, req protocol.OrchestratorAskReqPayload) (protocol.OrchestratorAskResPayload, string, error) {
+		var chosen *domain.ClientDevice
+		wantCLI := strings.TrimSpace(req.CliRuntime)
+		for i := range devices {
+			d := devices[i]
+			if !s.hub.IsDeviceConnected(d.ID) {
+				continue
+			}
+			hasAI := false
+			matchesWant := wantCLI == "" || strings.EqualFold(wantCLI, "auto")
+			for _, cli := range d.InstalledClis {
+				if !strings.EqualFold(cli, "QA Runner") {
+					hasAI = true
+				}
+				if wantCLI != "" && strings.EqualFold(cli, wantCLI) {
+					matchesWant = true
+				}
+			}
+			if !hasAI {
+				continue
+			}
+			if matchesWant {
+				copyDev := d
+				chosen = &copyDev
+				break
+			}
+			if chosen == nil {
+				copyDev := d
+				chosen = &copyDev
+			}
+		}
+		if chosen == nil {
+			return protocol.OrchestratorAskResPayload{}, "", orchestrator.ErrNoAIBackend
+		}
+		reqFrame, err := protocol.NewDeviceFrame(protocol.FrameOrchestratorAskReq, chosen.ID, "", "", "", req)
+		if err != nil {
+			return protocol.OrchestratorAskResPayload{}, chosen.Name, err
+		}
+		resp, err := s.hub.RequestDevice(ctx, chosen.ID, reqFrame)
+		if err != nil {
+			return protocol.OrchestratorAskResPayload{}, chosen.Name, err
+		}
+		var payload protocol.OrchestratorAskResPayload
+		if err := json.Unmarshal(resp.Payload, &payload); err != nil {
+			return protocol.OrchestratorAskResPayload{}, chosen.Name, err
+		}
+		return payload, chosen.Name, nil
+	}
 }
 
 func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {

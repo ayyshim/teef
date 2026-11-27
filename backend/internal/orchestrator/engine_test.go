@@ -119,12 +119,18 @@ func TestRealModeDoesNotFabricateFakeDiffOrMisrouteAddEngineer(t *testing.T) {
 		t.Fatalf("expected 0 nodes created when adding a member, got %d", len(resAdd.Board.Nodes))
 	}
 
-	// 2. Real goal dispatch spawns 1 pod (no fake handler.go diff, no fake inbox gate) with real prompt
-	resGoal := ProcessMessage(board, "Implement health check endpoint", teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
+	// 2. Casual greeting on an empty workspace NEVER creates goals or spawns agents
+	resHi := ProcessMessage(board, "hi", teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
+	if len(resHi.SpawnedPods) != 0 || len(resHi.Board.Nodes) != 0 {
+		t.Fatalf("expected casual greeting not to spawn pods or nodes, got pods=%d nodes=%d", len(resHi.SpawnedPods), len(resHi.Board.Nodes))
+	}
+
+	// 3. Explicit goal dispatch spawns 1 pod (no fake handler.go diff, no fake inbox gate) with real prompt
+	resGoal := ProcessMessage(board, "New goal: Implement health check endpoint", teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
 	if len(resGoal.SpawnedPods) != 1 {
 		t.Fatalf("expected 1 real pod matching 1 team member, got %d", len(resGoal.SpawnedPods))
 	}
-	if resGoal.SpawnedPods[0].Summary != "Implement health check endpoint" {
+	if resGoal.SpawnedPods[0].Summary != "New goal: Implement health check endpoint" {
 		t.Fatalf("expected real prompt in pod Summary, got %q", resGoal.SpawnedPods[0].Summary)
 	}
 	if len(resGoal.Board.InboxItems) != 0 {
@@ -160,7 +166,7 @@ func TestDevicePathMentionRoutingAndPrompt(t *testing.T) {
 		},
 	}
 
-	msg := "Review @ashimmac.local>/Users/odin/Workspace/own/teef/backend/internal/api/server.go for auth bugs."
+	msg := "New goal: Review @ashimmac.local>/Users/odin/Workspace/own/teef/backend/internal/api/server.go for auth bugs."
 	mentions := ExtractDevicePathMentions(msg, devices)
 	if len(mentions) != 1 {
 		t.Fatalf("expected 1 mention, got %+v", mentions)
