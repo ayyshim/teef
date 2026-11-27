@@ -21,9 +21,21 @@ func NewPostgresPersistence(ctx context.Context, databaseURL string) (*PostgresP
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
+	var pingErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		if pingErr = pool.Ping(ctx); pingErr == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			pool.Close()
+			return nil, fmt.Errorf("ping postgres: %w", ctx.Err())
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+	if pingErr != nil {
 		pool.Close()
-		return nil, fmt.Errorf("ping postgres: %w", err)
+		return nil, fmt.Errorf("ping postgres: %w", pingErr)
 	}
 	if _, err := pool.Exec(ctx, migrations.InitSQL); err != nil {
 		pool.Close()

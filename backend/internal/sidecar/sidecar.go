@@ -106,7 +106,7 @@ func (m *Manager) ensurePostgres(ctx context.Context) error {
 			return fmt.Errorf("restart postgres sidecar: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	}
-	return waitForTCP(ctx, fmt.Sprintf("127.0.0.1:%d", m.cfg.PostgresPort), 25*time.Second)
+	return waitForPostgres(ctx, name, m.cfg.PostgresUser, m.cfg.PostgresDB, 30*time.Second)
 }
 
 func (m *Manager) ensureRedis(ctx context.Context) error {
@@ -140,6 +140,21 @@ func containerState(ctx context.Context, name string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func waitForPostgres(ctx context.Context, container, user, db string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		cmd := exec.CommandContext(ctx, "docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", user, "-d", db)
+		if cmd.Run() == nil {
+			return nil
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	return fmt.Errorf("timed out waiting for postgres container %s to accept connections", container)
 }
 
 func waitForTCP(ctx context.Context, addr string, timeout time.Duration) error {
