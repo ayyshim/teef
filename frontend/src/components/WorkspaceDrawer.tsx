@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { computeContextAwareSuggestions } from '../engine/simulator';
 import { DeviceFileEntry, hubApi } from '../lib/api';
+import { ChatMarkdown } from './ChatMarkdown';
 import {
   ActivityItem,
   AgentNode,
@@ -146,73 +147,6 @@ function parseActiveMention(text: string, cursor: number): ActiveMention | null 
     deviceHandle: body.slice(0, gtIdx),
     pathQuery: body.slice(gtIdx + 1),
   };
-}
-
-function compactMentionPath(pathStr: string): string {
-  const clean = pathStr.replace(/\/+$/, '');
-  const parts = clean.split('/').filter(Boolean);
-  if (parts.length <= 2) return pathStr;
-  const tail = `…/${parts.slice(-2).join('/')}`;
-  return pathStr.endsWith('/') ? `${tail}/` : tail;
-}
-
-const MENTION_REGEX = /@([A-Za-z0-9._-]+)>([^\s,;()[\]{}"']+)/g;
-
-function renderChatTextWithMentions(text: string, isOperatorBubble = false): React.ReactNode {
-  const nodes: React.ReactNode[] = [];
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  MENTION_REGEX.lastIndex = 0;
-  while ((match = MENTION_REGEX.exec(text)) !== null) {
-    const start = match.index;
-    const handle = match[1];
-    let rawPath = match[2];
-    let trailing = '';
-    while (rawPath.length > 0 && /[?!:]/.test(rawPath[rawPath.length - 1])) {
-      trailing = rawPath[rawPath.length - 1] + trailing;
-      rawPath = rawPath.slice(0, -1);
-    }
-    while (rawPath.endsWith('.') && !rawPath.endsWith('/.') && !rawPath.endsWith('..')) {
-      trailing = '.' + trailing;
-      rawPath = rawPath.slice(0, -1);
-    }
-    if (!rawPath) continue;
-
-    if (start > lastIdx) {
-      nodes.push(text.slice(lastIdx, start));
-    }
-    const full = `@${handle}>${rawPath}`;
-    const isFolder = rawPath.endsWith('/');
-    nodes.push(
-      <span
-        key={`${start}-${full}`}
-        title={full}
-        className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md font-mono text-[11px] align-baseline max-w-full ${
-          isOperatorBubble
-            ? 'bg-white/15 dark:bg-[#0F1218]/15 text-white dark:text-[#0F1218]'
-            : 'bg-[#E05A47]/12 text-[#C94937] dark:text-[#FDBA74] border border-[#E05A47]/25'
-        }`}
-      >
-        {isFolder ? (
-          <Folder className="w-3 h-3 shrink-0 opacity-85" />
-        ) : (
-          <FileCode2 className="w-3 h-3 shrink-0 opacity-85" />
-        )}
-        <span className="truncate max-w-[240px]">
-          {handle}&gt;{compactMentionPath(rawPath)}
-        </span>
-      </span>
-    );
-    if (trailing) {
-      nodes.push(trailing);
-    }
-    lastIdx = match.index + match[0].length;
-  }
-  if (lastIdx === 0) return text;
-  if (lastIdx < text.length) {
-    nodes.push(text.slice(lastIdx));
-  }
-  return nodes;
 }
 
 function loadDismissedSuggestions(boardId: string): DismissedSuggestionsState {
@@ -1050,9 +984,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                             )}
                           </div>
                         )}
-                        <p className="whitespace-pre-wrap break-words">
-                          {renderChatTextWithMentions(msg.text, isOperator)}
-                        </p>
+                        <ChatMarkdown text={msg.text} isOperator={isOperator} />
 
                         {msg.actions && msg.actions.length > 0 && (
                           <div className="mt-2.5 pt-2 border-t border-[#E5E2D9] dark:border-[#2C3547] flex flex-wrap gap-2">
@@ -1134,9 +1066,9 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                                 <span aria-hidden="true">·</span>
                                 <span>{reply.timestamp}</span>
                               </div>
-                              <p className="text-xs leading-relaxed text-[#242B3A] dark:text-[#D5DCE8] whitespace-pre-wrap break-words">
-                                {renderChatTextWithMentions(reply.text, false)}
-                              </p>
+                              <div className="text-xs leading-relaxed text-[#242B3A] dark:text-[#D5DCE8]">
+                                <ChatMarkdown text={reply.text} isOperator={false} />
+                              </div>
                               {reply.actions && reply.actions.length > 0 && (
                                 <div className="pt-1.5 flex flex-wrap gap-2">
                                   {reply.actions.map((act, idx) => (
