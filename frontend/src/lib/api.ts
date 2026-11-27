@@ -18,11 +18,80 @@ export interface AuthUser {
 }
 
 export interface AuthStatus {
+  initialized?: boolean;
+  instanceTitle?: string;
+  publicUrl?: string;
   authRequired: boolean;
   authenticated: boolean;
   totpRequired: boolean;
   smtpEnabled: boolean;
   user?: AuthUser;
+}
+
+export type EmailProvider = 'none' | 'smtp' | 'ses' | 'resend' | 'postmark';
+
+export interface EmailConfigInput {
+  provider: EmailProvider;
+  fromEmail: string;
+  fromName: string;
+  smtpHost?: string;
+  smtpPort?: string;
+  smtpUser?: string;
+  smtpPass?: string;
+  sesRegion?: string;
+  sesAccessKey?: string;
+  sesSecretKey?: string;
+  apiKey?: string;
+}
+
+export interface DiscordConfigInput {
+  enabled: boolean;
+  webhookUrl?: string;
+  channelLabel?: string;
+  notifyGoals: boolean;
+  notifyGates: boolean;
+  notifySteer: boolean;
+  notifyDisband: boolean;
+  notifyDevice: boolean;
+}
+
+export interface HubSettingsMasked {
+  initialized: boolean;
+  instanceTitle: string;
+  publicUrl: string;
+  adminEmail: string;
+  email: {
+    provider: EmailProvider;
+    fromEmail: string;
+    fromName: string;
+    smtpHost?: string;
+    smtpPort?: string;
+    smtpUser?: string;
+    hasSmtpPass?: boolean;
+    sesRegion?: string;
+    sesAccessKey?: string;
+    hasSesSecretKey?: boolean;
+    hasApiKey?: boolean;
+  };
+  discord: {
+    enabled: boolean;
+    hasWebhookUrl?: boolean;
+    channelLabel?: string;
+    notifyGoals: boolean;
+    notifyGates: boolean;
+    notifySteer: boolean;
+    notifyDisband: boolean;
+    notifyDevice: boolean;
+  };
+}
+
+export interface SetupPayload {
+  instanceTitle: string;
+  publicUrl: string;
+  adminEmail: string;
+  adminName?: string;
+  email: EmailConfigInput;
+  discord: DiscordConfigInput;
 }
 
 export interface WorkspaceSnapshot {
@@ -58,6 +127,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const hubApi = {
+  // Initial Hub Setup & Settings
+  setupStatus: () =>
+    request<{ initialized: boolean; instanceTitle: string; publicUrl: string }>('/api/setup/status'),
+  completeSetup: (payload: SetupPayload) =>
+    request<{ initialized: boolean; settings: HubSettingsMasked; user: AuthUser }>(
+      '/api/setup/complete',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  getSettings: () => request<HubSettingsMasked>('/api/settings'),
+  updateSettings: (payload: SetupPayload) =>
+    request<HubSettingsMasked>('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  testEmail: (
+    payload: { to: string; instanceTitle: string; email: EmailConfigInput },
+    duringSetup = false
+  ) =>
+    request<{ ok: boolean; provider: string }>(
+      duringSetup ? '/api/setup/test-email' : '/api/settings/test-email',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  testDiscord: (
+    payload: { instanceTitle: string; discord: DiscordConfigInput },
+    duringSetup = false
+  ) =>
+    request<{ ok: boolean }>(
+      duringSetup ? '/api/setup/test-discord' : '/api/settings/test-discord',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
   // Auth (Magic Link + Optional TOTP)
   authMe: () => request<AuthStatus>('/api/auth/me'),
   requestMagicLink: (email: string, displayName?: string) =>

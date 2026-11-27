@@ -12,6 +12,7 @@ import { ExplorerTab, FilesExplorerModal } from './components/FilesExplorerModal
 import { ToastStack } from './components/ToastStack';
 import { AuthGate } from './components/AuthGate';
 import { SecurityModal } from './components/SecurityModal';
+import { SetupWizard } from './components/SetupWizard';
 import { AgentNode, DiffNode, GoalNode, ToolMode } from './types/board';
 
 export default function App() {
@@ -271,6 +272,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeBoard.nodes, fitView, openOrchestratorChat, selectedIds, store]);
 
+  const instanceTitle = store.authStatus.instanceTitle || 'Teef';
+
+  useEffect(() => {
+    document.title = `${instanceTitle} — Spatial Multi-Agent Hub`;
+  }, [instanceTitle]);
+
   if (store.authLoading) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#F7F6F3] dark:bg-[#0F1218] text-xs text-[#5B6270] dark:text-[#94A0B8]">
@@ -279,10 +286,20 @@ export default function App() {
     );
   }
 
+  if (store.hubConnected && store.authStatus.initialized === false) {
+    return (
+      <SetupWizard
+        defaultPublicUrl={store.authStatus.publicUrl}
+        onCompleted={() => void store.refreshAuthAndState()}
+      />
+    );
+  }
+
   if (store.authStatus.authRequired && !store.authStatus.authenticated) {
     return (
       <AuthGate
         authStatus={store.authStatus}
+        instanceTitle={instanceTitle}
         onAuthenticated={() => void store.refreshAuthAndState()}
       />
     );
@@ -305,6 +322,7 @@ export default function App() {
         drawerTab={drawerTab}
         totpEnabled={store.authStatus.user?.totpEnabled}
         userEmail={store.authStatus.user?.email}
+        instanceTitle={instanceTitle}
         onSelectBoard={(id) => {
           store.selectBoard(id);
           setSelectedIds([]);
