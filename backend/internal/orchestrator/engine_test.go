@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
@@ -133,5 +134,56 @@ func TestRealModeDoesNotFabricateFakeDiffOrMisrouteAddEngineer(t *testing.T) {
 		if n.Type == "diff" {
 			t.Fatalf("unexpected fabricated diff node %q in non-sim mode", n.FilePath)
 		}
+	}
+}
+
+func TestDevicePathMentionRoutingAndPrompt(t *testing.T) {
+	board := store.CreateBlankBoard("Main Workspace", "team-1")
+	teams := []domain.AgentTeam{{
+		ID:     "team-1",
+		Name:   "Core",
+		Domain: "Engineering",
+		Members: []domain.TeamMember{{
+			ID: "mem-1", Name: "Ada", Role: "Go Backend Engineer", Monogram: "AD", AccentHex: "#E05A47",
+			CliRuntime: "Claude Code", Model: "sonnet", EffortLevel: "high", Autonomy: "ask_risky",
+		}},
+	}}
+	devices := []domain.ClientDevice{
+		{
+			ID: "dev-other", Name: "linux-box", Status: "online", InstalledClis: []string{"Claude Code"},
+			Directories: []domain.DeviceDirectory{{ID: "dir-0", Path: "/srv/other", RepoName: "other"}},
+		},
+		{
+			ID: "dev-mac", Name: "ashimmac.local", Hostname: "ashimmac.local", Status: "online",
+			InstalledClis: []string{"Claude Code"},
+			Directories:   []domain.DeviceDirectory{{ID: "dir-1", Path: "/Users/odin/Workspace/own/teef", RepoName: "teef"}},
+		},
+	}
+
+	msg := "Review @ashimmac.local>/Users/odin/Workspace/own/teef/backend/internal/api/server.go for auth bugs."
+	mentions := ExtractDevicePathMentions(msg, devices)
+	if len(mentions) != 1 {
+		t.Fatalf("expected 1 mention, got %+v", mentions)
+	}
+	if mentions[0].Device == nil || mentions[0].Device.ID != "dev-mac" {
+		t.Fatalf("expected dev-mac, got %+v", mentions[0].Device)
+	}
+	if mentions[0].Path != "/Users/odin/Workspace/own/teef/backend/internal/api/server.go" {
+		t.Fatalf("unexpected cleaned path: %q", mentions[0].Path)
+	}
+	if mentions[0].WorkingDir != "/Users/odin/Workspace/own/teef" {
+		t.Fatalf("unexpected workingDir: %q", mentions[0].WorkingDir)
+	}
+
+	res := ProcessMessage(board, msg, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
+	if len(res.SpawnedPods) != 1 {
+		t.Fatalf("expected 1 spawned pod, got %d", len(res.SpawnedPods))
+	}
+	pod := res.SpawnedPods[0]
+	if pod.DeviceID != "dev-mac" || pod.WorkingDir != "/Users/odin/Workspace/own/teef" {
+		t.Fatalf("expected pod routed to mentioned device/root, got device=%q dir=%q", pod.DeviceID, pod.WorkingDir)
+	}
+	if !strings.Contains(pod.Summary, "/Users/odin/Workspace/own/teef/backend/internal/api/server.go") {
+		t.Fatalf("expected pod prompt to include referenced file path, got %q", pod.Summary)
 	}
 }

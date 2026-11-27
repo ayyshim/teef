@@ -254,6 +254,13 @@ func resolveDeviceTarget(board domain.Board, member *domain.TeamMember, devices 
 		desiredCLI = member.CliRuntime
 	}
 
+	// Explicit `@device>/path` mention takes highest routing precedence.
+	for _, m := range ExtractDevicePathMentions(hint, devices) {
+		if m.Device != nil && m.WorkingDir != "" {
+			return resolvedTarget{m.Device.ID, m.Device.Name, m.WorkingDir, desiredCLI}
+		}
+	}
+
 	type mountPair struct {
 		dev domain.ClientDevice
 		dir domain.DeviceDirectory
@@ -776,6 +783,25 @@ func buildInquiryReply(board domain.Board, text string, team *domain.AgentTeam, 
 	}
 
 	var actions []domain.ChatActionRef
+	if mentions := ExtractDevicePathMentions(text, devices); len(mentions) > 0 {
+		var parts []string
+		for _, m := range mentions {
+			if m.Device == nil {
+				parts = append(parts, fmt.Sprintf("%s (device %q is not paired)", m.Raw, m.DeviceHandle))
+				continue
+			}
+			state := "online"
+			if m.Device.Status == "offline" {
+				state = "offline"
+			}
+			if m.WorkingDir != "" {
+				parts = append(parts, fmt.Sprintf("%s on %s (%s, shared root %s)", m.Path, m.Device.Name, state, m.WorkingDir))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s on %s (%s, no shared folders yet — run `teefd share <path>`)", m.Path, m.Device.Name, state))
+			}
+		}
+		return "Resolved referenced path(s) (no active pods modified): " + strings.Join(parts, "; ") + ". Send an action command mentioning this path to dispatch an agent pod directly against it.", actions
+	}
 	for _, a := range agents {
 		if strings.Contains(lower, strings.ToLower(a.Persona)) {
 			doneSteps := 0
@@ -1501,7 +1527,7 @@ func ProcessMessage(
 	}
 
 	// 12. DEFAULT: MID-FLIGHT STEERING
-	return steerMidFlight(board, opMsg, text, activeTeam, skills)
+	return steerMidFlight(board, opMsg, text, activeTeam, skills, devices)
 }
 
 func createAndDecomposeGoal(
@@ -1573,6 +1599,8 @@ func createAndDecomposeGoal(
 		if count > 3 {
 			count = 3
 		}
+		mentions := ExtractDevicePathMentions(text, devices)
+		promptWithMentions := FormatPromptWithMentions(text, mentions)
 		spawned := make([]domain.CanvasNode, 0, count)
 		spawnedIDs := make([]string, 0, count)
 		for idx := 0; idx < count; idx++ {
@@ -1592,7 +1620,7 @@ func createAndDecomposeGoal(
 				Persona: m.Name, RoleLabel: m.Role, Monogram: m.Monogram, AccentHex: m.AccentHex, AvatarURL: m.AvatarURL,
 				CliRuntime: tgt.CliRuntime, Model: m.Model, EffortLevel: eff,
 				DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, m.SkillIDs...),
-				Title: title, Summary: text,
+				Title: title, Summary: promptWithMentions,
 				Status: "running", ElapsedSeconds: 0, FilesTouched: 0,
 				Steps: []domain.AgentStep{
 					{ID: uid("st"), Label: "Dispatch to " + tgt.DeviceName, Done: false},
@@ -1911,7 +1939,7 @@ func addSingleTask(
 	if chosen != nil {
 		name, role, mono, hex, avURL, model, pid, mid, skIDs = chosen.Name, chosen.Role, chosen.Monogram, chosen.AccentHex, chosen.AvatarURL, chosen.Model, chosen.PersonaID, chosen.ID, chosen.SkillIDs
 	}
-	summary := text
+	summary := FormatPromptWithMentions(text, ExtractDevicePathMentions(text, devices))
 	elapsed := 0
 	filesTouched := 0
 	steps := []domain.AgentStep{
@@ -1964,8 +1992,9 @@ func addSingleTask(
 	return Result{Board: board, FocusNodeID: agentID, SpawnedPods: []domain.CanvasNode{pod}}
 }
 
-func steerMidFlight(board domain.Board, opMsg domain.ChatMessage, text string, team *domain.AgentTeam, skills []domain.Skill) Result {
+func steerMidFlight(board domain.Board, opMsg domain.ChatMessage, text string, team *domain.AgentTeam, skills []domain.Skill, devices []domain.ClientDevice) Result {
 	lower := strings.ToLower(text)
+	steerDirective := FormatPromptWithMentions(text, ExtractDevicePathMentions(text, devices))
 	var members []domain.TeamMember
 	if team != nil {
 		members = team.Members
@@ -2038,5 +2067,5 @@ func steerMidFlight(board domain.Board, opMsg domain.ChatMessage, text string, t
 		Detail: text, NodeID: focusID, Timestamp: "Just now", Kind: "steer",
 	}}, board.Activities...)
 	board.UpdatedAt = "Just now"
-	return Result{Board: board, FocusNodeID: focusID, SteeredPods: steered, SteerText: text}
+	return Result{Board: board, FocusNodeID: focusID, SteeredPods: steered, SteerText: steerDirective}
 }
