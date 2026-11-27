@@ -231,9 +231,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       if (!rect) return;
       const pointerX = e.clientX - rect.left;
       const pointerY = e.clientY - rect.top;
+      const deltaY = e.deltaY;
 
       onSetViewport((vp) => {
-        const factor = e.deltaY < 0 ? 1.09 : 0.92;
+        const factor = deltaY < 0 ? 1.09 : 0.92;
         const nextZoom = Math.min(1.85, Math.max(0.32, vp.zoom * factor));
         const worldX = (pointerX - vp.x) / vp.zoom;
         const worldY = (pointerY - vp.y) / vp.zoom;
@@ -288,13 +289,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (panStateRef.current) {
-      const dx = e.clientX - panStateRef.current.startClientX;
-      const dy = e.clientY - panStateRef.current.startClientY;
+    const pan = panStateRef.current;
+    if (pan) {
+      const nextX = pan.origX + (e.clientX - pan.startClientX);
+      const nextY = pan.origY + (e.clientY - pan.startClientY);
       onSetViewport((vp) => ({
         ...vp,
-        x: panStateRef.current!.origX + dx,
-        y: panStateRef.current!.origY + dy,
+        x: nextX,
+        y: nextY,
       }));
       return;
     }
