@@ -93,6 +93,10 @@ function agentStatusMeta(status: AgentNode['status']) {
       return { label: 'Running', bar: '#2563EB', text: 'text-[#2563EB] dark:text-[#60A5FA]' };
     case 'revising':
       return { label: 'Revising', bar: '#F97316', text: 'text-[#EA580C] dark:text-[#FB923C]' };
+    case 'error':
+      return { label: 'Error', bar: '#DC2626', text: 'text-[#DC2626] dark:text-[#F87171]' };
+    case 'stuck':
+      return { label: 'Stuck', bar: '#EA580C', text: 'text-[#EA580C] dark:text-[#FB923C]' };
     case 'needs_you':
       return { label: 'Needs You', bar: '#EF4444', text: 'text-[#DC2626] dark:text-[#F87171]' };
     case 'done':

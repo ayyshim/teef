@@ -1,8 +1,10 @@
 import React from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
+  Hourglass,
   Laptop,
   Pause,
   RefreshCw,
@@ -14,13 +16,19 @@ import { MemberAvatar } from '../MemberAvatar';
 interface AgentNodeViewProps {
   node: AgentNode;
   skills: Skill[];
+  waitingSummary?: string;
   selected: boolean;
   onOpenGate: () => void;
   onInspectPod: () => void;
 }
 
-function formatDuration(seconds: number): string {
-  if (seconds <= 0) return 'Queued';
+function formatDuration(seconds: number, status: AgentStatus): string {
+  if (seconds <= 0) {
+    if (status === 'running' || status === 'revising') return 'Starting…';
+    if (status === 'error') return 'Failed';
+    if (status === 'paused') return 'Paused';
+    return 'Queued';
+  }
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
@@ -44,6 +52,18 @@ function getStatusInfo(status: AgentStatus): {
         colorClass: 'text-[#D97706] dark:text-[#FBBF24]',
         icon: <RefreshCw className="w-3.5 h-3.5 animate-spin" />,
       };
+    case 'error':
+      return {
+        label: 'Error',
+        colorClass: 'text-[#DC2626] dark:text-[#F87171]',
+        icon: <AlertTriangle className="w-3.5 h-3.5" />,
+      };
+    case 'stuck':
+      return {
+        label: 'Stuck',
+        colorClass: 'text-[#EA580C] dark:text-[#FB923C]',
+        icon: <Hourglass className="w-3.5 h-3.5 animate-pulse" />,
+      };
     case 'needs_you':
       return {
         label: 'Needs You',
@@ -66,7 +86,7 @@ function getStatusInfo(status: AgentStatus): {
     case 'queued':
     default:
       return {
-        label: 'Queued',
+        label: 'Waiting',
         colorClass: 'text-[#5B6270] dark:text-[#94A0B8]',
         icon: <Clock className="w-3.5 h-3.5" />,
       };
@@ -76,6 +96,7 @@ function getStatusInfo(status: AgentStatus): {
 export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
   node,
   skills,
+  waitingSummary,
   selected,
   onOpenGate,
   onInspectPod,
@@ -87,6 +108,8 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
   const isCompact = node.height < 160;
   const accent = node.accentHex || '#E05A47';
   const monogram = node.monogram || node.persona.slice(0, 2).toUpperCase();
+  const waitText = waitingSummary || node.waitingOn;
+  const errorText = node.errorMessage;
 
   const primarySkill = (node.equippedSkillIds ?? [])
     .map((id) => skills.find((s) => s.id === id)?.name)
@@ -97,9 +120,13 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
       className={`h-full w-full rounded-xl bg-white dark:bg-[#171B24] border flex flex-col justify-between p-4 shadow-[0_2px_10px_rgba(15,18,24,0.05)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] transition-colors duration-150 ${
         selected
           ? 'border-[#E05A47] ring-2 ring-[#E05A47]/20'
-          : node.status === 'needs_you'
-            ? 'border-[#D97706]/70 dark:border-[#F59E0B]/60'
-            : 'border-[#E5E2D9] dark:border-[#283040]'
+          : node.status === 'error'
+            ? 'border-[#DC2626]/80 dark:border-[#EF4444]/75 ring-1 ring-[#DC2626]/15'
+            : node.status === 'stuck'
+              ? 'border-[#EA580C]/80 dark:border-[#FB923C]/70 ring-1 ring-[#EA580C]/15'
+              : node.status === 'needs_you'
+                ? 'border-[#D97706]/70 dark:border-[#F59E0B]/60'
+                : 'border-[#E5E2D9] dark:border-[#283040]'
       }`}
     >
       <div className="space-y-2 min-h-0 flex-1 flex flex-col">
@@ -163,23 +190,59 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
           )}
         </div>
 
+        {/* Error / Stuck / Waiting Callout Banner */}
+        {node.status === 'error' ? (
+          <div
+            title={errorText || waitText}
+            className="px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] dark:bg-[#2A161A] border border-[#DC2626]/30 text-[11px] text-[#B91C1C] dark:text-[#FCA5A5] flex items-center gap-1.5"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate font-medium">
+              {errorText || waitText || 'Execution error — inspect session'}
+            </span>
+          </div>
+        ) : node.status === 'stuck' ? (
+          <div
+            title={waitText}
+            className="px-2.5 py-1.5 rounded-lg bg-[#FFF7ED] dark:bg-[#2B1B12] border border-[#EA580C]/35 text-[11px] text-[#C2410C] dark:text-[#FDBA74] flex items-center gap-1.5"
+          >
+            <Hourglass className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+            <span className="truncate font-medium">
+              {waitText || 'Stuck — no output received recently'}
+            </span>
+          </div>
+        ) : waitText &&
+          (node.status === 'queued' || node.status === 'paused' || node.status === 'needs_you') ? (
+          <div
+            title={waitText}
+            className="px-2.5 py-1.5 rounded-lg bg-[#FFFBEB] dark:bg-[#261E11] border border-[#D97706]/30 text-[11px] text-[#B45309] dark:text-[#FCD34D] flex items-center gap-1.5"
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate font-medium">{waitText}</span>
+          </div>
+        ) : null}
+
         {/* Progress Bar & Step Checklist */}
         {!isCompact && (
           <div className="space-y-1.5 flex-1 min-h-0 overflow-hidden">
             <div className="flex items-center justify-between text-[11px] text-[#5B6270] dark:text-[#94A0B8] font-mono-tabular">
               <span>
-                Steps {doneCount}/{totalSteps} · {formatDuration(node.elapsedSeconds)}
+                Steps {doneCount}/{totalSteps} · {formatDuration(node.elapsedSeconds, node.status)}
               </span>
               <span>{progressPct}%</span>
             </div>
             <div className="h-1.5 w-full rounded-full bg-[#ECEAE3] dark:bg-[#232A38] overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
-                  node.status === 'needs_you'
-                    ? 'bg-[#D97706]'
-                    : node.status === 'done'
-                      ? 'bg-[#16A34A]'
-                      : 'bg-[#2563EB]'
+                  node.status === 'error'
+                    ? 'bg-[#DC2626]'
+                    : node.status === 'stuck'
+                      ? 'bg-[#EA580C]'
+                      : node.status === 'needs_you'
+                        ? 'bg-[#D97706]'
+                        : node.status === 'done'
+                          ? 'bg-[#16A34A]'
+                          : 'bg-[#2563EB]'
                 }`}
                 style={{ width: `${progressPct}%` }}
               />
@@ -237,7 +300,15 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
           <span>Inspect Session</span>
         </button>
 
-        {node.status === 'needs_you' ? (
+        {node.status === 'error' ? (
+          <button
+            type="button"
+            onClick={onInspectPod}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Inspect Error
+          </button>
+        ) : node.status === 'needs_you' ? (
           <button
             type="button"
             onClick={onOpenGate}

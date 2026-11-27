@@ -472,7 +472,29 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const cx = node.x + node.width / 2;
         const cy = node.y + node.height / 2;
         const base = Math.min(0.35, (node.elapsedSeconds / 240) * 0.25 + node.filesTouched * 0.03);
-        if (node.status === 'needs_you') {
+        if (node.status === 'error') {
+          points.push({
+            nodeId: node.id,
+            label: node.persona,
+            cx,
+            cy,
+            radius: Math.max(node.width, node.height) * 0.9,
+            heat: 1,
+            tier: 'bottleneck',
+            reason: node.errorMessage || 'Execution error encountered',
+          });
+        } else if (node.status === 'stuck') {
+          points.push({
+            nodeId: node.id,
+            label: node.persona,
+            cx,
+            cy,
+            radius: Math.max(node.width, node.height) * 0.88,
+            heat: 0.95,
+            tier: 'bottleneck',
+            reason: node.waitingOn || 'Agent appears stuck (no output)',
+          });
+        } else if (node.status === 'needs_you') {
           points.push({
             nodeId: node.id,
             label: node.persona,
@@ -481,7 +503,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             radius: Math.max(node.width, node.height) * 0.88,
             heat: Math.min(1, 0.92 + base),
             tier: 'bottleneck',
-            reason: 'Waiting on approval gate',
+            reason: node.waitingOn || 'Waiting on approval gate',
           });
         } else if (node.status === 'revising') {
           points.push({
@@ -741,12 +763,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               const { path } = computeEdgeCurve(src, dst);
               const isHotEdge =
                 (src.type === 'agent' &&
-                  (src.status === 'needs_you' || src.status === 'revising' || src.status === 'running')) ||
-                (dst.type === 'agent' && (dst.status === 'needs_you' || dst.status === 'running'));
+                  (src.status === 'error' ||
+                    src.status === 'stuck' ||
+                    src.status === 'needs_you' ||
+                    src.status === 'revising' ||
+                    src.status === 'running')) ||
+                (dst.type === 'agent' &&
+                  (dst.status === 'error' ||
+                    dst.status === 'stuck' ||
+                    dst.status === 'needs_you' ||
+                    dst.status === 'running'));
               if (!isHotEdge) return null;
               const isBottleneckEdge =
-                (src.type === 'agent' && src.status === 'needs_you') ||
-                (dst.type === 'agent' && dst.status === 'needs_you');
+                (src.type === 'agent' &&
+                  (src.status === 'error' || src.status === 'stuck' || src.status === 'needs_you')) ||
+                (dst.type === 'agent' &&
+                  (dst.status === 'error' || dst.status === 'stuck' || dst.status === 'needs_you'));
               return (
                 <path
                   key={`heat-edge-${edge.id}`}
@@ -800,18 +832,27 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             if (!src || !dst) return null;
 
             const { path, midX, midY } = computeEdgeCurve(src, dst);
+            const isBlockedEdge =
+              edge.kind === 'dependency' &&
+              ((src.type === 'agent' &&
+                (src.status === 'error' || src.status === 'stuck' || src.status === 'needs_you')) ||
+                (dst.type === 'agent' &&
+                  (dst.status === 'queued' || dst.status === 'error' || dst.status === 'stuck')));
             const isFlowActive =
-              board.simulationRunning &&
-              ((src.type === 'agent' && (src.status === 'running' || src.status === 'revising')) ||
-                (dst.type === 'agent' && dst.status === 'running' && edge.kind === 'dependency'));
+              (src.type === 'agent' && (src.status === 'running' || src.status === 'revising')) ||
+              (dst.type === 'agent' &&
+                (dst.status === 'running' || dst.status === 'revising') &&
+                edge.kind === 'dependency');
             const isHovered = hoveredEdgeId === edge.id;
             const isContext = edge.kind === 'context';
 
-            const strokeColor = isFlowActive
-              ? '#2563EB'
-              : isContext
-                ? '#0D9488'
-                : '#9CA3AF';
+            const strokeColor = isBlockedEdge
+              ? '#D97706'
+              : isFlowActive
+                ? '#2563EB'
+                : isContext
+                  ? '#0D9488'
+                  : '#9CA3AF';
 
             return (
               <g
@@ -934,15 +975,42 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 />
               )}
 
-              {node.type === 'agent' && (
-                <AgentNodeView
-                  node={node}
-                  skills={skills}
-                  selected={isSelected}
-                  onOpenGate={() => onOpenGateForNode(node.id)}
-                  onInspectPod={() => onInspectAgent(node.id)}
-                />
-              )}
+              {node.type === 'agent' && (() => {
+                let waitingSummary = node.waitingOn;
+                if (!waitingSummary && node.status === 'needs_you') {
+                  const openGate = board.inboxItems.find(
+                    (i) => i.status === 'open' && i.nodeId === node.id
+                  );
+                  if (openGate) waitingSummary = `Waiting on Operator: ${openGate.title}`;
+                }
+                if (!waitingSummary && node.status === 'queued') {
+                  const blockers: string[] = [];
+                  for (const e of board.edges) {
+                    if (e.targetId !== node.id || e.kind !== 'dependency') continue;
+                    const src = nodeMap.get(e.sourceId);
+                    if (!src) continue;
+                    if (src.type === 'agent' && src.status !== 'done' && src.status !== 'approved') {
+                      blockers.push(`${src.persona} (${src.status.replace('_', ' ')})`);
+                    } else if (src.type === 'diff' && src.reviewStatus !== 'approved') {
+                      const file = src.filePath.split('/').pop() || src.filePath;
+                      blockers.push(`diff: ${file}`);
+                    }
+                  }
+                  if (blockers.length > 0) {
+                    waitingSummary = `Waiting on ${blockers.join(', ')}`;
+                  }
+                }
+                return (
+                  <AgentNodeView
+                    node={node}
+                    skills={skills}
+                    waitingSummary={waitingSummary}
+                    selected={isSelected}
+                    onOpenGate={() => onOpenGateForNode(node.id)}
+                    onInspectPod={() => onInspectAgent(node.id)}
+                  />
+                );
+              })()}
 
               {node.type === 'diff' && (
                 <DiffNodeView

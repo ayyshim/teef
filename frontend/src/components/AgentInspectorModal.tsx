@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  Clock,
   FolderGit2,
+  Hourglass,
   Laptop,
   Send,
   Terminal,
@@ -96,6 +99,35 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-5">
+          {/* Status Alert Banner (Error / Stuck / Waiting) */}
+          {agent.status === 'error' && (
+            <div className="p-3.5 rounded-xl bg-[#FEF2F2] dark:bg-[#2A161A] border border-[#DC2626]/35 flex items-start gap-2.5 text-xs text-[#B91C1C] dark:text-[#FCA5A5]">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold">Agent encountered an error</div>
+                <div className="break-words">{agent.errorMessage || agent.waitingOn || 'Process exited with an error.'}</div>
+              </div>
+            </div>
+          )}
+          {agent.status === 'stuck' && (
+            <div className="p-3.5 rounded-xl bg-[#FFF7ED] dark:bg-[#2B1B12] border border-[#EA580C]/35 flex items-start gap-2.5 text-xs text-[#C2410C] dark:text-[#FDBA74]">
+              <Hourglass className="w-4 h-4 shrink-0 mt-0.5 animate-pulse" />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold">Agent may be stuck</div>
+                <div>{agent.waitingOn || 'No terminal output received for over 90 seconds. Check the CLI stream below or steer/disband via Orchestrator.'}</div>
+              </div>
+            </div>
+          )}
+          {(agent.status === 'queued' || agent.status === 'paused' || agent.status === 'needs_you') && agent.waitingOn && (
+            <div className="p-3.5 rounded-xl bg-[#FFFBEB] dark:bg-[#261E11] border border-[#D97706]/35 flex items-start gap-2.5 text-xs text-[#B45309] dark:text-[#FCD34D]">
+              <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold">Currently waiting</div>
+                <div>{agent.waitingOn}</div>
+              </div>
+            </div>
+          )}
+
           {/* Attached Persona & Equipped Skills */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1">

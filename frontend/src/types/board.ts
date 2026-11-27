@@ -129,7 +129,9 @@ export type AgentStatus =
   | 'approved'
   | 'revising'
   | 'done'
-  | 'paused';
+  | 'paused'
+  | 'error'
+  | 'stuck';
 
 export type GoalStatus = 'draft' | 'decomposing' | 'orchestrating' | 'complete';
 
@@ -201,6 +203,9 @@ export interface AgentNode extends BaseNode {
   terminalLines?: TerminalLine[];
   filesTouched: number;
   pendingGateId?: string;
+  waitingOn?: string;
+  errorMessage?: string;
+  lastActivityAt?: string;
 }
 
 export interface DiffLine {
@@ -315,6 +320,8 @@ export interface ChatMessage {
   goalTitle?: string;
   parentMessageId?: string;
   intentTag?:
+    | 'Chat'
+    | 'Plan'
     | 'Goal'
     | 'Task'
     | 'Steering'
@@ -323,10 +330,12 @@ export interface ChatMessage {
     | 'Team'
     | 'Device'
     | 'Workspace'
+    | 'Memory'
     | 'Approval'
     | 'Inquiry'
     | 'Archive'
-    | 'Disband';
+    | 'Disband'
+    | 'Error';
   actions?: ChatActionRef[];
 }
 
@@ -366,6 +375,7 @@ export interface Board {
   activities: ActivityItem[];
   chatMessages: ChatMessage[];
   archivedGoals?: ArchivedGoal[];
+  orchestratorThinking?: boolean;
   simulationRunning: boolean;
   updatedAt: string;
 }

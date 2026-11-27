@@ -134,7 +134,7 @@ export function useBoardStore() {
   const [personas, setPersonas] = useState<PersonaProfile[]>(INITIAL_PERSONAS);
   const [teams, setTeams] = useState<AgentTeam[]>(INITIAL_TEAMS);
   const [devices, setDevices] = useState<ClientDevice[]>(INITIAL_DEVICES);
-  const [orchestratorThinking, setOrchestratorThinking] = useState(false);
+  const [localOrchestratorThinking, setLocalOrchestratorThinking] = useState(false);
 
   const [hubConnected, setHubConnected] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
@@ -164,6 +164,9 @@ export function useBoardStore() {
     () => boards.find((b) => b.id === activeBoardId) ?? boards[0],
     [boards, activeBoardId]
   );
+
+  const orchestratorThinking =
+    localOrchestratorThinking || Boolean(activeBoard?.orchestratorThinking);
 
   const activeTeam = useMemo(
     () =>
@@ -753,7 +756,28 @@ export function useBoardStore() {
       if (!trimmed) return;
 
       if (hubConnected) {
-        setOrchestratorThinking(true);
+        // Optimistically display Operator's message immediately (replaced cleanly by server board on return)
+        const tempId = uid('chat-opt');
+        updateActiveBoard(
+          (b) => ({
+            ...b,
+            orchestratorThinking: true,
+            chatMessages: [
+              ...b.chatMessages,
+              {
+                id: tempId,
+                sender: 'operator',
+                text: trimmed,
+                timestamp: 'Just now',
+                category: options?.replyToMessageId ? 'inquiry' : options?.goalId ? 'goal' : 'standalone',
+                goalId: options?.goalId,
+                parentMessageId: options?.replyToMessageId,
+              },
+            ],
+          }),
+          false
+        );
+        setLocalOrchestratorThinking(true);
         void hubApi
           .sendOrchestratorMessage(activeBoard.id, trimmed, options)
           .then((res) => {
@@ -765,13 +789,21 @@ export function useBoardStore() {
             }
           })
           .catch((err) => {
+            updateActiveBoard(
+              (b) => ({
+                ...b,
+                orchestratorThinking: false,
+                chatMessages: b.chatMessages.filter((m) => m.id !== tempId),
+              }),
+              false
+            );
             pushToast('Orchestrator error', err instanceof Error ? err.message : 'Request failed', 'warning');
           })
-          .finally(() => setOrchestratorThinking(false));
+          .finally(() => setLocalOrchestratorThinking(false));
         return;
       }
 
-      setOrchestratorThinking(true);
+      setLocalOrchestratorThinking(true);
       window.setTimeout(() => {
         let targetFocus: string | undefined;
         let nextTeams: AgentTeam[] | undefined;
@@ -787,7 +819,7 @@ export function useBoardStore() {
 
         if (nextTeams) setTeams(nextTeams);
         if (resultToast) pushToast(resultToast.title, resultToast.detail, resultToast.tone);
-        setOrchestratorThinking(false);
+        setLocalOrchestratorThinking(false);
         if (targetFocus && onFocusNode) {
           window.setTimeout(() => onFocusNode(targetFocus!), 80);
         }
