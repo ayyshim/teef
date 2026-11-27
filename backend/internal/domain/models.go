@@ -50,9 +50,10 @@ type ClientDevice struct {
 	Hostname      string            `json:"hostname"`
 	OS            string            `json:"os"`
 	Status        string            `json:"status"`
-	Location      string            `json:"location"`
-	InstalledClis []string          `json:"installedClis"`
-	Directories   []DeviceDirectory `json:"directories"`
+	Location        string              `json:"location"`
+	InstalledClis   []string            `json:"installedClis"`
+	InstalledModels map[string][]string `json:"installedModels,omitempty"`
+	Directories     []DeviceDirectory   `json:"directories"`
 	LastSeen      string            `json:"lastSeen"`
 	TokenHash     string            `json:"-"`
 }

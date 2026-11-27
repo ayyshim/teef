@@ -193,6 +193,9 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					if len(hello.InstalledClis) > 0 {
 						snap.Devices[i].InstalledClis = hello.InstalledClis
 					}
+					if len(hello.InstalledModels) > 0 {
+						snap.Devices[i].InstalledModels = hello.InstalledModels
+					}
 					if hello.Directories != nil {
 						snap.Devices[i].Directories = hello.Directories
 					}

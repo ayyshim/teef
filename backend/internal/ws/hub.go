@@ -169,11 +169,40 @@ func (h *Hub) ServeDeviceWS(w http.ResponseWriter, r *http.Request, deviceID str
 	}()
 
 	rawConn.SetReadLimit(8 << 20)
+	_ = rawConn.SetReadDeadline(time.Now().Add(45 * time.Second))
+	rawConn.SetPongHandler(func(string) error {
+		_ = rawConn.SetReadDeadline(time.Now().Add(45 * time.Second))
+		return nil
+	})
+
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				sc.mu.Lock()
+				_ = sc.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				err := sc.conn.WriteMessage(websocket.PingMessage, nil)
+				sc.mu.Unlock()
+				if err != nil {
+					_ = sc.Close()
+					return
+				}
+			}
+		}
+	}()
+	defer close(done)
+
 	for {
 		_, data, err := rawConn.ReadMessage()
 		if err != nil {
 			return
 		}
+		_ = rawConn.SetReadDeadline(time.Now().Add(45 * time.Second))
 		var frame protocol.DeviceFrame
 		if err := json.Unmarshal(data, &frame); err != nil {
 			log.Printf("[ws] invalid device frame from %s: %v", deviceID, err)

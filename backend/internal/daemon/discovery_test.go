@@ -51,3 +51,12 @@ func TestAntigravityCLIDetectsAgyAndBuildsModelArgs(t *testing.T) {
 		t.Fatalf("expected -p in args, got %v", cmd.Args)
 	}
 }
+
+func TestParseAgyModelsOutput(t *testing.T) {
+	sample := "\r⠋ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)\nclaude-sonnet-5-5-high         Claude Sonnet 5.5 (High)\ngpt-oss-120b-medium            GPT-OSS 120B (Medium)\n"
+	got := parseAgyModelsOutput(sample)
+	want := []string{"gemini-4-neon-high", "claude-sonnet-5-5-high", "gpt-oss-120b-medium"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("parseAgyModelsOutput = %v, want %v", got, want)
+	}
+}

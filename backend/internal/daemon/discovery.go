@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ayyshim/teef/backend/internal/protocol"
 )
@@ -211,6 +212,56 @@ func DetectInstalledCLIs(adapters []CLIAdapter) []string {
 		}
 	}
 	return found
+}
+
+// DetectInstalledModels probes installed CLIs that support model listing (e.g., `agy models`).
+func DetectInstalledModels(ctx context.Context, adapters []CLIAdapter) map[string][]string {
+	out := make(map[string][]string)
+	for _, a := range adapters {
+		ga, ok := a.(*genericCLIAdapter)
+		if !ok {
+			continue
+		}
+		binName, binPath, found := ga.resolveBinary()
+		if !found {
+			continue
+		}
+		if binName == "agy" {
+			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			raw, err := exec.CommandContext(probeCtx, binPath, "models").Output()
+			cancel()
+			if err == nil {
+				if models := parseAgyModelsOutput(string(raw)); len(models) > 0 {
+					out[ga.displayName] = models
+				}
+			}
+		}
+	}
+	return out
+}
+
+func parseAgyModelsOutput(raw string) []string {
+	var models []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(raw, "\n") {
+		// Strip spinner prefixes separated by carriage returns
+		if idx := strings.LastIndexByte(line, '\r'); idx != -1 {
+			line = line[idx+1:]
+		}
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		id := fields[0]
+		if strings.HasPrefix(id, "Fetching") || strings.HasPrefix(id, "ERROR") || strings.HasPrefix(id, "Usage") {
+			continue
+		}
+		if strings.Contains(id, "-") && !seen[id] {
+			seen[id] = true
+			models = append(models, id)
+		}
+	}
+	return models
 }
 
 func FindAdapter(adapters []CLIAdapter, name string) CLIAdapter {

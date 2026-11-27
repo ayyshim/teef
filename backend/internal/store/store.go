@@ -117,6 +117,13 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			}
 			loaded.Snapshot.Normalize()
 			ensureTeamAvatars(loaded.Snapshot.Teams)
+			if !seedSim {
+				// Real devices start offline on Hub boot until their teefd daemon connects over WebSocket
+				for i := range loaded.Snapshot.Devices {
+					loaded.Snapshot.Devices[i].Status = "offline"
+					loaded.Snapshot.Devices[i].LastSeen = "Offline"
+				}
+			}
 			s.snapshot = loaded.Snapshot
 			return s, nil
 		}
@@ -485,8 +492,8 @@ func (s *Store) ExchangePairingToken(code string, dev domain.ClientDevice) (doma
 		dev.ID = "dev-" + uuid.NewString()[:8]
 	}
 	dev.UserID = pt.UserID
-	dev.Status = "online"
-	dev.LastSeen = "Connected now"
+	dev.Status = "offline"
+	dev.LastSeen = "Paired · waiting for daemon"
 	dev.TokenHash = auth.HashToken(rawDeviceToken)
 
 	s.deviceTokens[dev.TokenHash] = dev.ID

@@ -82,12 +82,13 @@ func NewDeviceFrame(frameType, deviceID, jobID, workspaceID, nodeID string, payl
 }
 
 type DeviceHelloPayload struct {
-	Name          string                   `json:"name"`
-	Hostname      string                   `json:"hostname"`
-	OS            string                   `json:"os"`
-	Location      string                   `json:"location"`
-	InstalledClis []string                 `json:"installedClis"`
-	Directories   []domain.DeviceDirectory `json:"directories"`
+	Name            string                   `json:"name"`
+	Hostname        string                   `json:"hostname"`
+	OS              string                   `json:"os"`
+	Location        string                   `json:"location"`
+	InstalledClis   []string                 `json:"installedClis"`
+	InstalledModels map[string][]string      `json:"installedModels,omitempty"`
+	Directories     []domain.DeviceDirectory `json:"directories"`
 }
 
 type DispatchJobPayload struct {

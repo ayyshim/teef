@@ -6,16 +6,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 var ErrPathOutsideSandbox = errors.New("path is outside allowed shared directories")
 
 // Sandbox enforces strict directory allowlisting with symlink resolution.
 type Sandbox struct {
+	mu    sync.RWMutex
 	roots []string
 }
 
 func NewSandbox(allowedDirs []string) (*Sandbox, error) {
+	sb := &Sandbox{}
+	sb.SetRoots(allowedDirs)
+	return sb, nil
+}
+
+func (s *Sandbox) SetRoots(allowedDirs []string) {
 	roots := make([]string, 0, len(allowedDirs))
 	for _, d := range allowedDirs {
 		expanded := expandHome(d)
@@ -28,7 +36,9 @@ func NewSandbox(allowedDirs []string) (*Sandbox, error) {
 		}
 		roots = append(roots, filepath.Clean(abs))
 	}
-	return &Sandbox{roots: roots}, nil
+	s.mu.Lock()
+	s.roots = roots
+	s.mu.Unlock()
 }
 
 func expandHome(p string) string {
@@ -45,7 +55,10 @@ func expandHome(p string) string {
 
 // Validate canonicalizes targetPath via filepath.EvalSymlinks and rejects any escape outside shared roots.
 func (s *Sandbox) Validate(targetPath string) (string, error) {
-	if len(s.roots) == 0 {
+	s.mu.RLock()
+	roots := append([]string(nil), s.roots...)
+	s.mu.RUnlock()
+	if len(roots) == 0 {
 		return "", ErrPathOutsideSandbox
 	}
 	expanded := expandHome(strings.TrimSpace(targetPath))
@@ -57,7 +70,7 @@ func (s *Sandbox) Validate(targetPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, root := range s.roots {
+	for _, root := range roots {
 		rel, err := filepath.Rel(root, canonical)
 		if err != nil {
 			continue

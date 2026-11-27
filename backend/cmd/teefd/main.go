@@ -146,7 +146,8 @@ func cmdPair(args []string) {
 	name := fs.String("name", "", "Friendly device name")
 	location := fs.String("location", "Local Machine", "Device location label")
 	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
-	if !parseFlags(fs, args, "Usage: teefd pair --hub <url> --token <code> [flags]\n\nPair this device with a Teef Hub using a one-time pairing code.") {
+	noStart := fs.Bool("no-start", false, "Save credentials without automatically starting the background daemon")
+	if !parseFlags(fs, args, "Usage: teefd pair --hub <url> --token <code> [flags]\n\nPair this device with a Teef Hub using a one-time pairing code (automatically starts teefd unless --no-start).") {
 		return
 	}
 
@@ -206,6 +207,20 @@ func cmdPair(args []string) {
 	fmt.Printf("Paired device %q (id=%s) with %s\n", cfg.DeviceName, cfg.DeviceID, cfg.HubURL)
 	fmt.Printf("Detected CLIs: %s\n", strings.Join(clis, ", "))
 	fmt.Printf("Credentials saved with 0600 permissions to %s\n", *cfgPath)
+
+	if !*noStart {
+		pidFile, logFile := daemonProcPaths(*cfgPath)
+		if _, running := proc.IsRunning(pidFile); running {
+			_, _ = proc.Stop(pidFile)
+		}
+		childArgs := []string{"start", "--foreground", "--config", *cfgPath}
+		pid, err := proc.SpawnDetached(pidFile, logFile, childArgs)
+		if err != nil {
+			log.Printf("[teefd] paired successfully, but failed to auto-start daemon: %v (run `teefd start`)", err)
+			return
+		}
+		fmt.Printf("teefd daemon started automatically (pid=%d, logs=%s)\n", pid, logFile)
+	}
 }
 
 func cmdShare(args []string) {
@@ -256,7 +271,8 @@ func cmdShare(args []string) {
 	if err := daemon.SaveConfig(*cfgPath, cfg); err != nil {
 		log.Fatalf("[teefd] save config: %v", err)
 	}
-	fmt.Printf("Shared folder %s (%s). Restart or wait for heartbeat to sync with Hub.\n", abs, repoName)
+	notifyRunningDaemon(*cfgPath)
+	fmt.Printf("Shared folder %s (%s).\n", abs, repoName)
 }
 
 func cmdUnshare(args []string) {
@@ -295,6 +311,7 @@ func cmdUnshare(args []string) {
 	if err := daemon.SaveConfig(*cfgPath, cfg); err != nil {
 		log.Fatalf("[teefd] save config: %v", err)
 	}
+	notifyRunningDaemon(*cfgPath)
 	fmt.Printf("Unshared folder %s\n", abs)
 }
 
@@ -333,13 +350,15 @@ func cmdStart(args []string) {
 	defer proc.RemovePID(pidFile)
 
 	adapters := daemon.BuiltinAdapters(daemon.LoadCustomAdapters(""))
-	tunnel, err := daemon.NewTunnel(cfg, adapters)
+	tunnel, err := daemon.NewTunnel(cfg, *cfgPath, adapters)
 	if err != nil {
 		log.Fatalf("[teefd] init tunnel: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	watchReloadSignal(ctx, tunnel.ReloadConfig)
 
 	log.Printf("[teefd] %s starting for %s (hub=%s, sharedDirs=%d)", version.Summary("teefd"), cfg.DeviceName, cfg.HubURL, len(cfg.SharedDirs))
 	if err := tunnel.Run(ctx); err != nil {

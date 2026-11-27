@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +17,12 @@ import (
 )
 
 type Tunnel struct {
+	cfgMu    sync.RWMutex
 	cfg      *Config
+	cfgPath  string
+	lastMod  time.Time
+	models   map[string][]string
+	sandbox  *Sandbox
 	adapters []CLIAdapter
 	runner   *Runner
 
@@ -24,7 +30,7 @@ type Tunnel struct {
 	conn    *websocket.Conn
 }
 
-func NewTunnel(cfg *Config, adapters []CLIAdapter) (*Tunnel, error) {
+func NewTunnel(cfg *Config, cfgPath string, adapters []CLIAdapter) (*Tunnel, error) {
 	roots := make([]string, 0, len(cfg.SharedDirs))
 	for _, d := range cfg.SharedDirs {
 		roots = append(roots, d.Path)
@@ -33,9 +39,49 @@ func NewTunnel(cfg *Config, adapters []CLIAdapter) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tunnel{cfg: cfg, adapters: adapters}
+	var mod time.Time
+	if cfgPath != "" {
+		if info, err := os.Stat(cfgPath); err == nil {
+			mod = info.ModTime()
+		}
+	}
+	t := &Tunnel{
+		cfg:      cfg,
+		cfgPath:  cfgPath,
+		lastMod:  mod,
+		sandbox:  sb,
+		adapters: adapters,
+	}
 	t.runner = NewRunner(cfg.DeviceID, sb, adapters, t.sendFrame)
 	return t, nil
+}
+
+// ReloadConfig reloads device.json from disk, updates sandbox roots, and pushes an immediate heartbeat.
+func (t *Tunnel) ReloadConfig() {
+	if t.cfgPath == "" {
+		return
+	}
+	next, err := LoadConfig(t.cfgPath)
+	if err != nil {
+		return
+	}
+	var mod time.Time
+	if info, err := os.Stat(t.cfgPath); err == nil {
+		mod = info.ModTime()
+	}
+	roots := make([]string, 0, len(next.SharedDirs))
+	for _, d := range next.SharedDirs {
+		roots = append(roots, d.Path)
+	}
+	t.sandbox.SetRoots(roots)
+
+	t.cfgMu.Lock()
+	t.cfg = next
+	t.lastMod = mod
+	t.cfgMu.Unlock()
+
+	log.Printf("[teefd] reloaded config (%d shared folder(s)) — syncing with Hub", len(next.SharedDirs))
+	t.sendHello(protocol.FrameDeviceHeartbeat)
 }
 
 func (t *Tunnel) sendFrame(frame protocol.DeviceFrame) {
@@ -48,6 +94,21 @@ func (t *Tunnel) sendFrame(frame protocol.DeviceFrame) {
 	if err := t.conn.WriteJSON(frame); err != nil {
 		log.Printf("[teefd] write frame error: %v", err)
 	}
+}
+
+func (t *Tunnel) closeGracefully() {
+	t.writeMu.Lock()
+	c := t.conn
+	t.conn = nil
+	if c != nil {
+		_ = c.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "teefd stopping"),
+			time.Now().Add(2*time.Second),
+		)
+		_ = c.Close()
+	}
+	t.writeMu.Unlock()
 }
 
 func hubWSURL(hubHTTP string) (string, error) {
@@ -67,21 +128,40 @@ func hubWSURL(hubHTTP string) (string, error) {
 
 // Run maintains a persistent auto-reconnecting tunnel to the Teef Hub.
 func (t *Tunnel) Run(ctx context.Context) error {
-	wsEndpoint, err := hubWSURL(t.cfg.HubURL)
+	t.cfgMu.RLock()
+	hubURL := t.cfg.HubURL
+	t.cfgMu.RUnlock()
+
+	wsEndpoint, err := hubWSURL(hubURL)
 	if err != nil {
 		return fmt.Errorf("invalid hub url: %w", err)
 	}
-	backoff := time.Second
 
+	// Probe installed CLI models once in the background and push when ready
+	go func() {
+		detected := DetectInstalledModels(ctx, t.adapters)
+		if len(detected) > 0 {
+			t.cfgMu.Lock()
+			t.models = detected
+			t.cfgMu.Unlock()
+			t.sendHello(protocol.FrameDeviceHeartbeat)
+		}
+	}()
+
+	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			t.runner.CancelAll("daemon shutdown")
 			return nil
 		}
+		connectedAt := time.Now()
 		err := t.connectAndServe(ctx, wsEndpoint)
 		if ctx.Err() != nil {
 			t.runner.CancelAll("daemon shutdown")
 			return nil
+		}
+		if time.Since(connectedAt) > 10*time.Second {
+			backoff = time.Second
 		}
 		log.Printf("[teefd] tunnel disconnected (%v); reconnecting in %v...", err, backoff)
 		select {
@@ -97,8 +177,14 @@ func (t *Tunnel) Run(ctx context.Context) error {
 }
 
 func (t *Tunnel) connectAndServe(ctx context.Context, wsEndpoint string) error {
+	t.cfgMu.RLock()
+	token := t.cfg.DeviceToken
+	devName := t.cfg.DeviceName
+	devID := t.cfg.DeviceID
+	t.cfgMu.RUnlock()
+
 	headers := http.Header{}
-	headers.Set("Authorization", "Bearer "+t.cfg.DeviceToken)
+	headers.Set("Authorization", "Bearer "+token)
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsEndpoint, headers)
 	if err != nil {
 		return err
@@ -107,29 +193,28 @@ func (t *Tunnel) connectAndServe(ctx context.Context, wsEndpoint string) error {
 	t.writeMu.Lock()
 	t.conn = conn
 	t.writeMu.Unlock()
-	defer func() {
-		t.writeMu.Lock()
-		t.conn = nil
-		t.writeMu.Unlock()
-		_ = conn.Close()
-	}()
+	defer t.closeGracefully()
 
-	log.Printf("[teefd] connected to Hub at %s as %s (%s)", wsEndpoint, t.cfg.DeviceName, t.cfg.DeviceID)
+	log.Printf("[teefd] connected to Hub at %s as %s (%s)", wsEndpoint, devName, devID)
 	t.sendHello(protocol.FrameDeviceHello)
 
 	hbDone := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(60 * time.Second)
-		defer ticker.Stop()
+		hbTicker := time.NewTicker(30 * time.Second)
+		cfgTicker := time.NewTicker(1500 * time.Millisecond)
+		defer hbTicker.Stop()
+		defer cfgTicker.Stop()
 		for {
 			select {
 			case <-hbDone:
 				return
 			case <-ctx.Done():
-				_ = conn.Close()
+				t.closeGracefully()
 				return
-			case <-ticker.C:
+			case <-hbTicker.C:
 				t.sendHello(protocol.FrameDeviceHeartbeat)
+			case <-cfgTicker.C:
+				t.checkConfigModified()
 			}
 		}
 	}()
@@ -148,17 +233,39 @@ func (t *Tunnel) connectAndServe(ctx context.Context, wsEndpoint string) error {
 	}
 }
 
+func (t *Tunnel) checkConfigModified() {
+	if t.cfgPath == "" {
+		return
+	}
+	info, err := os.Stat(t.cfgPath)
+	if err != nil {
+		return
+	}
+	t.cfgMu.RLock()
+	prev := t.lastMod
+	t.cfgMu.RUnlock()
+	if info.ModTime().After(prev) {
+		t.ReloadConfig()
+	}
+}
+
 func (t *Tunnel) sendHello(frameType string) {
 	clis := DetectInstalledCLIs(t.adapters)
+	t.cfgMu.RLock()
+	cfg := t.cfg
+	models := t.models
+	t.cfgMu.RUnlock()
+
 	hello := protocol.DeviceHelloPayload{
-		Name:          t.cfg.DeviceName,
-		Hostname:      t.cfg.Hostname,
-		OS:            t.cfg.OS,
-		Location:      t.cfg.Location,
-		InstalledClis: clis,
-		Directories:   t.cfg.SharedDirs,
+		Name:            cfg.DeviceName,
+		Hostname:        cfg.Hostname,
+		OS:              cfg.OS,
+		Location:        cfg.Location,
+		InstalledClis:   clis,
+		InstalledModels: models,
+		Directories:     cfg.SharedDirs,
 	}
-	f, err := protocol.NewDeviceFrame(frameType, t.cfg.DeviceID, "", "", "", hello)
+	f, err := protocol.NewDeviceFrame(frameType, cfg.DeviceID, "", "", "", hello)
 	if err == nil {
 		t.sendFrame(f)
 	}
