@@ -180,6 +180,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const [addingDirFor, setAddingDirFor] = useState<string | null>(null);
   const [newDirPath, setNewDirPath] = useState('');
   const [newDirStack, setNewDirStack] = useState('Briefs · Notes · Drafts');
+  const [copiedShareCmdFor, setCopiedShareCmdFor] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -1995,7 +1996,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E2D9] dark:border-[#283040] text-xs text-[#14171F] dark:text-[#F1F4F9] hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] cursor-pointer"
                         >
                           <FolderPlus className="w-3.5 h-3.5" />
-                          Add Folder
+                          {simMode ? 'Add Folder' : 'Share Folder'}
                         </button>
                         {simMode && (
                           <button
@@ -2019,46 +2020,84 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     </div>
 
                     {addingDirFor === dev.id && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (!newDirPath.trim()) return;
-                          const folderName =
-                            newDirPath.trim().split('/').filter(Boolean).pop() || 'folder';
-                          onAddDeviceDirectory(dev.id, {
-                            path: newDirPath.trim(),
-                            repoName: folderName,
-                            branch: 'active',
-                            stack: newDirStack.trim() || 'Workspace Files',
-                          });
-                          setNewDirPath('');
-                          setAddingDirFor(null);
-                        }}
-                        className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-[#FAF9F6] dark:bg-[#10141D]"
-                      >
-                        <input
-                          required
-                          value={newDirPath}
-                          onChange={(e) => setNewDirPath(e.target.value)}
-                          placeholder="Folder path (e.g. ~/research/thesis-drafts)"
-                          className="flex-1 min-w-[180px] text-xs font-mono px-2.5 py-1.5 rounded-md bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                        />
-                        <input
-                          value={newDirStack}
-                          onChange={(e) => setNewDirStack(e.target.value)}
-                          placeholder="Contents summary"
-                          className="w-48 text-xs px-2.5 py-1.5 rounded-md bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                        />
-                        <button
-                          type="submit"
-                          className="px-3 py-1.5 rounded-md bg-[#E05A47] text-white text-xs font-medium cursor-pointer"
+                      simMode ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!newDirPath.trim()) return;
+                            const folderName =
+                              newDirPath.trim().split('/').filter(Boolean).pop() || 'folder';
+                            onAddDeviceDirectory(dev.id, {
+                              path: newDirPath.trim(),
+                              repoName: folderName,
+                              branch: 'active',
+                              stack: newDirStack.trim() || 'Workspace Files',
+                            });
+                            setNewDirPath('');
+                            setAddingDirFor(null);
+                          }}
+                          className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-[#FAF9F6] dark:bg-[#10141D]"
                         >
-                          Index Folder
-                        </button>
-                      </form>
+                          <input
+                            required
+                            value={newDirPath}
+                            onChange={(e) => setNewDirPath(e.target.value)}
+                            placeholder="Folder path (e.g. ~/research/thesis-drafts)"
+                            className="flex-1 min-w-[180px] text-xs font-mono px-2.5 py-1.5 rounded-md bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                          />
+                          <input
+                            value={newDirStack}
+                            onChange={(e) => setNewDirStack(e.target.value)}
+                            placeholder="Contents summary"
+                            className="w-48 text-xs px-2.5 py-1.5 rounded-md bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                          />
+                          <button
+                            type="submit"
+                            className="px-3 py-1.5 rounded-md bg-[#E05A47] text-white text-xs font-medium cursor-pointer"
+                          >
+                            Index Folder
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="p-3 rounded-lg bg-[#FAF9F6] dark:bg-[#10141D] border border-[#ECEAE3] dark:border-[#232A38] space-y-2">
+                          <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
+                            For sandbox security, folders must be authorized locally on <span className="font-mono text-[#14171F] dark:text-[#F1F4F9]">{dev.name}</span>. Run this command on that machine and it will sync here live:
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              value={newDirPath}
+                              onChange={(e) => setNewDirPath(e.target.value)}
+                              placeholder="/path/to/your/project (or .)"
+                              className="flex-1 min-w-[180px] text-xs font-mono px-2.5 py-1.5 rounded-md bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#E05A47]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const target = newDirPath.trim() || '.';
+                                const cmd = `teefd share ${target.includes(' ') ? `"${target}"` : target}`;
+                                navigator.clipboard?.writeText(cmd);
+                                setCopiedShareCmdFor(dev.id);
+                                window.setTimeout(() => setCopiedShareCmdFor(null), 2000);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#E05A47] hover:bg-[#C94937] text-white text-xs font-medium cursor-pointer shrink-0"
+                            >
+                              <Copy className="w-3 h-3" />
+                              {copiedShareCmdFor === dev.id ? 'Copied command!' : 'Copy `teefd share`'}
+                            </button>
+                          </div>
+                          <div className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] font-mono text-[11px] text-[#14171F] dark:text-[#F1F4F9] truncate">
+                            teefd share {(newDirPath.trim() || '/path/to/folder').includes(' ') ? `"${newDirPath.trim()}"` : newDirPath.trim() || '/path/to/folder'}
+                          </div>
+                        </div>
+                      )
                     )}
 
                     {/* Folders List */}
+                    {dev.directories.length === 0 ? (
+                      <div className="px-3 py-2.5 rounded-lg border border-dashed border-[#D8D4C9] dark:border-[#283040] text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
+                        No shared folders yet. Run <code className="font-mono text-[#14171F] dark:text-[#F1F4F9]">teefd share &lt;path&gt;</code> on {dev.name} to authorize a folder in its local sandbox — it will appear here automatically.
+                      </div>
+                    ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       {dev.directories.map((dir) => {
                         const mounted = isMounted(dev.id, dir.id);
@@ -2095,6 +2134,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         );
                       })}
                     </div>
+                    )}
                   </div>
                 ))}
               </div>
