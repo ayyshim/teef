@@ -519,12 +519,12 @@ export const StudioModal: React.FC<StudioModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-6">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-6">
           {/* ================= TAB 1: TEAMS & CUSTOM MEMBERS ================= */}
           {tab === 'teams' && (
-            <div className="grid grid-cols-1 lg:grid-cols-[310px_1fr] gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] gap-6">
               {/* Left: Teams List */}
-              <div className="space-y-3">
+              <div className="space-y-3 min-w-0">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9]">
                     Your Teams
@@ -580,18 +580,23 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         {/* Compact member preview */}
                         <div className="mt-2.5 space-y-1.5">
                           {team.members.slice(0, 4).map((m) => (
-                            <div key={m.id} className="flex items-center justify-between text-[11px] gap-2">
-                              <span className="flex items-center gap-1.5 truncate text-[#2D3340] dark:text-[#CBD5E1]">
+                            <div key={m.id} className="flex items-center justify-between text-[11px] gap-2 min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[#2D3340] dark:text-[#CBD5E1]">
                                 <MemberAvatar
                                   name={m.name}
                                   avatarUrl={m.avatarUrl}
                                   monogram={m.monogram}
                                   accentHex={m.accentHex}
-                                  className="w-4 h-4 rounded-full"
+                                  className="w-4 h-4 rounded-full shrink-0"
                                 />
-                                <span className="font-medium">{m.name}</span> · {m.role}
-                              </span>
-                              <span className="font-mono text-[10px] text-[#8D93A0] shrink-0">
+                                <span className="truncate">
+                                  <span className="font-medium">{m.name}</span> · {m.role}
+                                </span>
+                              </div>
+                              <span
+                                title={`${m.model || m.cliRuntime} · ${m.effortLevel}`}
+                                className="font-mono text-[10px] text-[#8D93A0] shrink-0 max-w-[115px] truncate"
+                              >
                                 {m.model || m.cliRuntime.split(' ')[0]} · {m.effortLevel}
                               </span>
                             </div>
@@ -638,7 +643,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
               </div>
 
               {/* Right: Team Builder & Inline Member Composer */}
-              <div className="rounded-xl border border-[#E5E2D9] dark:border-[#283040] bg-[#FAF9F6] dark:bg-[#10141D] p-5">
+              <div className="min-w-0 rounded-xl border border-[#E5E2D9] dark:border-[#283040] bg-[#FAF9F6] dark:bg-[#10141D] p-5">
                 {editingTeamId === null ? (
                   <div className="h-full min-h-[420px] flex flex-col items-center justify-center text-center px-6 space-y-3">
                     <Users className="w-8 h-8 text-[#8D93A0]" />
@@ -808,7 +813,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                       {editingMemberId !== null && (
                         <form
                           onSubmit={handleSaveMemberIntoTeam}
-                          className="p-4 rounded-xl bg-white dark:bg-[#171B24] border-2 border-[#E05A47]/60 space-y-4"
+                          className="p-4 rounded-xl bg-white dark:bg-[#171B24] border-2 border-[#E05A47]/60 space-y-4 min-w-0"
                         >
                           <div className="flex items-center justify-between">
                             <span className="font-display text-xs font-semibold text-[#14171F] dark:text-[#F1F4F9]">
@@ -823,16 +828,16 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             </button>
                           </div>
 
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
                             <MemberAvatar
                               name={memName || 'New Member'}
                               monogram={memMonogram}
                               accentHex={memAccent}
-                              className="w-11 h-11 rounded-xl border border-[#E5E2D9] dark:border-[#283040]"
+                              className="w-11 h-11 rounded-xl border border-[#E5E2D9] dark:border-[#283040] shrink-0"
                               title="Generated by dicebear-go (rings)"
                             />
-                            <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                              <div>
+                            <div className="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div className="min-w-0">
                                 <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                   Member Name
                                 </label>
@@ -849,7 +854,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                   className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
                                 />
                               </div>
-                              <div className="sm:col-span-2">
+                              <div className="sm:col-span-2 min-w-0">
                                 <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                   Custom Role in Team (can be anything)
                                 </label>
@@ -866,7 +871,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
                           {/* CLI Agent, AI Model & Effort Level */}
                           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                            <div>
+                            <div className="min-w-0">
                               <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                 Agentic CLI Runtime
                               </label>
@@ -891,13 +896,13 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                               </select>
                             </div>
 
-                            <div>
-                              <div className="flex items-center justify-between mb-1">
-                                <label className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                            <div className="min-w-0">
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <label className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] truncate">
                                   AI Agent Model
                                 </label>
                                 {activeModelInfo.fromDevice && (
-                                  <span className="text-[10px] font-mono text-[#16A34A] dark:text-[#4ADE80]">
+                                  <span className="text-[10px] font-mono text-[#16A34A] dark:text-[#4ADE80] shrink-0">
                                     live from device
                                   </span>
                                 )}
@@ -948,7 +953,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                               )}
                             </div>
 
-                            <div>
+                            <div className="min-w-0">
                               <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                 Effort Level
                               </label>
@@ -1037,7 +1042,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                       key={p.id}
                                       type="button"
                                       onClick={() => setMemPersonaId(selected ? '' : p.id)}
-                                      className={`text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                                      className={`min-w-0 text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
                                         selected
                                           ? 'bg-[#E05A47]/10 border-[#E05A47] text-[#14171F] dark:text-[#F1F4F9]'
                                           : 'bg-[#F7F6F3] dark:bg-[#0F1218] border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
@@ -1112,7 +1117,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                             : [...prev, sk.id]
                                         )
                                       }
-                                      className={`text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                                      className={`min-w-0 text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
                                         checked
                                           ? 'bg-[#E05A47]/10 border-[#E05A47] text-[#14171F] dark:text-[#F1F4F9]'
                                           : 'bg-[#F7F6F3] dark:bg-[#0F1218] border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
@@ -1132,7 +1137,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
                           {/* Device, Autonomy & Accent */}
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div>
+                            <div className="min-w-0">
                               <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                 Preferred Client Device
                               </label>
@@ -1150,7 +1155,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                               </select>
                             </div>
 
-                            <div>
+                            <div className="min-w-0">
                               <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                 Approval Gate Policy
                               </label>
@@ -1165,11 +1170,11 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                               </select>
                             </div>
 
-                            <div>
+                            <div className="min-w-0">
                               <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
                                 Accent &amp; Monogram
                               </label>
-                              <div className="flex items-center gap-1.5 pt-1">
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                 <input
                                   value={memMonogram}
                                   maxLength={2}
@@ -1224,27 +1229,27 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             return (
                               <div
                                 key={member.id}
-                                className="p-3 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] flex items-start justify-between gap-3"
+                                className="p-3 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] flex items-start justify-between gap-3 min-w-0"
                               >
-                                <div className="flex items-start gap-3 min-w-0">
+                                <div className="flex items-start gap-3 min-w-0 flex-1">
                                   <MemberAvatar
                                     name={member.name}
                                     avatarUrl={member.avatarUrl}
                                     monogram={member.monogram}
                                     accentHex={member.accentHex}
-                                    className="w-8 h-8 rounded-lg mt-0.5"
+                                    className="w-8 h-8 rounded-lg mt-0.5 shrink-0"
                                   />
-                                  <div className="min-w-0">
+                                  <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                                       <span className="font-semibold text-[#14171F] dark:text-[#F1F4F9]">
                                         {member.name}
                                       </span>
                                       <span className="text-[#8D93A0]">·</span>
-                                      <span className="text-[#5B6270] dark:text-[#94A0B8]">
+                                      <span className="text-[#5B6270] dark:text-[#94A0B8] break-words">
                                         {member.role}
                                       </span>
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#5B6270] dark:text-[#94A0B8] mt-1">
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-[#5B6270] dark:text-[#94A0B8] mt-1">
                                       <span className="inline-flex items-center gap-1 text-[#14171F] dark:text-[#E2E8F0]">
                                         <Terminal className="w-3 h-3 text-[#E05A47]" />
                                         {member.cliRuntime}
@@ -1252,7 +1257,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                       {member.model && (
                                         <>
                                           <span>·</span>
-                                          <span className="text-[#2563EB] dark:text-[#60A5FA]">
+                                          <span className="text-[#2563EB] dark:text-[#60A5FA] break-all">
                                             {member.model}
                                           </span>
                                         </>
@@ -1270,7 +1275,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                       )}
                                     </div>
                                     {attachedSkills.length > 0 && (
-                                      <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] mt-1 truncate">
+                                      <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] mt-1 leading-relaxed break-words">
                                         Skills: {attachedSkills.join(' · ')}
                                       </div>
                                     )}
@@ -1565,7 +1570,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     {visiblePersonas.map((p) => (
                       <div
                         key={p.id}
-                        className="p-4 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] flex flex-col justify-between gap-3"
+                        className="min-w-0 p-4 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] flex flex-col justify-between gap-3"
                       >
                         <div>
                           <div className="flex items-start justify-between gap-2">
@@ -1700,7 +1705,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                     {visibleSkills.map((sk) => (
                       <div
                         key={sk.id}
-                        className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
+                        className={`min-w-0 p-4 rounded-xl border flex flex-col justify-between gap-3 ${
                           sk.enabled
                             ? 'bg-white dark:bg-[#171B24] border-[#E5E2D9] dark:border-[#283040]'
                             : 'bg-[#FAF9F6] dark:bg-[#11151E] border-[#ECEAE3] dark:border-[#1E2430] opacity-65'
@@ -2060,7 +2065,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         return (
                           <div
                             key={dir.id}
-                            className={`px-3 py-2.5 rounded-lg border flex items-center justify-between gap-3 ${
+                            className={`min-w-0 px-3 py-2.5 rounded-lg border flex items-center justify-between gap-3 ${
                               mounted
                                 ? 'bg-[#16A34A]/6 border-[#16A34A]/45'
                                 : 'bg-[#FAF9F6] dark:bg-[#10141D] border-[#ECEAE3] dark:border-[#232A38]'
