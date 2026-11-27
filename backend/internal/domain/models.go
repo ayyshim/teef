@@ -193,6 +193,7 @@ type CanvasNode struct {
 	EquippedSkillIDs []string       `json:"equippedSkillIds,omitempty"`
 	Summary          string         `json:"summary,omitempty"`
 	ElapsedSeconds   int            `json:"elapsedSeconds,omitempty"`
+	EstimatedSeconds int            `json:"estimatedSeconds,omitempty"`
 	Steps            []AgentStep    `json:"steps,omitempty"`
 	Logs             []string       `json:"logs,omitempty"`
 	TerminalLines    []TerminalLine `json:"terminalLines,omitempty"`

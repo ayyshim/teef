@@ -1,5 +1,5 @@
 import React from 'react';
-import { Archive, CheckCircle2, GitBranch, Layers, MessageSquare } from 'lucide-react';
+import { Archive, CheckCircle2, Clock, GitBranch, Layers, MessageSquare } from 'lucide-react';
 import { GoalNode } from '../../types/board';
 
 interface GoalNodeViewProps {
@@ -43,9 +43,14 @@ export const GoalNodeView: React.FC<GoalNodeViewProps> = ({
               {statusMeta.label}
             </span>
           </div>
-          {node.status === 'complete' && (
+          {node.status === 'complete' ? (
             <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-[#4ADE80] shrink-0" />
-          )}
+          ) : node.estimatedSeconds && node.estimatedSeconds > 0 ? (
+            <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[#5B6270] dark:text-[#94A0B8] shrink-0">
+              <Clock className="w-3 h-3" />
+              ~{Math.max(1, Math.round(node.estimatedSeconds / 60))}m
+            </span>
+          ) : null}
         </div>
 
         <div className="space-y-1.5 flex-1 overflow-hidden">

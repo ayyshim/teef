@@ -22,6 +22,21 @@ interface AgentNodeViewProps {
   onInspectPod: () => void;
 }
 
+function formatEstimate(estimatedSeconds?: number, elapsedSeconds = 0, status?: AgentStatus): string {
+  if (!estimatedSeconds || estimatedSeconds <= 0 || status === 'done' || status === 'approved') {
+    return '';
+  }
+  const remaining = Math.max(0, estimatedSeconds - elapsedSeconds);
+  const mins = Math.max(1, Math.round((remaining > 0 ? remaining : estimatedSeconds) / 60));
+  if (elapsedSeconds > 0 && remaining > 0) {
+    return ` · ~${mins}m left`;
+  }
+  if (elapsedSeconds >= estimatedSeconds) {
+    return ` · est ${Math.max(1, Math.round(estimatedSeconds / 60))}m`;
+  }
+  return ` · est ~${mins}m`;
+}
+
 function formatDuration(seconds: number, status: AgentStatus): string {
   if (seconds <= 0) {
     if (status === 'running' || status === 'revising') return 'Starting…';
@@ -117,17 +132,16 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
 
   return (
     <div
-      className={`h-full w-full rounded-xl bg-white dark:bg-[#171B24] border flex flex-col justify-between p-4 shadow-[0_2px_10px_rgba(15,18,24,0.05)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] transition-colors duration-150 ${
-        selected
-          ? 'border-[#E05A47] ring-2 ring-[#E05A47]/20'
-          : node.status === 'error'
-            ? 'border-[#DC2626]/80 dark:border-[#EF4444]/75 ring-1 ring-[#DC2626]/15'
-            : node.status === 'stuck'
-              ? 'border-[#EA580C]/80 dark:border-[#FB923C]/70 ring-1 ring-[#EA580C]/15'
-              : node.status === 'needs_you'
-                ? 'border-[#D97706]/70 dark:border-[#F59E0B]/60'
-                : 'border-[#E5E2D9] dark:border-[#283040]'
-      }`}
+      className={`h-full w-full rounded-xl bg-white dark:bg-[#171B24] border flex flex-col justify-between p-4 shadow-[0_2px_10px_rgba(15,18,24,0.05)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] transition-colors duration-150 ${selected
+        ? 'border-[#E05A47] ring-2 ring-[#E05A47]/20'
+        : node.status === 'error'
+          ? 'border-[#DC2626]/80 dark:border-[#EF4444]/75 ring-1 ring-[#DC2626]/15'
+          : node.status === 'stuck'
+            ? 'border-[#EA580C]/80 dark:border-[#FB923C]/70 ring-1 ring-[#EA580C]/15'
+            : node.status === 'needs_you'
+              ? 'border-[#D97706]/70 dark:border-[#F59E0B]/60'
+              : 'border-[#E5E2D9] dark:border-[#283040]'
+        }`}
     >
       <div className="space-y-2 min-h-0 flex-1 flex flex-col">
         {/* Top Header Row — Member Name, Role & Status */}
@@ -228,22 +242,22 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
             <div className="flex items-center justify-between text-[11px] text-[#5B6270] dark:text-[#94A0B8] font-mono-tabular">
               <span>
                 Steps {doneCount}/{totalSteps} · {formatDuration(node.elapsedSeconds, node.status)}
+                {formatEstimate(node.estimatedSeconds, node.elapsedSeconds, node.status)}
               </span>
               <span>{progressPct}%</span>
             </div>
             <div className="h-1.5 w-full rounded-full bg-[#ECEAE3] dark:bg-[#232A38] overflow-hidden">
               <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  node.status === 'error'
-                    ? 'bg-[#DC2626]'
-                    : node.status === 'stuck'
-                      ? 'bg-[#EA580C]'
-                      : node.status === 'needs_you'
-                        ? 'bg-[#D97706]'
-                        : node.status === 'done'
-                          ? 'bg-[#16A34A]'
-                          : 'bg-[#2563EB]'
-                }`}
+                className={`h-full rounded-full transition-all duration-300 ${node.status === 'error'
+                  ? 'bg-[#DC2626]'
+                  : node.status === 'stuck'
+                    ? 'bg-[#EA580C]'
+                    : node.status === 'needs_you'
+                      ? 'bg-[#D97706]'
+                      : node.status === 'done'
+                        ? 'bg-[#16A34A]'
+                        : 'bg-[#2563EB]'
+                  }`}
                 style={{ width: `${progressPct}%` }}
               />
             </div>
@@ -252,11 +266,10 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
               {node.steps.slice(0, 3).map((step) => (
                 <li key={step.id} className="flex items-center gap-2 text-xs">
                   <span
-                    className={`w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 ${
-                      step.done
-                        ? 'bg-[#16A34A] border-[#16A34A] text-white'
-                        : 'border-[#CBC7BC] dark:border-[#394256]'
-                    }`}
+                    className={`w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 ${step.done
+                      ? 'bg-[#16A34A] border-[#16A34A] text-white'
+                      : 'border-[#CBC7BC] dark:border-[#394256]'
+                      }`}
                   >
                     {step.done && (
                       <svg width="9" height="9" viewBox="0 0 12 12" fill="none">
@@ -271,11 +284,10 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
                     )}
                   </span>
                   <span
-                    className={`truncate ${
-                      step.done
-                        ? 'line-through text-[#8D93A0] dark:text-[#636F85]'
-                        : 'text-[#2D3340] dark:text-[#D5DCE8]'
-                    }`}
+                    className={`truncate ${step.done
+                      ? 'line-through text-[#8D93A0] dark:text-[#636F85]'
+                      : 'text-[#2D3340] dark:text-[#D5DCE8]'
+                      }`}
                   >
                     {step.label}
                   </span>

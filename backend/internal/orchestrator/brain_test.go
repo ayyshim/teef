@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
@@ -49,13 +50,15 @@ func TestParseAIDecisionAndApplyChatVsDispatch(t *testing.T) {
 		"action": "dispatch_goal",
 		"goal": {
 			"title": "API Rate Limiting",
+			"estimatedSeconds": 300,
 			"tasks": [{
 				"memberName": "Ada",
 				"title": "Add token-bucket middleware",
 				"prompt": "Implement per-IP token bucket rate limiting in server.go",
 				"deviceHandle": "ashimmac.local",
 				"workingDir": "/Users/odin/repo",
-				"steps": ["Add limiter package", "Wire HTTP middleware", "Add unit tests"]
+				"steps": ["Add limiter package", "Wire HTTP middleware", "Add unit tests"],
+				"estimatedSeconds": 240
 			}]
 		}
 	}`)
@@ -67,7 +70,28 @@ func TestParseAIDecisionAndApplyChatVsDispatch(t *testing.T) {
 	if pod.Persona != "Ada" || pod.Title != "Add token-bucket middleware" || len(pod.Steps) != 3 {
 		t.Fatalf("unexpected tailored pod: %+v", pod)
 	}
+	if pod.EstimatedSeconds != 240 {
+		t.Fatalf("expected pod EstimatedSeconds=240, got %d", pod.EstimatedSeconds)
+	}
 	if pod.DeviceID != "dev-1" || pod.WorkingDir != "/Users/odin/repo" {
 		t.Fatalf("unexpected device routing: device=%q dir=%q", pod.DeviceID, pod.WorkingDir)
+	}
+
+	// 5. BuildOrchestratorPrompts includes elapsed time, estimates, progress %, and benchmarks
+	resDispatch.Board.Nodes = append(resDispatch.Board.Nodes, domain.CanvasNode{
+		ID: "agent-done", Type: "agent", Persona: "David", RoleLabel: "QA", Title: "Audit",
+		Status: "done", ElapsedSeconds: 135, EstimatedSeconds: 120,
+		Steps: []domain.AgentStep{{ID: "s1", Label: "Done", Done: true}},
+	})
+	_, userPrompt := BuildOrchestratorPrompts(domain.OrchestratorConfig{}, ThinkInput{
+		Board:    resDispatch.Board,
+		UserText: "how long will it take?",
+		Teams:    teams,
+		Devices:  devices,
+	})
+	for _, want := range []string{"elapsed=2m 15s", "est=4m 00s", "Completed Pod Timing Benchmarks", "Remaining steps:"} {
+		if !strings.Contains(userPrompt, want) {
+			t.Fatalf("expected prompt to include %q; got:\n%s", want, userPrompt)
+		}
 	}
 }

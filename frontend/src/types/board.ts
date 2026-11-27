@@ -160,6 +160,7 @@ export interface GoalNode extends BaseNode {
   title: string;
   prompt: string;
   status: GoalStatus;
+  estimatedSeconds?: number;
   spawnedTaskIds: string[];
   targetBranch: string;
 }
@@ -198,6 +199,7 @@ export interface AgentNode extends BaseNode {
   summary: string;
   status: AgentStatus;
   elapsedSeconds: number;
+  estimatedSeconds?: number;
   steps: AgentStep[];
   logs: string[];
   terminalLines?: TerminalLine[];

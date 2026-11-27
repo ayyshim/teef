@@ -41,17 +41,19 @@ type ThinkInput struct {
 }
 
 type AITaskPlan struct {
-	MemberName   string   `json:"memberName"`
-	Title        string   `json:"title"`
-	Prompt       string   `json:"prompt"`
-	DeviceHandle string   `json:"deviceHandle,omitempty"`
-	WorkingDir   string   `json:"workingDir,omitempty"`
-	Steps        []string `json:"steps,omitempty"`
+	MemberName       string   `json:"memberName"`
+	Title            string   `json:"title"`
+	Prompt           string   `json:"prompt"`
+	DeviceHandle     string   `json:"deviceHandle,omitempty"`
+	WorkingDir       string   `json:"workingDir,omitempty"`
+	Steps            []string `json:"steps,omitempty"`
+	EstimatedSeconds int      `json:"estimatedSeconds,omitempty"`
 }
 
 type AIGoalPlan struct {
-	Title string       `json:"title"`
-	Tasks []AITaskPlan `json:"tasks"`
+	Title            string       `json:"title"`
+	EstimatedSeconds int          `json:"estimatedSeconds,omitempty"`
+	Tasks            []AITaskPlan `json:"tasks"`
 }
 
 type AISteerPlan struct {
@@ -435,9 +437,12 @@ CRITICAL DECISION RULES:
    - Use "dispatch_goal" or "dispatch_task" ONLY when the Operator clearly asks to build, implement, fix, refactor, test, review/audit as a task, run, start, dispatch, or approves a plan you just proposed (e.g., "yes, go ahead", "dispatch it", "run that").
    - When dispatching, decompose smart, role-specific tasks tailored to the ACTUAL members in the Active Team roster, using real shared directories from the paired devices.
    - If the Operator is replying inside a thread (threadReply=true), answer in "chat" unless they explicitly ask to execute a command.
-3. BE CONCISE, DIRECT, AND INSIGHTFUL.
+3. BE CONCISE, DIRECT, AND INSIGHTFUL — AND ESTIMATE TIME FOR GOALS & TASKS.
    - Never fabricate file contents, diffs, or agent outputs that are not in the workspace context below.
    - If a needed team member or shared folder is missing, explain clearly what is missing and offer to add the member or share a folder.
+   - TIME ESTIMATION:
+     * When proposing a plan ("intentTag": "Plan") or dispatching ("dispatch_goal" / "dispatch_task"), ALWAYS include realistic "estimatedSeconds" per task (typically 60-180s for focused audits/docs/edits, 180-420s for multi-file features/refactors/tests, factoring in CLI model & effort) and total goal "estimatedSeconds" (parallel max + overhead, or sequential sum), and mention the ETA in your reply.
+     * When asked how long an active goal or task will take (ETA), ALWAYS provide a concrete, data-grounded remaining time range (e.g. "~1-3 min remaining") using each pod's elapsed time, initial estimate, steps done/total, files touched, recent terminal output, last activity time, and completed-pod timing benchmarks in the context below. Briefly state the basis (and flag if a pod is stuck, errored, or waiting on a gate).
 
 OUTPUT FORMAT:
 Return ONLY a single valid JSON object (no markdown fences or commentary outside the JSON) matching this schema:
@@ -447,6 +452,7 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
   "action": "chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | close_goal | disband_goal | disband_task | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky",
   "goal": {
     "title": "Short goal title (only for dispatch_goal)",
+    "estimatedSeconds": 240,
     "tasks": [
       {
         "memberName": "Exact member name from Active Team",
@@ -454,7 +460,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
         "prompt": "Detailed, actionable prompt referencing exact file paths",
         "deviceHandle": "optional paired device name",
         "workingDir": "optional shared folder path on that device",
-        "steps": ["Concrete step 1", "Concrete step 2", "Concrete step 3"]
+        "steps": ["Concrete step 1", "Concrete step 2", "Concrete step 3"],
+        "estimatedSeconds": 180
       }
     ]
   },
@@ -464,7 +471,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
     "prompt": "Detailed actionable prompt",
     "deviceHandle": "optional device name",
     "workingDir": "optional shared folder path",
-    "steps": ["Step 1", "Step 2"]
+    "steps": ["Step 1", "Step 2"],
+    "estimatedSeconds": 180
   },
   "steer": {
     "targetMembers": ["optional agent names; empty = all running"],
@@ -571,20 +579,101 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 			memories = append(memories, n)
 		}
 	}
-	user.WriteString("\nCANVAS STATE:\n")
+	user.WriteString("\nCANVAS STATE (CURRENT TIME: " + clockTime() + "):\n")
 	if len(goals) == 0 && len(agents) == 0 && len(diffs) == 0 {
 		user.WriteString("- Canvas is currently clean (no active goals, agent pods, or diffs).\n")
 	}
 	for _, g := range goals {
-		fmt.Fprintf(&user, "- Goal [%s]: %s (status=%s)\n", g.ID, g.Title, g.Status)
+		estPart := ""
+		if g.EstimatedSeconds > 0 {
+			estPart = fmt.Sprintf(", initialEst=%s", formatSecs(g.EstimatedSeconds))
+		}
+		fmt.Fprintf(&user, "- Goal [%s]: %s (status=%s, pods=%d%s)\n", g.ID, g.Title, g.Status, len(g.SpawnedTaskIDs), estPart)
 	}
+
+	var completedDurations []int
 	for _, a := range agents {
+		doneSteps := 0
+		var pendingLabels []string
+		for _, st := range a.Steps {
+			if st.Done {
+				doneSteps++
+			} else {
+				pendingLabels = append(pendingLabels, st.Label)
+			}
+		}
+		if (a.Status == "done" || a.Status == "approved") && a.ElapsedSeconds > 0 {
+			completedDurations = append(completedDurations, a.ElapsedSeconds)
+		}
 		lastLog := ""
 		if len(a.Logs) > 0 {
 			lastLog = a.Logs[len(a.Logs)-1]
 		}
-		fmt.Fprintf(&user, "- Agent Pod [%s]: %s (%s) — %q | status=%s | device=%s dir=%s | latest=%q\n",
-			a.ID, a.Persona, a.RoleLabel, a.Title, a.Status, a.DeviceName, a.WorkingDir, lastLog)
+		estStr := "none"
+		if a.EstimatedSeconds > 0 {
+			estStr = formatSecs(a.EstimatedSeconds)
+		}
+		pct := 0
+		if len(a.Steps) > 0 {
+			pct = (doneSteps * 100) / len(a.Steps)
+		}
+		fmt.Fprintf(&user, "- Agent Pod [%s]: %s (%s) — %q | status=%s | elapsed=%s | est=%s | steps=%d/%d (%d%%) | filesTouched=%d | cli=%s/%s/%s | device=%s dir=%s",
+			a.ID, a.Persona, a.RoleLabel, a.Title, a.Status,
+			formatSecs(a.ElapsedSeconds), estStr, doneSteps, len(a.Steps), pct,
+			a.FilesTouched, a.CliRuntime, a.Model, a.EffortLevel, a.DeviceName, a.WorkingDir)
+		if a.LastActivityAt != "" {
+			fmt.Fprintf(&user, " | lastActivity=%s", a.LastActivityAt)
+		}
+		if a.WaitingOn != "" {
+			fmt.Fprintf(&user, " | waitingOn=%q", a.WaitingOn)
+		}
+		if a.ErrorMessage != "" {
+			fmt.Fprintf(&user, " | error=%q", a.ErrorMessage)
+		}
+		if lastLog != "" {
+			fmt.Fprintf(&user, " | latest=%q", lastLog)
+		}
+		user.WriteString("\n")
+		if len(pendingLabels) > 0 && a.Status != "done" && a.Status != "approved" {
+			fmt.Fprintf(&user, "    Remaining steps: %s\n", strings.Join(pendingLabels, " -> "))
+		}
+		if len(a.TerminalLines) > 0 && a.Status != "done" && a.Status != "approved" {
+			start := len(a.TerminalLines) - 3
+			if start < 0 {
+				start = 0
+			}
+			var recent []string
+			for _, tl := range a.TerminalLines[start:] {
+				txt := tl.Text
+				if len(txt) > 120 {
+					txt = txt[:120] + "…"
+				}
+				recent = append(recent, fmt.Sprintf("[%s %s] %s", tl.Time, tl.Kind, txt))
+			}
+			fmt.Fprintf(&user, "    Recent CLI output: %s\n", strings.Join(recent, " | "))
+		}
+	}
+	for _, arch := range in.Board.ArchivedGoals {
+		for _, t := range arch.Tasks {
+			if t.ElapsedSeconds > 0 {
+				completedDurations = append(completedDurations, t.ElapsedSeconds)
+			}
+		}
+	}
+	if len(completedDurations) > 0 {
+		sum, minD, maxD := 0, completedDurations[0], completedDurations[0]
+		for _, d := range completedDurations {
+			sum += d
+			if d < minD {
+				minD = d
+			}
+			if d > maxD {
+				maxD = d
+			}
+		}
+		avg := sum / len(completedDurations)
+		fmt.Fprintf(&user, "- Completed Pod Timing Benchmarks (%d completed pods): avg=%s, min=%s, max=%s\n",
+			len(completedDurations), formatSecs(avg), formatSecs(minD), formatSecs(maxD))
 	}
 	for _, d := range diffs {
 		fmt.Fprintf(&user, "- Diff [%s]: %s by %s (status=%s) — %s\n", d.ID, d.FilePath, d.AuthorAgent, d.ReviewStatus, d.Summary)
@@ -744,4 +833,16 @@ func defaultIntentTag(action string) string {
 	default:
 		return "Chat"
 	}
+}
+
+func formatSecs(sec int) string {
+	if sec <= 0 {
+		return "0s"
+	}
+	m := sec / 60
+	s := sec % 60
+	if m > 0 {
+		return fmt.Sprintf("%dm %02ds", m, s)
+	}
+	return fmt.Sprintf("%ds", s)
 }

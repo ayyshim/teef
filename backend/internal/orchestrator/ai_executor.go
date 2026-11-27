@@ -384,6 +384,19 @@ func appendAIMessages(b *domain.Board, opMsg, replyMsg domain.ChatMessage, opts 
 	b.ChatMessages = append(b.ChatMessages, opMsg, replyMsg)
 }
 
+func defaultEstimatedSeconds(effort string) int {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "low":
+		return 90
+	case "medium":
+		return 150
+	case "max", "xhigh":
+		return 300
+	default:
+		return 210
+	}
+}
+
 func applyAIDispatchGoal(
 	board domain.Board,
 	opMsg, replyMsg domain.ChatMessage,
@@ -488,6 +501,10 @@ func applyAIDispatchGoal(
 			}
 		}
 
+		podEst := tp.EstimatedSeconds
+		if podEst <= 0 {
+			podEst = defaultEstimatedSeconds(eff)
+		}
 		podID := uid("agent")
 		spawnedIDs = append(spawnedIDs, podID)
 		pod := domain.CanvasNode{
@@ -496,7 +513,7 @@ func applyAIDispatchGoal(
 			CliRuntime: tgt.CliRuntime, Model: m.Model, EffortLevel: eff,
 			DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, m.SkillIDs...),
 			Title: taskTitle, Summary: taskPrompt,
-			Status: "running", ElapsedSeconds: 0, FilesTouched: 0, Steps: steps,
+			Status: "running", ElapsedSeconds: 0, EstimatedSeconds: podEst, FilesTouched: 0, Steps: steps,
 			Logs: []string{fmt.Sprintf("Dispatched to %s (%s) via %s", tgt.DeviceName, tgt.WorkingDir, tgt.CliRuntime)},
 			TerminalLines: []domain.TerminalLine{{
 				ID: uid("tl"), Time: clockTime(), Kind: "info",
@@ -520,8 +537,19 @@ func applyAIDispatchGoal(
 	if len(frameTitle) > 38 {
 		frameTitle = frameTitle[:38]
 	}
+	goalEst := 0
+	if plan != nil && plan.EstimatedSeconds > 0 {
+		goalEst = plan.EstimatedSeconds
+	} else {
+		for _, p := range spawned {
+			if p.EstimatedSeconds > goalEst {
+				goalEst = p.EstimatedSeconds
+			}
+		}
+	}
 	goalNode := domain.CanvasNode{
 		ID: goalID, Type: "goal", Title: title, Prompt: rawText, Status: "orchestrating",
+		EstimatedSeconds: goalEst,
 		SpawnedTaskIDs: spawnedIDs, TargetBranch: "workstream/" + slugify(title, 26),
 		X: 96, Y: goalY, Width: 356, Height: 245, ZIndex: 12,
 	}
@@ -626,13 +654,17 @@ func applyAIDispatchTask(
 	if eff == "" {
 		eff = "high"
 	}
+	podEst := tp.EstimatedSeconds
+	if podEst <= 0 {
+		podEst = defaultEstimatedSeconds(eff)
+	}
 	agentID := uid("agent")
 	pod := domain.CanvasNode{
 		ID: agentID, Type: "agent", MemberID: chosen.ID, PersonaID: chosen.PersonaID, PersonaName: findPersonaName(personas, chosen.PersonaID),
 		Persona: chosen.Name, RoleLabel: chosen.Role, Monogram: chosen.Monogram, AccentHex: chosen.AccentHex, AvatarURL: chosen.AvatarURL,
 		CliRuntime: tgt.CliRuntime, Model: chosen.Model, EffortLevel: eff,
 		DeviceID: tgt.DeviceID, DeviceName: tgt.DeviceName, WorkingDir: tgt.WorkingDir, EquippedSkillIDs: append([]string{}, chosen.SkillIDs...),
-		Title: taskTitle, Summary: taskPrompt, Status: "running", Steps: steps,
+		Title: taskTitle, Summary: taskPrompt, Status: "running", EstimatedSeconds: podEst, Steps: steps,
 		Logs: []string{fmt.Sprintf("Dispatched to %s · %s (%s)", tgt.DeviceName, tgt.CliRuntime, eff), "Working dir: " + tgt.WorkingDir},
 		TerminalLines: []domain.TerminalLine{{
 			ID: uid("tl"), Time: clockTime(), Kind: "info",
