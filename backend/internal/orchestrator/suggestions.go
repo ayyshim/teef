@@ -101,6 +101,9 @@ func ComputeContextAwareSuggestions(
 	}
 	var list []scored
 
+	if activeTeam == nil {
+		personas = nil
+	}
 	for idx, p := range personas {
 		if existingPersona[p.ID] {
 			continue

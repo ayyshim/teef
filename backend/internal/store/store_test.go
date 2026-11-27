@@ -17,11 +17,11 @@ func TestStoreSeedWithoutSimStartsClean(t *testing.T) {
 	if len(snap.Teams) != 0 {
 		t.Fatalf("expected 0 teams when sim=false, got %d", len(snap.Teams))
 	}
-	if len(snap.Personas) != 0 {
-		t.Fatalf("expected 0 personas when sim=false, got %d", len(snap.Personas))
+	if len(snap.Personas) == 0 {
+		t.Fatalf("expected starter personas library when sim=false")
 	}
-	if len(snap.Skills) != 0 {
-		t.Fatalf("expected 0 skills when sim=false, got %d", len(snap.Skills))
+	if len(snap.Skills) == 0 {
+		t.Fatalf("expected starter skills library when sim=false")
 	}
 	if len(snap.Boards) != 1 {
 		t.Fatalf("expected 1 blank workspace when sim=false, got %d", len(snap.Boards))

@@ -140,8 +140,8 @@ func (s *Store) seedDefaults(simMode bool) {
 	s.snapshot = domain.WorkspaceSnapshot{
 		Boards:   []domain.Board{CreateBlankBoard("Main Workspace", "")},
 		Teams:    []domain.AgentTeam{},
-		Personas: []domain.PersonaProfile{},
-		Skills:   []domain.Skill{},
+		Personas: DefaultPersonas(),
+		Skills:   DefaultSkills(),
 		Devices:  []domain.ClientDevice{},
 	}
 }
