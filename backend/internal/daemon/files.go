@@ -1,11 +1,15 @@
 package daemon
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ayyshim/teef/backend/internal/protocol"
 )
@@ -332,4 +336,87 @@ func matchingRoot(roots []string, target string) string {
 		return roots[0]
 	}
 	return ""
+}
+
+// ReadFile safely reads a text file or lists a directory strictly inside Sandbox roots.
+func ReadFile(sb *Sandbox, req protocol.ReadFileReqPayload) protocol.ReadFileResPayload {
+	target := strings.TrimSpace(req.Path)
+	if target == "" {
+		return protocol.ReadFileResPayload{Error: "path is required"}
+	}
+	canonical, err := sb.Validate(target)
+	if err != nil {
+		return protocol.ReadFileResPayload{
+			Path:  target,
+			Error: fmt.Sprintf("%v — run `teefd share <path>` on this device to allow access", err),
+		}
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return protocol.ReadFileResPayload{Path: filepath.ToSlash(canonical), Error: err.Error()}
+	}
+	if info.IsDir() {
+		entries, readErr := os.ReadDir(canonical)
+		if readErr != nil {
+			return protocol.ReadFileResPayload{Path: filepath.ToSlash(canonical), IsDir: true, Error: readErr.Error()}
+		}
+		root := matchingRoot(sb.Roots(), canonical)
+		sorted := sortDirEntries(root, canonical, entries, false)
+		var lines []string
+		for i, e := range sorted {
+			if i >= 50 {
+				lines = append(lines, fmt.Sprintf("... (%d more entries)", len(sorted)-i))
+				break
+			}
+			suffix := ""
+			if e.IsDir {
+				suffix = "/"
+			}
+			lines = append(lines, e.Name+suffix)
+		}
+		return protocol.ReadFileResPayload{
+			Path:    filepath.ToSlash(canonical),
+			IsDir:   true,
+			Content: strings.Join(lines, "\n"),
+			Size:    int64(len(sorted)),
+		}
+	}
+
+	maxBytes := req.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 12 * 1024
+	}
+	if maxBytes > 32*1024 {
+		maxBytes = 32 * 1024
+	}
+	f, err := os.Open(canonical)
+	if err != nil {
+		return protocol.ReadFileResPayload{Path: filepath.ToSlash(canonical), Error: err.Error()}
+	}
+	defer f.Close()
+
+	buf := make([]byte, maxBytes+1)
+	n, readErr := io.ReadFull(f, buf)
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return protocol.ReadFileResPayload{Path: filepath.ToSlash(canonical), Error: readErr.Error()}
+	}
+	data := buf[:n]
+	truncated := len(data) > maxBytes
+	if truncated {
+		data = data[:maxBytes]
+	}
+	if bytes.IndexByte(data, 0) != -1 || !utf8.Valid(data) {
+		return protocol.ReadFileResPayload{
+			Path:  filepath.ToSlash(canonical),
+			Size:  info.Size(),
+			Error: "binary or non-UTF-8 file (cannot preview inline)",
+		}
+	}
+	return protocol.ReadFileResPayload{
+		Path:      filepath.ToSlash(canonical),
+		IsDir:     false,
+		Content:   string(data),
+		Truncated: truncated,
+		Size:      info.Size(),
+	}
 }

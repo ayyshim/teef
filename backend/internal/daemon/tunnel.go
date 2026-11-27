@@ -313,5 +313,34 @@ func (t *Tunnel) handleInbound(frame protocol.DeviceFrame) {
 				t.sendFrame(reply)
 			}
 		}(frame.RequestID, req)
+	case protocol.FrameReadFileReq:
+		var req protocol.ReadFileReqPayload
+		_ = json.Unmarshal(frame.Payload, &req)
+		go func(reqID string, r protocol.ReadFileReqPayload) {
+			t.cfgMu.RLock()
+			devID := t.cfg.DeviceID
+			t.cfgMu.RUnlock()
+			res := ReadFile(t.sandbox, r)
+			reply, err := protocol.NewDeviceFrame(protocol.FrameReadFileRes, devID, "", "", "", res)
+			if err == nil {
+				reply.RequestID = reqID
+				t.sendFrame(reply)
+			}
+		}(frame.RequestID, req)
+	case protocol.FrameOrchestratorAskReq:
+		var req protocol.OrchestratorAskReqPayload
+		_ = json.Unmarshal(frame.Payload, &req)
+		go func(reqID string, r protocol.OrchestratorAskReqPayload) {
+			t.cfgMu.RLock()
+			devID := t.cfg.DeviceID
+			t.cfgMu.RUnlock()
+			log.Printf("[teefd] running orchestrator AI prompt (cli=%q, model=%q)", r.CliRuntime, r.Model)
+			res := RunOrchestratorPrompt(context.Background(), t.adapters, r)
+			reply, err := protocol.NewDeviceFrame(protocol.FrameOrchestratorAskRes, devID, "", "", "", res)
+			if err == nil {
+				reply.RequestID = reqID
+				t.sendFrame(reply)
+			}
+		}(frame.RequestID, req)
 	}
 }

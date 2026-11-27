@@ -59,4 +59,18 @@ func TestListFilesSandboxAndSearch(t *testing.T) {
 	if len(res.Entries) != 0 {
 		t.Fatalf("expected outside sandbox path to return no entries, got %+v", res.Entries)
 	}
+
+	// 5. ReadFile reads allowed UTF-8 text file and rejects outside sandbox
+	rf := ReadFile(sb, protocol.ReadFileReqPayload{Path: filepath.Join(allowed, "README.md")})
+	if rf.Error != "" || rf.Content != "# repo" {
+		t.Fatalf("expected README.md content, got %+v", rf)
+	}
+	rfDir := ReadFile(sb, protocol.ReadFileReqPayload{Path: allowed})
+	if rfDir.Error != "" || !rfDir.IsDir || rfDir.Content == "" {
+		t.Fatalf("expected directory listing, got %+v", rfDir)
+	}
+	rfOut := ReadFile(sb, protocol.ReadFileReqPayload{Path: filepath.Join(outside, "passwords.txt")})
+	if rfOut.Error == "" || rfOut.Content != "" {
+		t.Fatalf("expected outside sandbox rejection, got %+v", rfOut)
+	}
 }

@@ -39,11 +39,15 @@ const (
 	FrameJobStarted      = "JOB_STARTED"
 	FrameJobCompleted    = "JOB_COMPLETED"
 	FrameJobFailed       = "JOB_FAILED"
-	FrameJobDisbanded    = "JOB_DISBANDED"
-	FrameListFilesReq    = "LIST_FILES_REQ"
-	FrameListFilesRes    = "LIST_FILES_RES"
-	FramePing            = "PING"
-	FramePong            = "PONG"
+	FrameJobDisbanded       = "JOB_DISBANDED"
+	FrameListFilesReq       = "LIST_FILES_REQ"
+	FrameListFilesRes       = "LIST_FILES_RES"
+	FrameReadFileReq        = "READ_FILE_REQ"
+	FrameReadFileRes        = "READ_FILE_RES"
+	FrameOrchestratorAskReq = "ORCHESTRATOR_ASK_REQ"
+	FrameOrchestratorAskRes = "ORCHESTRATOR_ASK_RES"
+	FramePing               = "PING"
+	FramePong               = "PONG"
 )
 
 type BrowserEvent struct {
@@ -178,4 +182,33 @@ type FileEntry struct {
 type ListFilesResPayload struct {
 	Entries []FileEntry `json:"entries"`
 	Error   string      `json:"error,omitempty"`
+}
+
+type ReadFileReqPayload struct {
+	Path     string `json:"path"`
+	MaxBytes int    `json:"maxBytes,omitempty"`
+}
+
+type ReadFileResPayload struct {
+	Path      string `json:"path"`
+	IsDir     bool   `json:"isDir"`
+	Content   string `json:"content,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+type OrchestratorAskReqPayload struct {
+	SystemPrompt string `json:"systemPrompt"`
+	UserPrompt   string `json:"userPrompt"`
+	CliRuntime   string `json:"cliRuntime,omitempty"`
+	Model        string `json:"model,omitempty"`
+	EffortLevel  string `json:"effortLevel,omitempty"`
+}
+
+type OrchestratorAskResPayload struct {
+	Response   string `json:"response,omitempty"`
+	CliRuntime string `json:"cliRuntime,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
