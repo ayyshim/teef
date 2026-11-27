@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/artifacts"
@@ -42,16 +43,20 @@ type Server struct {
 	scheduler *scheduler.Scheduler
 	mailer    auth.MailerConfig
 	mux       *http.ServeMux
+
+	thinkingMu    sync.Mutex
+	thinkingCount map[string]int
 }
 
 func NewServer(cfg Config, st *store.Store, hub *ws.Hub, sched *scheduler.Scheduler) *Server {
 	s := &Server{
-		cfg:       cfg,
-		store:     st,
-		hub:       hub,
-		scheduler: sched,
-		mailer:    auth.LoadMailerConfigFromEnv(),
-		mux:       http.NewServeMux(),
+		cfg:           cfg,
+		store:         st,
+		hub:           hub,
+		scheduler:     sched,
+		mailer:        auth.LoadMailerConfigFromEnv(),
+		mux:           http.NewServeMux(),
+		thinkingCount: make(map[string]int),
 	}
 	s.registerRoutes()
 	return s
@@ -657,61 +662,68 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 	var result orchestrator.Result
 	var aiBackend string
 	if !s.cfg.SimMode {
-		boardSnap, ok := s.store.GetBoard(id)
-		if !ok {
+		// 1. Immediately persist the Operator's message and mark Orchestrator thinking so UI updates
+		//    instantly and survives browser refreshes/disconnects without interrupting the AI turn.
+		opMsgID := uid("chat")
+		trimmedText := strings.TrimSpace(body.Text)
+		var boardBefore domain.Board
+		var snapBefore domain.WorkspaceSnapshot
+		updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+			// Snapshot history BEFORE appending opMsg so the AI prompt doesn't duplicate LATEST OPERATOR MESSAGE
+			boardBefore = *b
+			boardBefore.ChatMessages = append([]domain.ChatMessage(nil), b.ChatMessages...)
+			snapBefore = *snap
+
+			opCat := "standalone"
+			if replyTo != "" {
+				opCat = "inquiry"
+			}
+			var ctxGoalID, ctxGoalTitle string
+			for _, n := range b.Nodes {
+				if n.Type == "goal" && (goalID == "" || n.ID == goalID) {
+					ctxGoalID = n.ID
+					ctxGoalTitle = n.Title
+					if opCat != "inquiry" {
+						opCat = "goal"
+					}
+					break
+				}
+			}
+			opMsg := domain.ChatMessage{
+				ID:              opMsgID,
+				Sender:          "operator",
+				Text:            trimmedText,
+				Timestamp:       "Just now",
+				Category:        opCat,
+				GoalID:          ctxGoalID,
+				GoalTitle:       ctxGoalTitle,
+				ParentMessageID: replyTo,
+			}
+			b.ChatMessages = append(b.ChatMessages, opMsg)
+			b.OrchestratorThinking = true
+			b.UpdatedAt = "Just now"
+			return nil
+		})
+		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 			return
 		}
-		fullSnap := s.store.Snapshot()
-		settings := s.store.GetSettings()
-		refFiles := s.fetchReferencedFiles(r.Context(), body.Text, fullSnap.Devices)
-		thinkCtx, cancel := context.WithTimeout(r.Context(), 80*time.Second)
-		decision, meta, thinkErr := orchestrator.Think(
-			thinkCtx,
-			settings.Orchestrator,
-			orchestrator.ThinkInput{
-				Board:           boardSnap,
-				UserText:        body.Text,
-				Teams:           fullSnap.Teams,
-				Personas:        fullSnap.Personas,
-				Skills:          fullSnap.Skills,
-				Devices:         fullSnap.Devices,
-				ReferencedFiles: refFiles,
-				Options: orchestrator.Options{
-					ReplyToMessageID: replyTo,
-					GoalID:           goalID,
-					SimMode:          false,
-				},
-			},
-			s.buildDeviceOrchestratorAsker(fullSnap.Devices),
-		)
-		cancel()
 
-		if thinkErr == nil {
-			aiBackend = meta.Backend
-			log.Printf("[orchestrator] AI (%s) -> action=%s intent=%s", meta.Backend, decision.Action, decision.IntentTag)
-			updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
-				result = orchestrator.ApplyAIDecision(*b, body.Text, decision, snap.Teams, snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
-					ReplyToMessageID: replyTo,
-					GoalID:           goalID,
-					SimMode:          false,
-				})
-				*b = result.Board
-				if result.UpdatedTeams != nil {
-					snap.Teams = result.UpdatedTeams
-				}
-				return nil
-			})
-			if err != nil {
-				writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
-				return
-			}
-			s.finishOrchestratorMessage(w, id, updated, result, aiBackend)
-			return
-		}
-		if !errors.Is(thinkErr, orchestrator.ErrNoAIBackend) {
-			log.Printf("[orchestrator] AI backend error (%v); falling back to safe local handler", thinkErr)
-		}
+		s.thinkingMu.Lock()
+		s.thinkingCount[id]++
+		s.thinkingMu.Unlock()
+
+		s.hub.Broadcast(id, protocol.EventChatMessage, updated)
+
+		// 2. Run Orchestrator AI in a detached background context (never cancelled by browser refresh!)
+		go s.runDetachedOrchestratorTurn(id, opMsgID, trimmedText, replyTo, goalID, boardBefore, snapBefore)
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"board":   updated,
+			"teams":   s.store.Snapshot().Teams,
+			"pending": true,
+		})
+		return
 	}
 
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
@@ -730,10 +742,107 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 		return
 	}
-	s.finishOrchestratorMessage(w, id, updated, result, aiBackend)
+	updated = s.applyOrchestratorSideEffects(id, updated, result)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"board":       updated,
+		"teams":       s.store.Snapshot().Teams,
+		"focusNodeId": result.FocusNodeID,
+		"aiBackend":   aiBackend,
+		"toast": map[string]any{
+			"title":  result.ToastTitle,
+			"detail": result.ToastDetail,
+			"tone":   result.ToastTone,
+		},
+	})
 }
 
-func (s *Server) finishOrchestratorMessage(w http.ResponseWriter, id string, updated domain.Board, result orchestrator.Result, aiBackend string) {
+func (s *Server) runDetachedOrchestratorTurn(
+	wsID, opMsgID, text, replyTo, goalID string,
+	boardSnap domain.Board,
+	fullSnap domain.WorkspaceSnapshot,
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+	defer cancel()
+
+	settings := s.store.GetSettings()
+	refFiles := s.fetchReferencedFiles(ctx, text, fullSnap.Devices)
+	decision, meta, thinkErr := orchestrator.Think(
+		ctx,
+		settings.Orchestrator,
+		orchestrator.ThinkInput{
+			Board:           boardSnap,
+			UserText:        text,
+			Teams:           fullSnap.Teams,
+			Personas:        fullSnap.Personas,
+			Skills:          fullSnap.Skills,
+			Devices:         fullSnap.Devices,
+			ReferencedFiles: refFiles,
+			Options: orchestrator.Options{
+				ReplyToMessageID:      replyTo,
+				GoalID:                goalID,
+				SimMode:               false,
+				SkipAppendOperatorMsg: true,
+				OperatorMessageID:     opMsgID,
+			},
+		},
+		s.buildDeviceOrchestratorAsker(fullSnap.Devices),
+	)
+
+	s.thinkingMu.Lock()
+	if s.thinkingCount[wsID] > 0 {
+		s.thinkingCount[wsID]--
+	}
+	stillThinking := s.thinkingCount[wsID] > 0
+	s.thinkingMu.Unlock()
+
+	var result orchestrator.Result
+	updated, err := s.store.MutateBoard(wsID, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+		opts := orchestrator.Options{
+			ReplyToMessageID:      replyTo,
+			GoalID:                goalID,
+			SimMode:               false,
+			SkipAppendOperatorMsg: true,
+			OperatorMessageID:     opMsgID,
+		}
+		switch {
+		case thinkErr == nil:
+			log.Printf("[orchestrator] AI (%s) -> action=%s intent=%s", meta.Backend, decision.Action, decision.IntentTag)
+			result = orchestrator.ApplyAIDecision(*b, text, decision, snap.Teams, snap.Personas, snap.Skills, snap.Devices, opts)
+			*b = result.Board
+			if result.UpdatedTeams != nil {
+				snap.Teams = result.UpdatedTeams
+			}
+		case errors.Is(thinkErr, orchestrator.ErrNoAIBackend):
+			result = orchestrator.ProcessMessage(*b, text, snap.Teams, snap.Personas, snap.Skills, snap.Devices, opts)
+			*b = result.Board
+			if result.UpdatedTeams != nil {
+				snap.Teams = result.UpdatedTeams
+			}
+		default:
+			log.Printf("[orchestrator] AI backend error: %v", thinkErr)
+			errReply := domain.ChatMessage{
+				ID:              uid("chat"),
+				Sender:          "orchestrator",
+				Category:        "standalone",
+				ParentMessageID: replyTo,
+				IntentTag:       "Error",
+				Timestamp:       "Just now",
+				Text:            fmt.Sprintf("Orchestrator AI encountered an error: %v\n\nCheck Settings → Orchestrator AI (or run Test Orchestrator AI) and retry.", thinkErr),
+			}
+			b.ChatMessages = append(b.ChatMessages, errReply)
+			b.UpdatedAt = "Just now"
+			result = orchestrator.Result{Board: *b}
+		}
+		b.OrchestratorThinking = stillThinking
+		return nil
+	})
+	if err != nil {
+		return
+	}
+	_ = s.applyOrchestratorSideEffects(wsID, updated, result)
+}
+
+func (s *Server) applyOrchestratorSideEffects(id string, updated domain.Board, result orchestrator.Result) domain.Board {
 	// Dispatch live device commands to connected teefd daemons
 	for _, pod := range result.DisbandPods {
 		s.scheduler.CancelPod(id, pod, "Operator disbanded mid-flight")
@@ -753,6 +862,7 @@ func (s *Server) finishOrchestratorMessage(w http.ResponseWriter, id string, upd
 			for i := range b.Nodes {
 				if missed[b.Nodes[i].ID] {
 					b.Nodes[i].Status = "paused"
+					b.Nodes[i].WaitingOn = fmt.Sprintf("Waiting on device: %s (Offline)", b.Nodes[i].DeviceName)
 					b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, domain.TerminalLine{
 						ID:   uid("tl"),
 						Time: time.Now().Format("15:04:05"),
@@ -783,7 +893,7 @@ func (s *Server) finishOrchestratorMessage(w http.ResponseWriter, id string, upd
 	st := s.store.GetSettings()
 	if len(updated.ChatMessages) > 0 {
 		last := updated.ChatMessages[len(updated.ChatMessages)-1]
-		if last.Sender == "orchestrator" && last.IntentTag != "Inquiry" && last.IntentTag != "Chat" && last.IntentTag != "Plan" {
+		if last.Sender == "orchestrator" && last.IntentTag != "Inquiry" && last.IntentTag != "Chat" && last.IntentTag != "Plan" && last.IntentTag != "Error" {
 			kind := "steer"
 			switch last.IntentTag {
 			case "Goal", "Task":
@@ -805,18 +915,7 @@ func (s *Server) finishOrchestratorMessage(w http.ResponseWriter, id string, upd
 			})
 		}
 	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"board":       updated,
-		"teams":       s.store.Snapshot().Teams,
-		"focusNodeId": result.FocusNodeID,
-		"aiBackend":   aiBackend,
-		"toast": map[string]any{
-			"title":  result.ToastTitle,
-			"detail": result.ToastDetail,
-			"tone":   result.ToastTone,
-		},
-	})
+	return updated
 }
 
 func (s *Server) fetchReferencedFiles(ctx context.Context, text string, devices []domain.ClientDevice) []orchestrator.ReferencedFileContext {
@@ -1057,9 +1156,12 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 				n.PendingGateID = ""
 				if body.Action == "deny" {
 					n.Status = "paused"
+					n.WaitingOn = "Paused · Gate denied by Operator"
 					n.Logs = append(n.Logs, "Gate denied: "+body.Resolution)
 				} else {
 					n.Status = "running"
+					n.WaitingOn = ""
+					n.ErrorMessage = ""
 					for si := range n.Steps {
 						if !n.Steps[si].Done {
 							n.Steps[si].Done = true

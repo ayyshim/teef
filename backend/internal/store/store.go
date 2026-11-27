@@ -117,6 +117,9 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			}
 			loaded.Snapshot.Normalize()
 			ensureTeamAvatars(loaded.Snapshot.Teams)
+			for i := range loaded.Snapshot.Boards {
+				loaded.Snapshot.Boards[i].OrchestratorThinking = false
+			}
 			if !seedSim {
 				// Real devices start offline on Hub boot until their teefd daemon connects over WebSocket
 				for i := range loaded.Snapshot.Devices {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
@@ -16,19 +17,51 @@ import (
 	"github.com/google/uuid"
 )
 
+const podStuckThreshold = 90 * time.Second
+
 type Scheduler struct {
 	store   *store.Store
 	hub     *ws.Hub
 	simMode bool
+
+	actMu           sync.Mutex
+	podLastActivity map[string]time.Time
 }
 
 func New(st *store.Store, hub *ws.Hub, simMode bool) *Scheduler {
-	sc := &Scheduler{store: st, hub: hub, simMode: simMode}
+	sc := &Scheduler{
+		store:           st,
+		hub:             hub,
+		simMode:         simMode,
+		podLastActivity: make(map[string]time.Time),
+	}
 	hub.SetDeviceHandlers(ws.DeviceHandlers{
 		OnFrame:      sc.HandleDeviceFrame,
 		OnDisconnect: sc.HandleDeviceDisconnect,
 	})
 	return sc
+}
+
+func (s *Scheduler) touchPod(nodeID string) {
+	if nodeID == "" {
+		return
+	}
+	s.actMu.Lock()
+	s.podLastActivity[nodeID] = time.Now()
+	s.actMu.Unlock()
+}
+
+func (s *Scheduler) clearPodActivity(nodeID string) {
+	s.actMu.Lock()
+	delete(s.podLastActivity, nodeID)
+	s.actMu.Unlock()
+}
+
+func (s *Scheduler) lastPodActivity(nodeID string) (time.Time, bool) {
+	s.actMu.Lock()
+	ts, ok := s.podLastActivity[nodeID]
+	s.actMu.Unlock()
+	return ts, ok
 }
 
 func uid(prefix string) string {
@@ -110,7 +143,11 @@ func (s *Scheduler) DispatchPod(workspaceID string, pod domain.CanvasNode) bool 
 	if err != nil {
 		return false
 	}
-	return s.hub.SendToDevice(pod.DeviceID, frame)
+	if ok := s.hub.SendToDevice(pod.DeviceID, frame); ok {
+		s.touchPod(pod.ID)
+		return true
+	}
+	return false
 }
 
 func (s *Scheduler) SteerPod(workspaceID string, pod domain.CanvasNode, directive string) {
@@ -210,6 +247,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					for ni := range b.Nodes {
 						if b.Nodes[ni].Type == "agent" && b.Nodes[ni].DeviceID == deviceID && b.Nodes[ni].Status == "paused" {
 							b.Nodes[ni].Status = "running"
+							b.Nodes[ni].WaitingOn = ""
 							b.Nodes[ni].Logs = append(b.Nodes[ni].Logs, "Device reconnected — resuming execution")
 							resumedPods = append(resumedPods, struct {
 								wsID string
@@ -232,14 +270,46 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			s.DispatchPod(r.wsID, r.pod)
 		}
 
+	case protocol.FrameJobStarted:
+		var p protocol.JobStatusPayload
+		_ = json.Unmarshal(frame.Payload, &p)
+		s.touchPod(frame.NodeID)
+		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range b.Nodes {
+				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					b.Nodes[i].Status = "running"
+					b.Nodes[i].ErrorMessage = ""
+					b.Nodes[i].WaitingOn = ""
+					b.Nodes[i].LastActivityAt = time.Now().Format("15:04:05")
+					if len(b.Nodes[i].Steps) > 0 {
+						b.Nodes[i].Steps[0].Done = true
+					}
+					if p.Message != "" {
+						b.Nodes[i].Logs = append(b.Nodes[i].Logs, p.Message)
+					}
+				}
+			}
+			syncWaitingReasons(b)
+			return nil
+		})
+		if err == nil {
+			s.hub.Broadcast(frame.WorkspaceID, protocol.EventNodeUpsert, updated)
+		}
+
 	case protocol.FrameTerminalLine:
 		var p protocol.TerminalLinePayload
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return
 		}
+		s.touchPod(frame.NodeID)
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					if b.Nodes[i].Status == "stuck" {
+						b.Nodes[i].Status = "running"
+						b.Nodes[i].WaitingOn = ""
+					}
+					b.Nodes[i].LastActivityAt = time.Now().Format("15:04:05")
 					b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, p.Line)
 					if len(b.Nodes[i].TerminalLines) > 80 {
 						b.Nodes[i].TerminalLines = b.Nodes[i].TerminalLines[len(b.Nodes[i].TerminalLines)-80:]
@@ -263,9 +333,15 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return
 		}
+		s.touchPod(frame.NodeID)
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
+					if b.Nodes[i].Status == "stuck" {
+						b.Nodes[i].Status = "running"
+						b.Nodes[i].WaitingOn = ""
+					}
+					b.Nodes[i].LastActivityAt = time.Now().Format("15:04:05")
 					if p.StepIndex >= 0 && p.StepIndex < len(b.Nodes[i].Steps) {
 						b.Nodes[i].Steps[p.StepIndex].Done = p.Done
 					} else if p.Label != "" {
@@ -284,6 +360,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return
 		}
+		s.touchPod(frame.NodeID)
 		if p.GateID == "" {
 			p.GateID = uid("inbox")
 		}
@@ -293,6 +370,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					b.Nodes[i].Status = "needs_you"
 					b.Nodes[i].PendingGateID = p.GateID
+					b.Nodes[i].WaitingOn = "Waiting on Operator: " + p.Title
 					if agentName == "" {
 						agentName = b.Nodes[i].Persona
 					}
@@ -303,6 +381,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 				Title: p.Title, Detail: p.Detail, CommandPreview: p.CommandPreview,
 				Options: p.Options, Status: "open", CreatedAt: "Just now",
 			}}, b.InboxItems...)
+			syncWaitingReasons(b)
 			return nil
 		})
 		if err == nil {
@@ -376,11 +455,14 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameJobCompleted:
+		s.clearPodActivity(frame.NodeID)
 		var spawned []domain.CanvasNode
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					b.Nodes[i].Status = "done"
+					b.Nodes[i].WaitingOn = ""
+					b.Nodes[i].ErrorMessage = ""
 					for si := range b.Nodes[i].Steps {
 						b.Nodes[i].Steps[si].Done = true
 					}
@@ -388,6 +470,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 				}
 			}
 			spawned = unblockReadyPods(b)
+			syncWaitingReasons(b)
 			return nil
 		})
 		if err == nil {
@@ -398,20 +481,34 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameJobFailed:
+		s.clearPodActivity(frame.NodeID)
 		var p protocol.JobStatusPayload
 		_ = json.Unmarshal(frame.Payload, &p)
+		errText := strings.TrimSpace(p.Error)
+		if errText == "" {
+			errText = "Agent CLI exited with an error"
+		}
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
-					b.Nodes[i].Status = "needs_you"
-					b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Execution error: "+p.Error)
+					gateID := uid("inbox")
+					b.Nodes[i].Status = "error"
+					b.Nodes[i].PendingGateID = gateID
+					b.Nodes[i].ErrorMessage = errText
+					b.Nodes[i].WaitingOn = "Error encountered — inspect session or resolve in Inbox"
+					b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Execution error: "+errText)
+					b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, domain.TerminalLine{
+						ID: uid("tl"), Time: time.Now().Format("15:04:05"), Kind: "warn",
+						Text: "ERROR: " + errText,
+					})
 					b.InboxItems = append([]domain.InboxItem{{
-						ID: uid("inbox"), NodeID: b.Nodes[i].ID, AgentName: b.Nodes[i].Persona,
+						ID: gateID, NodeID: b.Nodes[i].ID, AgentName: b.Nodes[i].Persona,
 						Kind: "question", Title: "Execution error on " + b.Nodes[i].DeviceName,
-						Detail: p.Error, Status: "open", CreatedAt: "Just now",
+						Detail: errText, Status: "open", CreatedAt: "Just now",
 					}}, b.InboxItems...)
 				}
 			}
+			syncWaitingReasons(b)
 			return nil
 		})
 		if err == nil {
@@ -447,10 +544,11 @@ func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
 			b := &snap.Boards[bi]
 			for ni := range b.Nodes {
 				if b.Nodes[ni].Type == "agent" && b.Nodes[ni].DeviceID == deviceID &&
-					(b.Nodes[ni].Status == "running" || b.Nodes[ni].Status == "revising") {
+					(b.Nodes[ni].Status == "running" || b.Nodes[ni].Status == "revising" || b.Nodes[ni].Status == "stuck") {
 					gateID := uid("inbox")
 					b.Nodes[ni].Status = "paused"
 					b.Nodes[ni].PendingGateID = gateID
+					b.Nodes[ni].WaitingOn = "Waiting on device: " + devName + " (Offline)"
 					b.Nodes[ni].Logs = append(b.Nodes[ni].Logs, "Paused: client device disconnected")
 					b.InboxItems = append([]domain.InboxItem{{
 						ID: gateID, NodeID: b.Nodes[ni].ID, AgentName: b.Nodes[ni].Persona,
@@ -479,12 +577,139 @@ func (s *Scheduler) EvaluateUnblocked(workspaceID string) {
 	var unblocked []domain.CanvasNode
 	updated, err := s.store.MutateBoard(workspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 		unblocked = unblockReadyPods(b)
+		syncWaitingReasons(b)
 		return nil
 	})
 	if err == nil && len(unblocked) > 0 {
 		s.hub.Broadcast(workspaceID, protocol.EventNodeUpsert, updated)
 		for _, pod := range unblocked {
 			s.DispatchPod(workspaceID, pod)
+		}
+	}
+}
+
+func syncWaitingReasons(b *domain.Board) bool {
+	changed := false
+	nodeMap := make(map[string]domain.CanvasNode, len(b.Nodes))
+	for _, n := range b.Nodes {
+		nodeMap[n.ID] = n
+	}
+	for i := range b.Nodes {
+		n := &b.Nodes[i]
+		if n.Type != "agent" {
+			continue
+		}
+		if n.Status == "queued" {
+			var blockers []string
+			for _, e := range b.Edges {
+				if e.TargetID != n.ID || e.Kind != "dependency" {
+					continue
+				}
+				src, ok := nodeMap[e.SourceID]
+				if !ok {
+					continue
+				}
+				switch src.Type {
+				case "agent":
+					if src.Status != "done" && src.Status != "approved" {
+						blockers = append(blockers, fmt.Sprintf("%s (%s)", src.Persona, strings.ReplaceAll(src.Status, "_", " ")))
+					}
+				case "diff":
+					if src.ReviewStatus != "approved" {
+						parts := strings.Split(src.FilePath, "/")
+						blockers = append(blockers, "diff approval: "+parts[len(parts)-1])
+					}
+				}
+			}
+			nextWait := ""
+			if len(blockers) > 0 {
+				nextWait = "Waiting on " + strings.Join(blockers, ", ")
+			}
+			if n.WaitingOn != nextWait {
+				n.WaitingOn = nextWait
+				changed = true
+			}
+		} else if n.Status == "done" || n.Status == "approved" {
+			if n.WaitingOn != "" || n.ErrorMessage != "" {
+				n.WaitingOn = ""
+				n.ErrorMessage = ""
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// StartHealthLoop monitors real active pods for elapsed runtime, stall/stuck detection, and waiting reasons.
+func (s *Scheduler) StartHealthLoop(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.checkPodHealth()
+			}
+		}
+	}()
+}
+
+func (s *Scheduler) checkPodHealth() {
+	now := time.Now()
+	snap := s.store.Snapshot()
+	for _, b := range snap.Boards {
+		hasActive := false
+		for _, n := range b.Nodes {
+			if n.Type == "agent" && (n.Status == "running" || n.Status == "revising" || n.Status == "stuck" || n.Status == "queued") {
+				hasActive = true
+				break
+			}
+		}
+		if !hasActive {
+			continue
+		}
+		changed := false
+		updated, err := s.store.MutateBoard(b.ID, func(board *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			for i := range board.Nodes {
+				n := &board.Nodes[i]
+				if n.Type != "agent" {
+					continue
+				}
+				if n.Status == "running" || n.Status == "revising" || n.Status == "stuck" {
+					// Skip simulated pods (handled by StartSimLoop)
+					if s.simMode && (n.DeviceID == "" || !s.hub.IsDeviceConnected(n.DeviceID)) {
+						continue
+					}
+					n.ElapsedSeconds += 5
+					changed = true
+
+					lastAct, ok := s.lastPodActivity(n.ID)
+					if !ok {
+						s.touchPod(n.ID)
+						lastAct = now
+					}
+					silentFor := now.Sub(lastAct)
+					if silentFor >= podStuckThreshold {
+						mins := int(silentFor.Minutes())
+						secs := int(silentFor.Seconds()) % 60
+						waitText := fmt.Sprintf("Stuck? No output for %dm %02ds — inspect session or steer", mins, secs)
+						if n.Status != "stuck" || n.WaitingOn != waitText {
+							n.Status = "stuck"
+							n.WaitingOn = waitText
+							changed = true
+						}
+					}
+				}
+			}
+			if syncWaitingReasons(board) {
+				changed = true
+			}
+			return nil
+		})
+		if err == nil && changed {
+			s.hub.Broadcast(b.ID, protocol.EventHeatmapTick, updated)
 		}
 	}
 }

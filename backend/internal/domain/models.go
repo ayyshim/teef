@@ -198,6 +198,9 @@ type CanvasNode struct {
 	TerminalLines    []TerminalLine `json:"terminalLines,omitempty"`
 	FilesTouched     int            `json:"filesTouched,omitempty"`
 	PendingGateID    string         `json:"pendingGateId,omitempty"`
+	WaitingOn        string         `json:"waitingOn,omitempty"`
+	ErrorMessage     string         `json:"errorMessage,omitempty"`
+	LastActivityAt   string         `json:"lastActivityAt,omitempty"`
 
 	// Diff fields
 	FilePath      string        `json:"filePath,omitempty"`
@@ -301,10 +304,11 @@ type Board struct {
 	Edges              []CanvasEdge       `json:"edges"`
 	InboxItems         []InboxItem        `json:"inboxItems"`
 	Activities         []ActivityItem     `json:"activities"`
-	ChatMessages       []ChatMessage      `json:"chatMessages"`
-	ArchivedGoals      []ArchivedGoal     `json:"archivedGoals,omitempty"`
-	SimulationRunning  bool               `json:"simulationRunning"`
-	UpdatedAt          string             `json:"updatedAt"`
+	ChatMessages         []ChatMessage      `json:"chatMessages"`
+	ArchivedGoals        []ArchivedGoal     `json:"archivedGoals,omitempty"`
+	OrchestratorThinking bool               `json:"orchestratorThinking,omitempty"`
+	SimulationRunning    bool               `json:"simulationRunning"`
+	UpdatedAt            string             `json:"updatedAt"`
 }
 
 type SuggestedAgentProfile struct {

@@ -31,9 +31,18 @@ func IsNodeInsideFrame(node, frame domain.CanvasNode) bool {
 }
 
 type Options struct {
-	ReplyToMessageID string
-	GoalID           string
-	SimMode          bool
+	ReplyToMessageID      string
+	GoalID                string
+	SimMode               bool
+	SkipAppendOperatorMsg bool
+	OperatorMessageID     string
+}
+
+func appendChat(msgs []domain.ChatMessage, opMsg, reply domain.ChatMessage, skipOp bool) []domain.ChatMessage {
+	if skipOp {
+		return append(msgs, reply)
+	}
+	return append(msgs, opMsg, reply)
 }
 
 type Result struct {
@@ -948,6 +957,26 @@ func buildDomainArtifact(domainName, slug, title string) (string, string, []doma
 
 // ProcessMessage executes the full omnipotent Orchestrator intent router.
 func ProcessMessage(
+	board domain.Board,
+	rawText string,
+	teams []domain.AgentTeam,
+	personas []domain.PersonaProfile,
+	skills []domain.Skill,
+	devices []domain.ClientDevice,
+	opts Options,
+) Result {
+	res := processMessageInternal(board, rawText, teams, personas, skills, devices, opts)
+	if opts.SkipAppendOperatorMsg && len(res.Board.ChatMessages) >= 2 {
+		// Remove the extra operator message appended right before the orchestrator reply
+		n := len(res.Board.ChatMessages)
+		if res.Board.ChatMessages[n-2].Sender == "operator" {
+			res.Board.ChatMessages = append(res.Board.ChatMessages[:n-2], res.Board.ChatMessages[n-1])
+		}
+	}
+	return res
+}
+
+func processMessageInternal(
 	board domain.Board,
 	rawText string,
 	teams []domain.AgentTeam,

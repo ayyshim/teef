@@ -205,6 +205,7 @@ func cmdStart(args []string) {
 	hub := ws.NewHub()
 	sched := scheduler.New(st, hub, *simMode)
 	sched.StartSimLoop(ctx)
+	sched.StartHealthLoop(ctx)
 
 	webFS, err := webdist.FS()
 	if err != nil {

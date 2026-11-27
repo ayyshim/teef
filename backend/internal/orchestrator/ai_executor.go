@@ -67,6 +67,27 @@ func ApplyAIDecision(
 		opMsg.GoalTitle = contextGoal.Title
 	}
 
+	if opts.OperatorMessageID != "" {
+		opMsg.ID = opts.OperatorMessageID
+	}
+	appendPair := func(b *domain.Board, reply domain.ChatMessage) {
+		if opts.SkipAppendOperatorMsg {
+			if reply.GoalID != "" && opts.OperatorMessageID != "" {
+				for i := range b.ChatMessages {
+					if b.ChatMessages[i].ID == opts.OperatorMessageID {
+						b.ChatMessages[i].Category = reply.Category
+						b.ChatMessages[i].GoalID = reply.GoalID
+						b.ChatMessages[i].GoalTitle = reply.GoalTitle
+						break
+					}
+				}
+			}
+			b.ChatMessages = append(b.ChatMessages, reply)
+			return
+		}
+		b.ChatMessages = append(b.ChatMessages, opMsg, reply)
+	}
+
 	replyMsg := domain.ChatMessage{
 		ID:        uid("chat"),
 		Sender:    "orchestrator",
@@ -83,15 +104,15 @@ func ApplyAIDecision(
 
 	switch action {
 	case "chat":
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		board.UpdatedAt = "Just now"
 		return Result{Board: board}
 
 	case "dispatch_goal":
-		return applyAIDispatchGoal(board, opMsg, replyMsg, text, decision.Goal, activeTeam, personas, skills, devices)
+		return applyAIDispatchGoal(board, opMsg, replyMsg, text, decision.Goal, activeTeam, personas, skills, devices, opts)
 
 	case "dispatch_task":
-		return applyAIDispatchTask(board, opMsg, replyMsg, text, decision.Task, activeTeam, personas, skills, devices)
+		return applyAIDispatchTask(board, opMsg, replyMsg, text, decision.Task, activeTeam, personas, skills, devices, opts)
 
 	case "steer_pods":
 		directive := text
@@ -102,10 +123,10 @@ func ApplyAIDecision(
 			}
 			targetMembers = decision.Steer.TargetMembers
 		}
-		return applyAISteerPods(board, opMsg, replyMsg, directive, targetMembers, devices)
+		return applyAISteerPods(board, opMsg, replyMsg, directive, targetMembers, devices, opts)
 
 	case "add_member":
-		return applyAIAddMember(board, opMsg, replyMsg, decision.AddMember, activeTeam, teams, personas, skills, devices)
+		return applyAIAddMember(board, opMsg, replyMsg, decision.AddMember, activeTeam, teams, personas, skills, devices, opts)
 
 	case "switch_team":
 		want := strings.ToLower(strings.TrimSpace(decision.TargetID))
@@ -113,12 +134,12 @@ func ApplyAIDecision(
 			if strings.ToLower(t.ID) == want || strings.ToLower(t.Name) == want ||
 				(want != "" && strings.Contains(strings.ToLower(t.Name), want)) {
 				board.ActiveTeamID = t.ID
-				board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+				appendPair(&board, replyMsg)
 				board.UpdatedAt = "Just now"
 				return Result{Board: board, ToastTitle: "Active team switched", ToastDetail: t.Name, ToastTone: "success"}
 			}
 		}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board}
 
 	case "pin_memory":
@@ -152,7 +173,7 @@ func ApplyAIDecision(
 			})
 		}
 		replyMsg.Actions = []domain.ChatActionRef{{Label: "Shared Team Memory", NodeID: memID}}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		board.UpdatedAt = "Just now"
 		return Result{Board: board, FocusNodeID: memID, ToastTitle: "Pinned to Shared Memory", ToastDetail: memCat, ToastTone: "success"}
 
@@ -164,20 +185,20 @@ func ApplyAIDecision(
 				teamName = activeTeam.Name
 			}
 			nextBoard, arch := CloseGoal(board, goalID, teamName)
-			nextBoard.ChatMessages = append(nextBoard.ChatMessages, opMsg, replyMsg)
+			appendPair(&nextBoard, replyMsg)
 			return Result{Board: nextBoard, ArchivedGoal: arch, ToastTitle: "Goal closed & archived", ToastTone: "success"}
 		}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board}
 
 	case "disband_goal":
 		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
 		if goalID != "" {
 			nextBoard, gTitle, disbandedPods, _, _ := DisbandGoal(board, goalID)
-			nextBoard.ChatMessages = append(nextBoard.ChatMessages, opMsg, replyMsg)
+			appendPair(&nextBoard, replyMsg)
 			return Result{Board: nextBoard, DisbandPods: disbandedPods, ToastTitle: "Goal disbanded", ToastDetail: gTitle, ToastTone: "warning"}
 		}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board}
 
 	case "disband_task":
@@ -194,14 +215,14 @@ func ApplyAIDecision(
 		}
 		if targetAgentID != "" {
 			nextBoard, removed, _ := DisbandTask(board, targetAgentID)
-			nextBoard.ChatMessages = append(nextBoard.ChatMessages, opMsg, replyMsg)
+			appendPair(&nextBoard, replyMsg)
 			var disbanded []domain.CanvasNode
 			if removed != nil {
 				disbanded = append(disbanded, *removed)
 			}
 			return Result{Board: nextBoard, DisbandPods: disbanded, ToastTitle: "Task disbanded", ToastTone: "warning"}
 		}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board}
 
 	case "approve_all":
@@ -211,6 +232,7 @@ func ApplyAIDecision(
 			} else if board.Nodes[i].Type == "agent" && board.Nodes[i].Status == "needs_you" {
 				board.Nodes[i].Status = "running"
 				board.Nodes[i].PendingGateID = ""
+				board.Nodes[i].WaitingOn = ""
 			}
 		}
 		for i := range board.InboxItems {
@@ -219,7 +241,7 @@ func ApplyAIDecision(
 				board.InboxItems[i].Resolution = "Approved via Orchestrator"
 			}
 		}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		board.UpdatedAt = "Just now"
 		return Result{Board: board, ToastTitle: "Workspace approvals cleared", ToastTone: "success"}
 
@@ -231,17 +253,19 @@ func ApplyAIDecision(
 			}
 			if isPause && (board.Nodes[i].Status == "running" || board.Nodes[i].Status == "revising") {
 				board.Nodes[i].Status = "paused"
+				board.Nodes[i].WaitingOn = "Paused by Operator"
 			} else if !isPause && (board.Nodes[i].Status == "paused" || board.Nodes[i].Status == "queued") {
 				board.Nodes[i].Status = "running"
+				board.Nodes[i].WaitingOn = ""
 			}
 		}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		board.UpdatedAt = "Just now"
 		return Result{Board: board}
 
 	case "tidy_board":
 		board = AutoTidy(board)
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board, ToastTitle: "Canvas tidied", ToastTone: "success"}
 
 	case "create_frame":
@@ -264,7 +288,7 @@ func ApplyAIDecision(
 			Tone: "amber", CreatedBy: "orchestrator", X: maxRight + 64, Y: 60, Width: 440, Height: 520, ZIndex: 1,
 		})
 		replyMsg.Actions = []domain.ChatActionRef{{Label: title, NodeID: frameID}}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board, FocusNodeID: frameID, ToastTitle: "Frame created", ToastDetail: title, ToastTone: "success"}
 
 	case "create_sticky":
@@ -278,11 +302,11 @@ func ApplyAIDecision(
 			X: 140, Y: 720, Width: 230, Height: 132, ZIndex: 20,
 		})
 		replyMsg.Actions = []domain.ChatActionRef{{Label: "Sticky Note", NodeID: stickyID}}
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board, FocusNodeID: stickyID}
 
 	default:
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendPair(&board, replyMsg)
 		return Result{Board: board}
 	}
 }
@@ -342,6 +366,24 @@ func resolveTargetForTask(board domain.Board, member *domain.TeamMember, devices
 	return resolveDeviceTarget(board, member, devices, task.Prompt+" "+rawText)
 }
 
+func appendAIMessages(b *domain.Board, opMsg, replyMsg domain.ChatMessage, opts Options) {
+	if opts.SkipAppendOperatorMsg {
+		if replyMsg.GoalID != "" && opts.OperatorMessageID != "" {
+			for i := range b.ChatMessages {
+				if b.ChatMessages[i].ID == opts.OperatorMessageID {
+					b.ChatMessages[i].Category = replyMsg.Category
+					b.ChatMessages[i].GoalID = replyMsg.GoalID
+					b.ChatMessages[i].GoalTitle = replyMsg.GoalTitle
+					break
+				}
+			}
+		}
+		b.ChatMessages = append(b.ChatMessages, replyMsg)
+		return
+	}
+	b.ChatMessages = append(b.ChatMessages, opMsg, replyMsg)
+}
+
 func applyAIDispatchGoal(
 	board domain.Board,
 	opMsg, replyMsg domain.ChatMessage,
@@ -351,11 +393,12 @@ func applyAIDispatchGoal(
 	personas []domain.PersonaProfile,
 	skills []domain.Skill,
 	devices []domain.ClientDevice,
+	opts Options,
 ) Result {
 	if team == nil || len(team.Members) == 0 {
 		replyMsg.Text = "No active team with members is configured on this workspace yet. Create a team and add at least one member in Studio → Teams before dispatching work."
 		replyMsg.IntentTag = "Team"
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendAIMessages(&board, opMsg, replyMsg, opts)
 		return Result{Board: board, ToastTitle: "No team configured", ToastDetail: "Open Studio → Teams to add members", ToastTone: "warning"}
 	}
 
@@ -383,7 +426,7 @@ func applyAIDispatchGoal(
 	if firstTarget.DeviceID == "" {
 		replyMsg.Text = "No online device with a shared folder is available. Run `teefd share <path>` on your machine to authorize a folder, then try dispatching again."
 		replyMsg.IntentTag = "Workspace"
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendAIMessages(&board, opMsg, replyMsg, opts)
 		return Result{Board: board, ToastTitle: "No shared device folder", ToastDetail: "Run teefd share <path> on your machine", ToastTone: "warning"}
 	}
 
@@ -509,7 +552,7 @@ func applyAIDispatchGoal(
 		actions = append(actions, domain.ChatActionRef{Label: pod.Persona + " Pod", NodeID: pod.ID})
 	}
 	replyMsg.Actions = actions
-	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.Activities = append([]domain.ActivityItem{{
 		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("dispatched %q", title),
 		Detail: fmt.Sprintf("%d pod(s) on %s", len(spawned), firstTarget.DeviceName), NodeID: goalID, Timestamp: "Just now", Kind: "handoff",
@@ -534,6 +577,7 @@ func applyAIDispatchTask(
 	personas []domain.PersonaProfile,
 	skills []domain.Skill,
 	devices []domain.ClientDevice,
+	opts Options,
 ) Result {
 	tp := AITaskPlan{Title: "Focused Task", Prompt: rawText}
 	if plan != nil {
@@ -542,7 +586,7 @@ func applyAIDispatchTask(
 	if team == nil || len(team.Members) == 0 {
 		replyMsg.Text = "No team members configured yet. Create a team and add a member in Studio → Teams first."
 		replyMsg.IntentTag = "Team"
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendAIMessages(&board, opMsg, replyMsg, opts)
 		return Result{Board: board, ToastTitle: "No team members", ToastDetail: "Add a member in Studio → Teams", ToastTone: "warning"}
 	}
 	chosen := resolveMemberForTask(tp.MemberName, tp.Prompt, team, skills)
@@ -550,7 +594,7 @@ func applyAIDispatchTask(
 	if tgt.DeviceID == "" {
 		replyMsg.Text = "No online device with a shared folder is available. Run `teefd share <path>` on your machine first."
 		replyMsg.IntentTag = "Workspace"
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendAIMessages(&board, opMsg, replyMsg, opts)
 		return Result{Board: board, ToastTitle: "No shared device folder", ToastDetail: "Run teefd share <path>", ToastTone: "warning"}
 	}
 
@@ -604,7 +648,7 @@ func applyAIDispatchTask(
 		}
 	}
 	replyMsg.Actions = []domain.ChatActionRef{{Label: pod.Persona + " Pod", NodeID: agentID}}
-	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.Activities = append([]domain.ActivityItem{{
 		ID: uid("act"), Actor: "Orchestrator", Action: "assigned task to " + pod.Persona,
 		Detail: fmt.Sprintf("%s · %s", taskTitle, tgt.CliRuntime), NodeID: agentID, Timestamp: "Just now", Kind: "steer",
@@ -619,6 +663,7 @@ func applyAISteerPods(
 	directive string,
 	targetMembers []string,
 	devices []domain.ClientDevice,
+	opts Options,
 ) Result {
 	fullDirective := FormatPromptWithMentions(directive, ExtractDevicePathMentions(directive, devices))
 	targetSet := make(map[string]bool, len(targetMembers))
@@ -678,7 +723,7 @@ func applyAISteerPods(
 			replyMsg.Actions = append(replyMsg.Actions, domain.ChatActionRef{Label: "Steered: " + a.Persona, NodeID: a.ID})
 		}
 	}
-	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.UpdatedAt = "Just now"
 	focusID := memID
 	if len(steered) > 0 {
@@ -696,11 +741,12 @@ func applyAIAddMember(
 	personas []domain.PersonaProfile,
 	skills []domain.Skill,
 	devices []domain.ClientDevice,
+	opts Options,
 ) Result {
 	if activeTeam == nil {
 		replyMsg.Text = "No team is active on this workspace yet. Create a team in Studio → Teams first, then I can add members to it."
 		replyMsg.IntentTag = "Team"
-		board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+		appendAIMessages(&board, opMsg, replyMsg, opts)
 		return Result{Board: board, ToastTitle: "Create a team first", ToastDetail: "Open Studio → Teams", ToastTone: "warning"}
 	}
 	p := AIAddMemberPlan{Name: "Taylor", Role: "Specialist Engineer", EffortLevel: "high"}
@@ -778,7 +824,7 @@ func applyAIAddMember(
 			updatedTeams[i].Members = append(updatedTeams[i].Members, newMember)
 		}
 	}
-	board.ChatMessages = append(board.ChatMessages, opMsg, replyMsg)
+	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.Activities = append([]domain.ActivityItem{{
 		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("added %s (%s) to team", newMember.Name, newMember.Role),
 		Detail: fmt.Sprintf("%s · %s effort", newMember.CliRuntime, newMember.EffortLevel), Timestamp: "Just now", Kind: "system",
