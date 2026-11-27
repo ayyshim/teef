@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -28,6 +29,7 @@ type Options struct {
 	TargetPath string // defaults to current executable
 	APIBaseURL string // defaults to https://api.github.com
 	HTTPClient *http.Client
+	GHBinary   string // optional override for gh CLI binary path (defaults to "gh")
 }
 
 type Result struct {
@@ -76,9 +78,20 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		targetPath = exe
 	}
 
+	ghBin := opts.GHBinary
+	if ghBin == "" {
+		ghBin = "gh"
+	}
+
+	usedGH := false
 	rel, err := fetchRelease(ctx, client, opts.APIBaseURL, opts.Repo, opts.Version)
 	if err != nil {
-		return Result{}, err
+		if ghRel, ghErr := fetchReleaseViaGH(ctx, ghBin, opts.Repo, opts.Version); ghErr == nil {
+			rel = ghRel
+			usedGH = true
+		} else {
+			return Result{}, fmt.Errorf("%w (gh fallback also failed: %v)", err, ghErr)
+		}
 	}
 
 	ext := ""
@@ -90,9 +103,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		fmt.Sprintf("%s-%s-%s%s", opts.BinaryName, runtime.GOOS, runtime.GOARCH, ext),
 	}
 
-	var assetName, assetURL, checksumURL string
+	var assetName, assetURL, checksumName, checksumURL string
 	for _, a := range rel.Assets {
 		if a.Name == "checksums.txt" || a.Name == "SHA256SUMS" {
+			checksumName = a.Name
 			checksumURL = a.BrowserDownloadURL
 		}
 		for _, cand := range wantCandidates {
@@ -102,7 +116,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			}
 		}
 	}
-	if assetURL == "" {
+	if assetName == "" {
 		return Result{}, fmt.Errorf("no release binary matching %s found in release %s", wantCandidates[0], rel.TagName)
 	}
 
@@ -120,13 +134,28 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, nil
 	}
 
-	binBytes, err := downloadBytes(ctx, client, assetURL)
+	fetchAsset := func(name, url string) ([]byte, error) {
+		if !usedGH && url != "" {
+			data, dlErr := downloadBytes(ctx, client, url)
+			if dlErr == nil {
+				return data, nil
+			}
+			if ghData, ghErr := downloadAssetViaGH(ctx, ghBin, opts.Repo, rel.TagName, name); ghErr == nil {
+				usedGH = true
+				return ghData, nil
+			}
+			return nil, dlErr
+		}
+		return downloadAssetViaGH(ctx, ghBin, opts.Repo, rel.TagName, name)
+	}
+
+	binBytes, err := fetchAsset(assetName, assetURL)
 	if err != nil {
 		return Result{}, fmt.Errorf("download %s: %w", assetName, err)
 	}
 
-	if checksumURL != "" {
-		if csBytes, err := downloadBytes(ctx, client, checksumURL); err == nil {
+	if checksumName != "" {
+		if csBytes, err := fetchAsset(checksumName, checksumURL); err == nil {
 			if expected := parseChecksum(string(csBytes), assetName); expected != "" {
 				actualSum := sha256.Sum256(binBytes)
 				actual := hex.EncodeToString(actualSum[:])
@@ -165,7 +194,7 @@ func fetchRelease(ctx context.Context, client *http.Client, apiBase, repo, ver s
 		}
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("User-Agent", "teef-updater/"+version.Version)
-		if tok := os.Getenv("GITHUB_TOKEN"); tok != "" {
+		if tok := githubToken(); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 		resp, err := client.Do(req)
@@ -187,12 +216,92 @@ func fetchRelease(ctx context.Context, client *http.Client, apiBase, repo, ver s
 	return nil, lastErr
 }
 
+func githubToken() string {
+	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(os.Getenv("GH_TOKEN"))
+}
+
+func fetchReleaseViaGH(ctx context.Context, ghBin, repo, ver string) (*ghRelease, error) {
+	path, err := exec.LookPath(ghBin)
+	if err != nil {
+		return nil, fmt.Errorf("gh CLI not found in PATH")
+	}
+	var tags []string
+	if strings.TrimSpace(ver) == "" {
+		tags = []string{""}
+	} else {
+		clean := strings.TrimSpace(ver)
+		tags = []string{clean}
+		if !strings.HasPrefix(clean, "v") {
+			tags = append(tags, "v"+clean)
+		}
+	}
+	var lastErr error
+	for _, tag := range tags {
+		args := []string{"release", "view"}
+		if tag != "" {
+			args = append(args, tag)
+		}
+		args = append(args, "--repo", repo, "--json", "tagName,assets")
+		out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
+		if err != nil {
+			lastErr = fmt.Errorf("gh release view: %v (%s)", err, strings.TrimSpace(string(out)))
+			continue
+		}
+		var parsed struct {
+			TagName string `json:"tagName"`
+			Assets  []struct {
+				Name string `json:"name"`
+				URL  string `json:"url"`
+			} `json:"assets"`
+		}
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			return nil, fmt.Errorf("parse gh release output: %w", err)
+		}
+		rel := &ghRelease{TagName: parsed.TagName}
+		for _, a := range parsed.Assets {
+			rel.Assets = append(rel.Assets, struct {
+				Name               string `json:"name"`
+				BrowserDownloadURL string `json:"browser_download_url"`
+			}{
+				Name:               a.Name,
+				BrowserDownloadURL: a.URL,
+			})
+		}
+		return rel, nil
+	}
+	return nil, lastErr
+}
+
+func downloadAssetViaGH(ctx context.Context, ghBin, repo, tag, assetName string) ([]byte, error) {
+	path, err := exec.LookPath(ghBin)
+	if err != nil {
+		return nil, fmt.Errorf("gh CLI not found in PATH")
+	}
+	tmpDir, err := os.MkdirTemp("", "teef-gh-dl-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	args := []string{"release", "download", tag, "--repo", repo, "--pattern", assetName, "--dir", tmpDir, "--clobber"}
+	if out, err := exec.CommandContext(ctx, path, args...).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("gh release download %s: %v (%s)", assetName, err, strings.TrimSpace(string(out)))
+	}
+	return os.ReadFile(filepath.Join(tmpDir, assetName))
+}
+
 func downloadBytes(ctx context.Context, client *http.Client, u string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "teef-updater/"+version.Version)
+	if tok := githubToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
