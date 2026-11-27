@@ -25,6 +25,19 @@ type CLIAdapter interface {
 	ParseStreamLine(line string) (StreamEvent, bool)
 }
 
+func isNonInteractiveCLI(a CLIAdapter) bool {
+	ga, ok := a.(*genericCLIAdapter)
+	if !ok {
+		return false
+	}
+	switch ga.binary {
+	case "claude", "agy", "antigravity", "gemini", "codex", "opencode":
+		return true
+	default:
+		return false
+	}
+}
+
 type genericCLIAdapter struct {
 	displayName string
 	binary      string

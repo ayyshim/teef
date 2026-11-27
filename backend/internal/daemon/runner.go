@@ -98,10 +98,14 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 
 func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, adapter CLIAdapter, workDir string, job protocol.DispatchJobPayload) error {
 	configureProcessGroup(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		cancel()
-		return err
+	var stdin io.WriteCloser
+	var err error
+	if !isNonInteractiveCLI(adapter) {
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			return err
+		}
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -191,7 +195,9 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 						} else if res.Action == "answer" && res.Resolution != "" {
 							reply = res.Resolution + "\n"
 						}
-						_, _ = io.WriteString(aj.stdin, reply)
+						if aj.stdin != nil {
+							_, _ = io.WriteString(aj.stdin, reply)
+						}
 					case <-ctx.Done():
 						return
 					}
@@ -237,7 +243,9 @@ func (r *Runner) Steer(jobID, directive string) {
 		return
 	}
 	r.emitLine(aj.jobID, aj.workspaceID, aj.nodeID, "warn", "Mid-flight steer: "+directive)
-	_, _ = io.WriteString(aj.stdin, directive+"\n")
+	if aj.stdin != nil {
+		_, _ = io.WriteString(aj.stdin, directive+"\n")
+	}
 }
 
 func (r *Runner) ResolveGate(jobID string, payload protocol.GateResolvedPayload) {
