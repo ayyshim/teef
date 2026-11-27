@@ -40,6 +40,14 @@ func AssembleSystemPrompt(job protocol.DispatchJobPayload) string {
 	}
 	b.WriteString("\nTeef Execution Protocol:\n")
 	b.WriteString("- Work directly and autonomously in the assigned working directory.\n")
+	switch strings.ToLower(strings.TrimSpace(job.Autonomy)) {
+	case "ask_all":
+		b.WriteString("- Autonomy (Plan Only): Inspect the codebase and propose changes without mutating files.\n")
+	case "full_auto":
+		b.WriteString("- Autonomy (Full Auto): You are authorized to read/edit files and run local builds, tests, and shell commands end-to-end without stopping for routine approvals.\n")
+	default:
+		b.WriteString("- Autonomy (Autonomous Execution, Escalate Important Decisions Only): You are ALREADY authorized to read/write files and run local build, lint, test, and inspection commands inside this workspace — NEVER stop or ask permission for normal file edits or local shell commands. ONLY stop and ask the Operator (prefix with `QUESTION: `) for genuinely important decisions: irreversible/destructive actions (e.g. git push, deleting data/secrets, production deploys), major architectural/API breaking changes, or ambiguous product trade-offs.\n")
+	}
 	b.WriteString("- If Owned File Scope or Sibling Agents are listed, strictly respect file boundaries and do not edit files owned by sibling agents.\n")
 	b.WriteString("- When planned steps are listed, emit a brief `[STEP N DONE]` marker (1-based) as you complete each milestone.\n")
 	b.WriteString("- End with a crisp Summary covering: what changed, files modified, verification run, and any handoff notes for teammates.\n")

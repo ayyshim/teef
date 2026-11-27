@@ -50,6 +50,9 @@ func TestAntigravityCLIDetectsAgyAndBuildsModelArgs(t *testing.T) {
 	if !slices.Contains(cmd.Args, "-p") {
 		t.Fatalf("expected -p in args, got %v", cmd.Args)
 	}
+	if !slices.Contains(cmd.Args, "--mode") || !slices.Contains(cmd.Args, "auto") || !slices.Contains(cmd.Args, "--dangerously-skip-permissions") {
+		t.Fatalf("expected autonomous non-interactive execution flags for agy, got %v", cmd.Args)
+	}
 }
 
 func TestParseAgyModelsOutput(t *testing.T) {

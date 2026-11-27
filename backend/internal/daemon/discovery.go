@@ -104,39 +104,6 @@ func (a *genericCLIAdapter) Detect() (string, bool) {
 	return ver, true
 }
 
-// claudeAllowedTools maps abstract Teef skill capabilities (or explicit Claude tool names) to Claude --allowedTools.
-func claudeAllowedTools(job protocol.DispatchJobPayload) string {
-	if len(job.AllowedTools) == 0 {
-		return "Read,Glob,Grep,Edit,Write,MultiEdit,Bash"
-	}
-	seen := map[string]bool{"Read": true, "Glob": true, "Grep": true}
-	out := []string{"Read", "Glob", "Grep"}
-	add := func(tools ...string) {
-		for _, t := range tools {
-			if t != "" && !seen[t] {
-				seen[t] = true
-				out = append(out, t)
-			}
-		}
-	}
-	for _, raw := range job.AllowedTools {
-		cap := strings.TrimSpace(raw)
-		switch strings.ToLower(cap) {
-		case "read_files", "search_corpus", "preview_assets":
-			add("Read", "Glob", "Grep")
-		case "edit_drafts":
-			add("Edit", "Write", "MultiEdit")
-		case "run_shell":
-			add("Bash")
-		default:
-			if cap != "" && cap[0] >= 'A' && cap[0] <= 'Z' {
-				add(cap)
-			}
-		}
-	}
-	return strings.Join(out, ",")
-}
-
 func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, job protocol.DispatchJobPayload) (*exec.Cmd, error) {
 	binName, binPath, ok := a.resolveBinary()
 	if !ok {
@@ -155,12 +122,12 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 			args = append(args, "--effort", eff)
 		}
 		switch strings.ToLower(strings.TrimSpace(job.Autonomy)) {
-		case "full_auto":
-			args = append(args, "--permission-mode", "bypassPermissions")
 		case "ask_all":
 			args = append(args, "--permission-mode", "plan")
 		default:
-			args = append(args, "--permission-mode", "acceptEdits", "--allowedTools", claudeAllowedTools(job))
+			// Both default (ask_risky) and full_auto allow non-interactive file edits & local shell commands
+			// inside the sandboxed shared directory; important/irreversible decisions are guarded in the system prompt.
+			args = append(args, "--permission-mode", "bypassPermissions")
 		}
 		if sid := strings.TrimSpace(job.SessionID); sid != "" {
 			args = append(args, "--resume", sid)
@@ -178,12 +145,11 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 			args = append(args, "--effort", eff)
 		}
 		switch strings.ToLower(strings.TrimSpace(job.Autonomy)) {
-		case "full_auto":
-			args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
 		case "ask_all":
 			args = append(args, "--mode", "plan")
 		default:
-			args = append(args, "--mode", "accept-edits")
+			// Allow non-interactive edits & local shell commands in authorized shared folders without hitting review prompts.
+			args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
 		}
 		if sid := strings.TrimSpace(job.SessionID); sid != "" {
 			args = append(args, "--conversation", sid)
@@ -201,7 +167,7 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 		if job.Model != "" {
 			args = append(args, "--model", job.Model)
 		}
-		if strings.EqualFold(strings.TrimSpace(job.Autonomy), "full_auto") {
+		if !strings.EqualFold(strings.TrimSpace(job.Autonomy), "ask_all") {
 			args = append(args, "--full-auto")
 		}
 		args = append(args, AssemblePrompt(job))

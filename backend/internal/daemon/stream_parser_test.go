@@ -48,7 +48,7 @@ func TestClaudeBuildCommandUsesStreamJSONStdinAndFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
 	}
-	for _, want := range []string{"-p", "--output-format", "stream-json", "--verbose", "--effort", "high", "--permission-mode", "acceptEdits", "--allowedTools", "--append-system-prompt"} {
+	for _, want := range []string{"-p", "--output-format", "stream-json", "--verbose", "--effort", "high", "--permission-mode", "bypassPermissions", "--append-system-prompt"} {
 		if !slices.Contains(cmd.Args, want) {
 			t.Fatalf("expected flag %q in args: %v", want, cmd.Args)
 		}
