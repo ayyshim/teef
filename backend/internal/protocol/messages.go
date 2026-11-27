@@ -97,6 +97,7 @@ type DispatchJobPayload struct {
 	AgentName           string   `json:"agentName"`
 	Role                string   `json:"role"`
 	CliRuntime          string   `json:"cliRuntime"`
+	Model               string   `json:"model,omitempty"`
 	EffortLevel         string   `json:"effortLevel"`
 	Autonomy            string   `json:"autonomy"`
 	WorkingDir          string   `json:"workingDir"`

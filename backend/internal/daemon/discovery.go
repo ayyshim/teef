@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/ayyshim/teef/backend/internal/protocol"
@@ -25,14 +27,43 @@ type CLIAdapter interface {
 type genericCLIAdapter struct {
 	displayName string
 	binary      string
+	aliases     []string
 	extraArgs   []string
 }
 
 func (a *genericCLIAdapter) Name() string { return a.displayName }
 
+func (a *genericCLIAdapter) resolveBinary() (binName, binPath string, ok bool) {
+	candidates := append([]string{a.binary}, a.aliases...)
+	home, _ := os.UserHomeDir()
+	fallbackDirs := []string{
+		filepath.Join(home, ".local", "bin"),
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+	}
+	for _, name := range candidates {
+		if name == "" {
+			continue
+		}
+		if p, err := exec.LookPath(name); err == nil && p != "" {
+			return name, p, true
+		}
+		for _, dir := range fallbackDirs {
+			if dir == "" {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			if info, err := os.Stat(full); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+				return name, full, true
+			}
+		}
+	}
+	return "", "", false
+}
+
 func (a *genericCLIAdapter) Detect() (string, bool) {
-	path, err := exec.LookPath(a.binary)
-	if err != nil || path == "" {
+	_, path, ok := a.resolveBinary()
+	if !ok {
 		return "", false
 	}
 	out, err := exec.Command(path, "--version").Output()
@@ -75,22 +106,42 @@ func AssemblePrompt(job protocol.DispatchJobPayload) string {
 
 func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, job protocol.DispatchJobPayload) (*exec.Cmd, error) {
 	prompt := AssemblePrompt(job)
-	binPath, err := exec.LookPath(a.binary)
-	if err != nil {
+	binName, binPath, ok := a.resolveBinary()
+	if !ok {
 		return nil, fmt.Errorf("cli %q (%s) not found in PATH", a.displayName, a.binary)
 	}
 	var args []string
-	switch a.binary {
+	switch binName {
 	case "claude":
-		args = []string{"-p", prompt}
+		if job.Model != "" {
+			args = append(args, "--model", job.Model)
+		}
+		args = append(args, "-p", prompt)
 	case "gemini":
-		args = []string{"-p", prompt}
-	case "antigravity":
-		args = []string{"run", prompt}
+		if job.Model != "" {
+			args = append(args, "--model", job.Model)
+		}
+		args = append(args, "-p", prompt)
+	case "agy", "antigravity":
+		if job.Model != "" {
+			args = append(args, "--model", job.Model)
+		}
+		if job.EffortLevel != "" {
+			args = append(args, "--effort", job.EffortLevel)
+		}
+		args = append(args, "-p", prompt)
 	case "codex":
-		args = []string{"exec", prompt}
+		args = append(args, "exec")
+		if job.Model != "" {
+			args = append(args, "--model", job.Model)
+		}
+		args = append(args, prompt)
 	case "opencode":
-		args = []string{"run", prompt}
+		args = append(args, "run")
+		if job.Model != "" {
+			args = append(args, "--model", job.Model)
+		}
+		args = append(args, prompt)
 	default:
 		args = append(args, a.extraArgs...)
 		args = append(args, prompt)
@@ -100,6 +151,7 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 	cmd.Env = append(cmd.Environ(),
 		"TEEF_JOB_ID="+job.JobID,
 		"TEEF_EFFORT="+job.EffortLevel,
+		"TEEF_MODEL="+job.Model,
 		"TEEF_AGENT_NAME="+job.AgentName,
 		"TEEF_AUTONOMY="+job.Autonomy,
 	)
@@ -133,7 +185,7 @@ func (a *genericCLIAdapter) ParseStreamLine(line string) (StreamEvent, bool) {
 func BuiltinAdapters(custom []CustomAdapterSpec) []CLIAdapter {
 	adapters := []CLIAdapter{
 		&genericCLIAdapter{displayName: "Claude Code", binary: "claude"},
-		&genericCLIAdapter{displayName: "Antigravity CLI", binary: "antigravity"},
+		&genericCLIAdapter{displayName: "Antigravity CLI", binary: "agy", aliases: []string{"antigravity"}},
 		&genericCLIAdapter{displayName: "Gemini CLI", binary: "gemini"},
 		&genericCLIAdapter{displayName: "Codex CLI", binary: "codex"},
 		&genericCLIAdapter{displayName: "OpenCode", binary: "opencode"},
