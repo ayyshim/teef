@@ -81,7 +81,7 @@ func cmdStart(args []string) {
 	dbURL := fs.String("db", os.Getenv("DATABASE_URL"), "External PostgreSQL connection string (skips auto-managed Postgres sidecar)")
 	noSidecar := fs.Bool("no-sidecar", os.Getenv("TEEF_NO_SIDECAR") == "true", "Skip automatic PostgreSQL and Redis sidecar startup")
 	stateFile := fs.String("state-file", envOr("TEEF_STATE_FILE", defaultState), "Local JSON fallback state file if Docker/Postgres is unavailable")
-	simMode := fs.Bool("sim", true, "Enable virtual simulated devices & live demo simulation loop")
+	simMode := fs.Bool("sim", os.Getenv("TEEF_SIM") == "true", "Enable virtual simulated devices & live demo simulation loop")
 	noAuth := fs.Bool("no-auth", os.Getenv("TEEF_NO_AUTH") == "true", "Disable Magic Link + TOTP authentication")
 	webDir := fs.String("web-dir", os.Getenv("TEEF_WEB_DIR"), "Serve frontend from a local directory instead of embedded assets")
 	foreground := fs.Bool("foreground", false, "Run in foreground instead of detached background mode")

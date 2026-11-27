@@ -673,7 +673,7 @@ func CreateBlankBoard(name, activeTeamID string) domain.Board {
 	return domain.Board{
 		ID: fmt.Sprintf("board-%x", ts), Name: name, Subtitle: "Custom Multi-Agent Workspace",
 		ActiveTeamID: activeTeamID, MountedDirectories: []domain.MountedDirectory{},
-		Viewport: domain.ViewportState{X: 80, Y: 60, Zoom: 0.9}, SimulationRunning: true, UpdatedAt: "Just now",
+		Viewport: domain.ViewportState{X: 80, Y: 60, Zoom: 0.9}, SimulationRunning: false, UpdatedAt: "Just now",
 		Nodes: []domain.CanvasNode{
 			{
 				ID: fmt.Sprintf("mem-%x", ts), Type: "memory", Title: "Shared Team Memory",

@@ -116,7 +116,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   subtitle TEXT NOT NULL DEFAULT '',
   active_team_id UUID REFERENCES teams(id) ON DELETE SET NULL,
   viewport JSONB NOT NULL DEFAULT '{"x":0,"y":0,"zoom":0.85}',
-  simulation_running BOOLEAN NOT NULL DEFAULT TRUE,
+  simulation_running BOOLEAN NOT NULL DEFAULT FALSE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

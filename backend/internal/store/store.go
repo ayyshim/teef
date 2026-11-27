@@ -126,23 +126,34 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 	return s, nil
 }
 
-func (s *Store) seedDefaults(includeSimDevices bool) {
+func (s *Store) seedDefaults(simMode bool) {
+	teams := DefaultTeams()
+	boards := []domain.Board{CreateBlankBoard("Main Workspace", "team-fullstack")}
+	devices := []domain.ClientDevice{}
+	if simMode {
+		boards = DefaultBoards()
+		devices = DefaultDevices()
+	} else {
+		for ti := range teams {
+			for mi := range teams[ti].Members {
+				teams[ti].Members[mi].PreferredDeviceID = ""
+			}
+		}
+	}
 	s.snapshot = domain.WorkspaceSnapshot{
-		Boards:   DefaultBoards(),
-		Teams:    DefaultTeams(),
+		Boards:   boards,
+		Teams:    teams,
 		Personas: DefaultPersonas(),
 		Skills:   DefaultSkills(),
-		Devices:  []domain.ClientDevice{},
-	}
-	if includeSimDevices {
-		s.snapshot.Devices = DefaultDevices()
+		Devices:  devices,
 	}
 }
 
-func (s *Store) ResetPresets(includeSimDevices bool) domain.WorkspaceSnapshot {
+func (s *Store) ResetPresets(simMode bool) domain.WorkspaceSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.seedDefaults(includeSimDevices)
+	s.seedDefaults(simMode)
+	s.snapshot.Normalize()
 	_ = s.flushLocked()
 	return cloneSnapshot(s.snapshot)
 }
