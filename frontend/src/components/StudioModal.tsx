@@ -10,6 +10,7 @@ import {
   Laptop,
   Plus,
   Power,
+  Search,
   Sparkles,
   Terminal,
   Trash2,
@@ -111,6 +112,10 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [librarySubTab, setLibrarySubTab] = useState<'personas' | 'skills'>('personas');
   const [libraryDomainFilter, setLibraryDomainFilter] = useState<string>('All');
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [personaAttachSearch, setPersonaAttachSearch] = useState('');
+  const [skillAttachSearch, setSkillAttachSearch] = useState('');
+  const [customModelMode, setCustomModelMode] = useState(false);
 
   useEffect(() => {
     if (open) setTab(initialTab);
@@ -205,9 +210,23 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setTeamMembers(team.members);
   };
 
+  const getAvailableModels = (cli: RuntimeEngine): { models: string[]; fromDevice: boolean } => {
+    const live = Array.from(
+      new Set(devices.flatMap((d) => d.installedModels?.[cli] ?? []))
+    );
+    if (live.length > 0) {
+      return { models: live, fromDevice: true };
+    }
+    return { models: CLI_MODEL_PRESETS[cli] ?? [], fromDevice: false };
+  };
+
   const startEditMember = (member?: TeamMember) => {
+    setPersonaAttachSearch('');
+    setSkillAttachSearch('');
     if (!member) {
       const domainPersona = personas.find((p) => p.domain === teamDomain) ?? personas[0];
+      const defaultCli: RuntimeEngine = 'Claude Code';
+      const { models } = getAvailableModels(defaultCli);
       setEditingMemberId('new');
       setMemName('');
       setMemRole('');
@@ -216,13 +235,15 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       setMemPersonaId(domainPersona?.id ?? '');
       setMemCustomNote('');
       setMemSkillIds(domainPersona?.recommendedSkillIds ?? []);
-      setMemCli('Claude Code');
-      setMemModel(CLI_MODEL_PRESETS['Claude Code'][0] ?? '');
+      setMemCli(defaultCli);
+      setMemModel(models[0] ?? '');
+      setCustomModelMode(false);
       setMemEffort(domainPersona?.defaultEffort ?? 'high');
       setMemAutonomy('ask_risky');
       setMemDeviceId('');
       return;
     }
+    const { models } = getAvailableModels(member.cliRuntime);
     setEditingMemberId(member.id);
     setMemName(member.name);
     setMemRole(member.role);
@@ -233,6 +254,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setMemSkillIds(member.skillIds);
     setMemCli(member.cliRuntime);
     setMemModel(member.model ?? '');
+    setCustomModelMode(Boolean(member.model && !models.includes(member.model)));
     setMemEffort(member.effortLevel);
     setMemAutonomy(member.autonomy);
     setMemDeviceId(member.preferredDeviceId ?? '');
@@ -405,15 +427,41 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setPairingOpen(false);
   };
 
-  const visiblePersonas =
-    libraryDomainFilter === 'All'
-      ? personas
-      : personas.filter((p) => p.domain === libraryDomainFilter);
+  const libQuery = librarySearch.trim().toLowerCase();
+  const visiblePersonas = personas.filter((p) => {
+    if (libraryDomainFilter !== 'All' && p.domain !== libraryDomainFilter) return false;
+    if (!libQuery) return true;
+    return `${p.name} ${p.domain} ${p.archetype} ${p.tone} ${p.instructions}`
+      .toLowerCase()
+      .includes(libQuery);
+  });
 
-  const visibleSkills =
-    libraryDomainFilter === 'All'
-      ? skills
-      : skills.filter((s) => s.category === libraryDomainFilter);
+  const visibleSkills = skills.filter((s) => {
+    if (libraryDomainFilter !== 'All' && s.category !== libraryDomainFilter) return false;
+    if (!libQuery) return true;
+    return `${s.name} ${s.category} ${s.description} ${s.triggers.join(' ')}`
+      .toLowerCase()
+      .includes(libQuery);
+  });
+
+  const personaQuery = personaAttachSearch.trim().toLowerCase();
+  const filteredAttachPersonas = personas.filter((p) => {
+    if (!personaQuery) return true;
+    return `${p.name} ${p.domain} ${p.archetype} ${p.tone} ${p.instructions}`
+      .toLowerCase()
+      .includes(personaQuery);
+  });
+
+  const skillQuery = skillAttachSearch.trim().toLowerCase();
+  const enabledSkills = skills.filter((s) => s.enabled);
+  const filteredAttachSkills = enabledSkills.filter((sk) => {
+    if (!skillQuery) return true;
+    return `${sk.name} ${sk.category} ${sk.description} ${sk.triggers.join(' ')}`
+      .toLowerCase()
+      .includes(skillQuery);
+  });
+
+  const activeModelInfo = getAvailableModels(memCli);
 
   return (
     <div
@@ -827,9 +875,10 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                 onChange={(e) => {
                                   const nextCli = e.target.value as RuntimeEngine;
                                   setMemCli(nextCli);
-                                  const presets = CLI_MODEL_PRESETS[nextCli] ?? [];
-                                  if (!presets.includes(memModel)) {
-                                    setMemModel(presets[0] ?? '');
+                                  const { models } = getAvailableModels(nextCli);
+                                  if (!models.includes(memModel)) {
+                                    setMemModel(models[0] ?? '');
+                                    setCustomModelMode(false);
                                   }
                                 }}
                                 className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none"
@@ -843,39 +892,58 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             </div>
 
                             <div>
-                              <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
-                                AI Agent Model
-                              </label>
-                              <input
-                                list={`teef-models-${memCli.replace(/\s+/g, '-')}`}
-                                value={memModel}
-                                onChange={(e) => setMemModel(e.target.value)}
-                                placeholder={
-                                  CLI_MODEL_PRESETS[memCli]?.[0] || 'CLI default model'
-                                }
-                                className="w-full font-mono text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
-                              />
-                              <datalist id={`teef-models-${memCli.replace(/\s+/g, '-')}`}>
-                                {(CLI_MODEL_PRESETS[memCli] ?? []).map((modelId) => (
-                                  <option key={modelId} value={modelId} />
-                                ))}
-                              </datalist>
-                              {(CLI_MODEL_PRESETS[memCli] ?? []).length > 0 && (
-                                <div className="flex flex-wrap gap-1 mt-1.5">
-                                  {(CLI_MODEL_PRESETS[memCli] ?? []).map((modelId) => (
-                                    <button
-                                      key={modelId}
-                                      type="button"
-                                      onClick={() => setMemModel(modelId)}
-                                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
-                                        memModel === modelId
-                                          ? 'bg-[#E05A47]/15 border-[#E05A47] text-[#E05A47]'
-                                          : 'border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9]'
-                                      }`}
-                                    >
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                                  AI Agent Model
+                                </label>
+                                {activeModelInfo.fromDevice && (
+                                  <span className="text-[10px] font-mono text-[#16A34A] dark:text-[#4ADE80]">
+                                    live from device
+                                  </span>
+                                )}
+                              </div>
+                              {!customModelMode && activeModelInfo.models.length > 0 ? (
+                                <select
+                                  value={memModel}
+                                  onChange={(e) => {
+                                    if (e.target.value === '__custom__') {
+                                      setCustomModelMode(true);
+                                      return;
+                                    }
+                                    setMemModel(e.target.value);
+                                  }}
+                                  className="w-full font-mono text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
+                                >
+                                  <option value="">CLI default</option>
+                                  {activeModelInfo.models.map((modelId) => (
+                                    <option key={modelId} value={modelId}>
                                       {modelId}
-                                    </button>
+                                    </option>
                                   ))}
+                                  <option value="__custom__">Custom model ID…</option>
+                                </select>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    value={memModel}
+                                    onChange={(e) => setMemModel(e.target.value)}
+                                    placeholder={activeModelInfo.models[0] || 'CLI default model'}
+                                    className="w-full font-mono text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
+                                  />
+                                  {activeModelInfo.models.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setCustomModelMode(false);
+                                        if (!activeModelInfo.models.includes(memModel)) {
+                                          setMemModel(activeModelInfo.models[0] ?? '');
+                                        }
+                                      }}
+                                      className="px-2 py-2 rounded-lg border border-[#E5E2D9] dark:border-[#283040] text-[11px] text-[#5B6270] hover:text-[#14171F] dark:hover:text-[#F1F4F9] shrink-0 cursor-pointer"
+                                    >
+                                      List
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -906,38 +974,87 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
                           {/* Attach Persona from Library */}
                           <div className="space-y-2">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <label className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
                                 Attach Persona from Library
                               </label>
-                              {memPersonaId && (
+                              <div className="flex items-center gap-2.5">
+                                {memPersonaId && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const p = personas.find((x) => x.id === memPersonaId);
+                                        if (p) {
+                                          setMemSkillIds(Array.from(new Set([...memSkillIds, ...p.recommendedSkillIds])));
+                                          setMemEffort(p.defaultEffort);
+                                        }
+                                      }}
+                                      className="text-[11px] text-[#E05A47] hover:underline cursor-pointer"
+                                    >
+                                      Apply recommended skills &amp; effort
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setMemPersonaId('')}
+                                      className="text-[11px] text-[#8D93A0] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+                                    >
+                                      Clear
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[#8D93A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                value={personaAttachSearch}
+                                onChange={(e) => setPersonaAttachSearch(e.target.value)}
+                                placeholder="Search personas by role, stack, or domain (e.g. Go, React, QA, Designer)…"
+                                className="w-full text-xs pl-8 pr-7 py-1.5 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
+                              />
+                              {personaAttachSearch && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    const p = personas.find((x) => x.id === memPersonaId);
-                                    if (p) {
-                                      setMemSkillIds(Array.from(new Set([...memSkillIds, ...p.recommendedSkillIds])));
-                                      setMemEffort(p.defaultEffort);
-                                    }
-                                  }}
-                                  className="text-[11px] text-[#E05A47] hover:underline cursor-pointer"
+                                  onClick={() => setPersonaAttachSearch('')}
+                                  aria-label="Clear persona search"
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8D93A0] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
                                 >
-                                  Apply persona’s recommended skills &amp; effort
+                                  <X className="w-3 h-3" />
                                 </button>
                               )}
                             </div>
-                            <select
-                              value={memPersonaId}
-                              onChange={(e) => setMemPersonaId(e.target.value)}
-                              className="w-full text-xs px-2.5 py-2 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none"
-                            >
-                              <option value="">No preset persona (custom instructions only)</option>
-                              {personas.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  [{p.domain}] {p.name} — {p.archetype}
-                                </option>
-                              ))}
-                            </select>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                              {filteredAttachPersonas.length === 0 ? (
+                                <div className="sm:col-span-2 py-3 text-center text-[11px] text-[#8D93A0]">
+                                  No personas match &ldquo;{personaAttachSearch}&rdquo;.
+                                </div>
+                              ) : (
+                                filteredAttachPersonas.map((p) => {
+                                  const selected = memPersonaId === p.id;
+                                  return (
+                                    <button
+                                      key={p.id}
+                                      type="button"
+                                      onClick={() => setMemPersonaId(selected ? '' : p.id)}
+                                      className={`text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                                        selected
+                                          ? 'bg-[#E05A47]/10 border-[#E05A47] text-[#14171F] dark:text-[#F1F4F9]'
+                                          : 'bg-[#F7F6F3] dark:bg-[#0F1218] border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="font-medium truncate">{p.name}</span>
+                                        {selected && <Check className="w-3.5 h-3.5 text-[#E05A47] shrink-0" />}
+                                      </div>
+                                      <div className="text-[10px] opacity-75 truncate">
+                                        {p.domain} · {p.archetype}
+                                      </div>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
                             {memPersonaId && (
                               <p className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] bg-[#FAF9F6] dark:bg-[#11151E] px-2.5 py-1.5 rounded-lg">
                                 {personas.find((p) => p.id === memPersonaId)?.instructions}
@@ -946,38 +1063,70 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                           </div>
 
                           {/* Attach Skills from Library */}
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1.5">
-                              Attach Skills from Library ({memSkillIds.length} selected)
-                            </label>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
-                              {skills.filter((s) => s.enabled).map((sk) => {
-                                const checked = memSkillIds.includes(sk.id);
-                                return (
-                                  <button
-                                    key={sk.id}
-                                    type="button"
-                                    onClick={() =>
-                                      setMemSkillIds((prev) =>
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <label className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                                Attach Skills from Library ({memSkillIds.length} selected)
+                              </label>
+                              {skillAttachSearch && (
+                                <span className="text-[10.5px] text-[#8D93A0]">
+                                  {filteredAttachSkills.length} of {enabledSkills.length}
+                                </span>
+                              )}
+                            </div>
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[#8D93A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                value={skillAttachSearch}
+                                onChange={(e) => setSkillAttachSearch(e.target.value)}
+                                placeholder="Search skills by name, category, or trigger (e.g. React, Go, TDD, OWASP, Playwright)…"
+                                className="w-full text-xs pl-8 pr-7 py-1.5 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] outline-none focus:border-[#E05A47]"
+                              />
+                              {skillAttachSearch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSkillAttachSearch('')}
+                                  aria-label="Clear skill search"
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8D93A0] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                              {filteredAttachSkills.length === 0 ? (
+                                <div className="sm:col-span-2 py-3 text-center text-[11px] text-[#8D93A0]">
+                                  No skills match &ldquo;{skillAttachSearch}&rdquo;.
+                                </div>
+                              ) : (
+                                filteredAttachSkills.map((sk) => {
+                                  const checked = memSkillIds.includes(sk.id);
+                                  return (
+                                    <button
+                                      key={sk.id}
+                                      type="button"
+                                      onClick={() =>
+                                        setMemSkillIds((prev) =>
+                                          checked
+                                            ? prev.filter((id) => id !== sk.id)
+                                            : [...prev, sk.id]
+                                        )
+                                      }
+                                      className={`text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
                                         checked
-                                          ? prev.filter((id) => id !== sk.id)
-                                          : [...prev, sk.id]
-                                      )
-                                    }
-                                    className={`text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
-                                      checked
-                                        ? 'bg-[#E05A47]/10 border-[#E05A47] text-[#14171F] dark:text-[#F1F4F9]'
-                                        : 'bg-[#F7F6F3] dark:bg-[#0F1218] border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
-                                    }`}
-                                  >
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="font-medium truncate">{sk.name}</span>
-                                      {checked && <Check className="w-3.5 h-3.5 text-[#E05A47] shrink-0" />}
-                                    </div>
-                                    <div className="text-[10px] opacity-75">{sk.category}</div>
-                                  </button>
-                                );
-                              })}
+                                          ? 'bg-[#E05A47]/10 border-[#E05A47] text-[#14171F] dark:text-[#F1F4F9]'
+                                          : 'bg-[#F7F6F3] dark:bg-[#0F1218] border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="font-medium truncate">{sk.name}</span>
+                                        {checked && <Check className="w-3.5 h-3.5 text-[#E05A47] shrink-0" />}
+                                      </div>
+                                      <div className="text-[10px] opacity-75">{sk.category}</div>
+                                    </button>
+                                  );
+                                })
+                              )}
                             </div>
                           </div>
 
@@ -1263,8 +1412,35 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1 text-xs">
-                    {['All', 'Legal', 'Film & Media', 'Research', 'Engineering'].map((cat) => (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#8D93A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      value={librarySearch}
+                      onChange={(e) => setLibrarySearch(e.target.value)}
+                      placeholder={
+                        librarySubTab === 'personas'
+                          ? 'Search personas…'
+                          : 'Search skills & triggers…'
+                      }
+                      className="w-52 text-xs pl-8 pr-7 py-1.5 rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] border border-[#E5E2D9] dark:border-[#283040] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#E05A47]"
+                    />
+                    {librarySearch && (
+                      <button
+                        type="button"
+                        onClick={() => setLibrarySearch('')}
+                        aria-label="Clear library search"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8D93A0] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 text-xs">
+                    {(librarySubTab === 'personas'
+                      ? ['All', 'Engineering', 'Product', 'Legal', 'Film & Media', 'Research']
+                      : ['All', 'Engineering', 'Design', 'Security', 'Operations', 'Writing', 'Legal', 'Film & Media', 'Research']
+                    ).map((cat) => (
                       <button
                         key={cat}
                         type="button"
@@ -1665,7 +1841,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   ) : (
                     !simMode && (
                       <p className="text-xs text-[#5B6270] dark:text-[#94A0B8]">
-                        Click <span className="font-mono text-[#E05A47]">Generate live `teefd pair` code</span> above, then run it on the machine you want to connect, share folders with <code className="font-mono">teefd share &lt;path&gt;</code>, and start <code className="font-mono">teefd start</code>.
+                        Click <span className="font-mono text-[#E05A47]">Generate live `teefd pair` code</span> above and run it on your machine — <code className="font-mono">teefd pair</code> automatically starts the background daemon and brings this device online. Use <code className="font-mono">teefd share &lt;path&gt;</code> anytime to sync folders live.
                       </p>
                     )
                   )}
@@ -1783,17 +1959,25 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             {dev.os} · {dev.hostname}
                           </span>
                           <span
-                            className={`text-[11px] font-medium ${
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ${
                               dev.status === 'offline'
-                                ? 'text-[#DC2626]'
-                                : 'text-[#16A34A] dark:text-[#4ADE80]'
+                                ? 'bg-[#FEF2F2] dark:bg-[#2A161A] text-[#DC2626] dark:text-[#FCA5A5]'
+                                : 'bg-[#F0FDF4] dark:bg-[#12261C] text-[#15803D] dark:text-[#4ADE80]'
                             }`}
                           >
-                            · {dev.status === 'offline' ? 'Offline' : 'Online'}
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                dev.status === 'offline' ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
+                              }`}
+                            />
+                            {dev.status === 'offline' ? 'Offline' : 'Online'}
                           </span>
+                          {dev.lastSeen && (
+                            <span className="text-[11px] text-[#8D93A0]">{dev.lastSeen}</span>
+                          )}
                         </div>
                         <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] mt-1 font-mono">
-                          Installed CLIs: {dev.installedClis.join(' · ')}
+                          Installed CLIs: {dev.installedClis.join(' · ') || 'None detected'}
                         </div>
                       </div>
 
@@ -1808,14 +1992,16 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                           <FolderPlus className="w-3.5 h-3.5" />
                           Add Folder
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onToggleDeviceStatus(dev.id)}
-                          title={dev.status === 'offline' ? 'Bring device online' : 'Take device offline'}
-                          className="p-1.5 rounded-lg border border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
-                        >
-                          <Power className="w-3.5 h-3.5" />
-                        </button>
+                        {simMode && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleDeviceStatus(dev.id)}
+                            title={dev.status === 'offline' ? 'Bring device online' : 'Take device offline'}
+                            className="p-1.5 rounded-lg border border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onRemoveDevice(dev.id)}

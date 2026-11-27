@@ -187,6 +187,7 @@ export function useBoardStore() {
         snap.devices.map((d) => ({
           ...d,
           installedClis: Array.isArray(d.installedClis) ? d.installedClis : [],
+          installedModels: d.installedModels && typeof d.installedModels === 'object' ? d.installedModels : undefined,
           directories: Array.isArray(d.directories) ? d.directories : [],
         }))
       );

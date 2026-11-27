@@ -44,6 +44,7 @@ export interface ClientDevice {
   status: DeviceStatus;
   location: string;
   installedClis: RuntimeEngine[];
+  installedModels?: Record<string, string[]>;
   directories: DeviceDirectory[];
   lastSeen: string;
 }

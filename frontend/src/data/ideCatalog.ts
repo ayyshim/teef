@@ -18,11 +18,22 @@ export const ALL_CLIS: RuntimeEngine[] = [
 ];
 
 export const CLI_MODEL_PRESETS: Record<RuntimeEngine, string[]> = {
-  'Claude Code': ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
-  'Antigravity CLI': ['gemini-2.5-pro', 'claude-sonnet-4-6', 'claude-opus-4-6', 'gemini-2.5-flash'],
-  'Gemini CLI': ['gemini-2.5-pro', 'gemini-2.5-flash'],
-  'Codex CLI': ['gpt-5.3-codex', 'gpt-5-mini', 'o3'],
-  OpenCode: ['claude-sonnet-4-6', 'gpt-5', 'gemini-2.5-pro', 'deepseek-r1'],
+  'Claude Code': ['sonnet', 'opus', 'haiku', 'best', 'sonnet[1m]', 'opus[1m]'],
+  'Antigravity CLI': [
+    'gemini-4-neon-high',
+    'gemini-4-neon-xhigh',
+    'gemini-4-neon-medium',
+    'gemini-4-carbon-high',
+    'gemini-4-argon-high',
+    'gemini-4-hydrogen-high',
+    'gemini-3.8-flash-high',
+    'claude-opus-5-5-high',
+    'claude-sonnet-5-5-high',
+    'gpt-oss-120b-medium',
+  ],
+  'Gemini CLI': ['auto', 'pro', 'flash', 'flash-lite', 'gemini-2.5-pro', 'gemini-2.5-flash'],
+  'Codex CLI': ['gpt-5.3-codex', 'gpt-5-mini', 'o3', 'o4-mini'],
+  OpenCode: ['sonnet', 'opus', 'gemini-2.5-pro', 'deepseek-r1'],
   'QA Runner': [],
 };
 
