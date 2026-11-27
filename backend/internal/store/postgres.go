@@ -76,6 +76,24 @@ func (p *PostgresPersistence) Save(ctx context.Context, st *persistedState) erro
 		return err
 	}
 
+	emailRaw, _ := json.Marshal(st.Settings.Email)
+	discordRaw, _ := json.Marshal(st.Settings.Discord)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO hub_settings (id, initialized, instance_title, public_url, admin_email, email_config, discord_config, updated_at)
+		VALUES (1, $1, $2, $3, $4, $5, $6, now())
+		ON CONFLICT (id) DO UPDATE SET
+			initialized = EXCLUDED.initialized,
+			instance_title = EXCLUDED.instance_title,
+			public_url = EXCLUDED.public_url,
+			admin_email = EXCLUDED.admin_email,
+			email_config = EXCLUDED.email_config,
+			discord_config = EXCLUDED.discord_config,
+			updated_at = now()
+	`, st.Settings.Initialized, st.Settings.InstanceTitle, st.Settings.PublicURL, st.Settings.AdminEmail, emailRaw, discordRaw)
+	if err != nil {
+		return err
+	}
+
 	// Sync relational users & auth tables for direct SQL inspection
 	for _, u := range st.Users {
 		_, err = tx.Exec(ctx, `

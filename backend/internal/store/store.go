@@ -26,6 +26,7 @@ type persistedState struct {
 	Sessions      map[string]domain.UserSession        `json:"sessions"`
 	PairingTokens map[string]domain.DevicePairingToken `json:"pairingTokens"`
 	DeviceTokens  map[string]string                    `json:"deviceTokens"` // tokenHash -> deviceID
+	Settings      domain.HubSettings                   `json:"settings"`
 	Snapshot      domain.WorkspaceSnapshot             `json:"snapshot"`
 }
 
@@ -43,8 +44,43 @@ type Store struct {
 	sessions      map[string]domain.UserSession
 	pairingTokens map[string]domain.DevicePairingToken
 	deviceTokens  map[string]string // tokenHash -> deviceID
+	settings      domain.HubSettings
 	snapshot      domain.WorkspaceSnapshot
 	persist       Persistence
+}
+
+func defaultHubSettings() domain.HubSettings {
+	smtpCfg := auth.LoadMailerConfigFromEnv()
+	email := domain.EmailConfig{
+		Provider:  "none",
+		FromEmail: smtpCfg.From,
+		FromName:  "Teef",
+		SMTPHost:  smtpCfg.Host,
+		SMTPPort:  smtpCfg.Port,
+		SMTPUser:  smtpCfg.User,
+		SMTPPass:  smtpCfg.Pass,
+	}
+	if smtpCfg.Enabled() {
+		email.Provider = "smtp"
+	}
+	pub := os.Getenv("TEEF_PUBLIC_URL")
+	if pub == "" {
+		pub = "http://localhost:8080"
+	}
+	return domain.HubSettings{
+		Initialized:   false,
+		InstanceTitle: "Teef",
+		PublicURL:     pub,
+		Email:         email,
+		Discord: domain.DiscordConfig{
+			Enabled:       false,
+			NotifyGoals:   true,
+			NotifyGates:   true,
+			NotifySteer:   true,
+			NotifyDisband: true,
+			NotifyDevice:  true,
+		},
+	}
 }
 
 func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error) {
@@ -54,6 +90,7 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 		sessions:      make(map[string]domain.UserSession),
 		pairingTokens: make(map[string]domain.DevicePairingToken),
 		deviceTokens:  make(map[string]string),
+		settings:      defaultHubSettings(),
 		persist:       persist,
 	}
 
@@ -73,6 +110,9 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			}
 			if loaded.DeviceTokens != nil {
 				s.deviceTokens = loaded.DeviceTokens
+			}
+			if loaded.Settings.InstanceTitle != "" || loaded.Settings.Initialized {
+				s.settings = loaded.Settings
 			}
 			s.snapshot = loaded.Snapshot
 			return s, nil
@@ -121,9 +161,85 @@ func (s *Store) flushLocked() error {
 		Sessions:      s.sessions,
 		PairingTokens: s.pairingTokens,
 		DeviceTokens:  s.deviceTokens,
+		Settings:      s.settings,
 		Snapshot:      s.snapshot,
 	}
 	return s.persist.Save(context.Background(), st)
+}
+
+// --- Hub Settings & Initial Setup ---
+
+func (s *Store) GetSettings() domain.HubSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.settings
+}
+
+func (s *Store) UpdateSettings(fn func(cur *domain.HubSettings)) domain.HubSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(&s.settings)
+	_ = s.flushLocked()
+	return s.settings
+}
+
+// CompleteInitialSetup persists initial Hub settings, creates the operator admin account, and opens a session.
+func (s *Store) CompleteInitialSetup(settings domain.HubSettings, displayName string) (domain.HubSettings, domain.User, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.settings.Initialized {
+		return domain.HubSettings{}, domain.User{}, "", errors.New("hub is already initialized")
+	}
+
+	now := time.Now().UTC()
+	email := strings.ToLower(strings.TrimSpace(settings.AdminEmail))
+	if displayName == "" {
+		displayName = strings.Split(email, "@")[0]
+	}
+	if strings.TrimSpace(settings.InstanceTitle) == "" {
+		settings.InstanceTitle = "Teef"
+	}
+	if strings.TrimSpace(settings.PublicURL) == "" {
+		settings.PublicURL = s.settings.PublicURL
+	}
+	settings.AdminEmail = email
+	settings.Initialized = true
+	s.settings = settings
+
+	var user domain.User
+	found := false
+	for _, u := range s.users {
+		if strings.EqualFold(u.Email, email) {
+			user = u
+			found = true
+			break
+		}
+	}
+	if !found {
+		user = domain.User{
+			ID:          uuid.NewString(),
+			Email:       email,
+			DisplayName: displayName,
+			CreatedAt:   now,
+		}
+		s.users[user.ID] = user
+	}
+
+	rawSess, err := auth.GenerateToken(32)
+	if err != nil {
+		return domain.HubSettings{}, domain.User{}, "", err
+	}
+	sess := domain.UserSession{
+		TokenHash:    auth.HashToken(rawSess),
+		UserID:       user.ID,
+		TOTPVerified: true,
+		ExpiresAt:    now.Add(7 * 24 * time.Hour),
+		CreatedAt:    now,
+	}
+	s.sessions[sess.TokenHash] = sess
+	_ = s.flushLocked()
+	return s.settings, user, rawSess, nil
 }
 
 func cloneSnapshot(in domain.WorkspaceSnapshot) domain.WorkspaceSnapshot {

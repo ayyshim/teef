@@ -332,3 +332,72 @@ type WorkspaceSnapshot struct {
 	Skills   []Skill          `json:"skills"`
 	Devices  []ClientDevice   `json:"devices"`
 }
+
+type EmailConfig struct {
+	Provider     string `json:"provider"` // "none" | "smtp" | "ses" | "resend" | "postmark"
+	FromEmail    string `json:"fromEmail"`
+	FromName     string `json:"fromName"`
+	SMTPHost     string `json:"smtpHost,omitempty"`
+	SMTPPort     string `json:"smtpPort,omitempty"`
+	SMTPUser     string `json:"smtpUser,omitempty"`
+	SMTPPass     string `json:"smtpPass,omitempty"`
+	SESRegion    string `json:"sesRegion,omitempty"`
+	SESAccessKey string `json:"sesAccessKey,omitempty"`
+	SESSecretKey string `json:"sesSecretKey,omitempty"`
+	APIKey       string `json:"apiKey,omitempty"`
+}
+
+type DiscordConfig struct {
+	Enabled       bool   `json:"enabled"`
+	WebhookURL    string `json:"webhookUrl,omitempty"`
+	ChannelLabel  string `json:"channelLabel,omitempty"`
+	NotifyGoals   bool   `json:"notifyGoals"`
+	NotifyGates   bool   `json:"notifyGates"`
+	NotifySteer   bool   `json:"notifySteer"`
+	NotifyDisband bool   `json:"notifyDisband"`
+	NotifyDevice  bool   `json:"notifyDevice"`
+}
+
+type HubSettings struct {
+	Initialized   bool          `json:"initialized"`
+	InstanceTitle string        `json:"instanceTitle"`
+	PublicURL     string        `json:"publicUrl"`
+	AdminEmail    string        `json:"adminEmail"`
+	Email         EmailConfig   `json:"email"`
+	Discord       DiscordConfig `json:"discord"`
+}
+
+// MaskedCopy strips raw credentials before returning HubSettings to the browser.
+func (h HubSettings) MaskedCopy() map[string]any {
+	emailOut := map[string]any{
+		"provider":        h.Email.Provider,
+		"fromEmail":       h.Email.FromEmail,
+		"fromName":        h.Email.FromName,
+		"smtpHost":        h.Email.SMTPHost,
+		"smtpPort":        h.Email.SMTPPort,
+		"smtpUser":        h.Email.SMTPUser,
+		"hasSmtpPass":     h.Email.SMTPPass != "",
+		"sesRegion":       h.Email.SESRegion,
+		"sesAccessKey":    h.Email.SESAccessKey,
+		"hasSesSecretKey": h.Email.SESSecretKey != "",
+		"hasApiKey":       h.Email.APIKey != "",
+	}
+	discordOut := map[string]any{
+		"enabled":       h.Discord.Enabled,
+		"hasWebhookUrl": h.Discord.WebhookURL != "",
+		"channelLabel":  h.Discord.ChannelLabel,
+		"notifyGoals":   h.Discord.NotifyGoals,
+		"notifyGates":   h.Discord.NotifyGates,
+		"notifySteer":   h.Discord.NotifySteer,
+		"notifyDisband": h.Discord.NotifyDisband,
+		"notifyDevice":  h.Discord.NotifyDevice,
+	}
+	return map[string]any{
+		"initialized":   h.Initialized,
+		"instanceTitle": h.InstanceTitle,
+		"publicUrl":     h.PublicURL,
+		"adminEmail":    h.AdminEmail,
+		"email":         emailOut,
+		"discord":       discordOut,
+	}
+}

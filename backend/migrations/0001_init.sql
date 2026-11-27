@@ -209,6 +209,18 @@ CREATE TABLE IF NOT EXISTS device_pairing_tokens (
   consumed_at TIMESTAMPTZ
 );
 
+-- Hub instance settings (title, email delivery provider, Discord webhooks)
+CREATE TABLE IF NOT EXISTS hub_settings (
+  id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  initialized BOOLEAN NOT NULL DEFAULT FALSE,
+  instance_title TEXT NOT NULL DEFAULT 'Teef',
+  public_url TEXT NOT NULL DEFAULT 'http://localhost:8080',
+  admin_email TEXT NOT NULL DEFAULT '',
+  email_config JSONB NOT NULL DEFAULT '{}',
+  discord_config JSONB NOT NULL DEFAULT '{}',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Full-state JSON snapshot table for fast atomic workspace hydration on Postgres
 CREATE TABLE IF NOT EXISTS hub_state_snapshots (
   user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/notify"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/ayyshim/teef/backend/internal/store"
 	"github.com/ayyshim/teef/backend/internal/ws"
@@ -302,6 +303,15 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		})
 		if err == nil {
 			s.hub.Broadcast(frame.WorkspaceID, protocol.EventGateOpened, updated)
+			st := s.store.GetSettings()
+			notify.PostDiscordAsync(st.Discord, notify.DiscordNotice{
+				EventKind:     "gate",
+				InstanceTitle: st.InstanceTitle,
+				Workspace:     updated.Name,
+				Actor:         p.AgentName,
+				Title:         "Needs You: " + p.Title,
+				Description:   p.Detail,
+			})
 		}
 
 	case protocol.FrameDiffProduced:
@@ -402,6 +412,15 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		})
 		if err == nil {
 			s.hub.Broadcast(frame.WorkspaceID, protocol.EventGateOpened, updated)
+			st := s.store.GetSettings()
+			notify.PostDiscordAsync(st.Discord, notify.DiscordNotice{
+				EventKind:     "gate",
+				InstanceTitle: st.InstanceTitle,
+				Workspace:     updated.Name,
+				Actor:         deviceID,
+				Title:         "Pod execution failed",
+				Description:   p.Error,
+			})
 		}
 
 	case protocol.FrameJobDisbanded:
@@ -441,6 +460,14 @@ func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
 		return nil
 	})
 	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+	st := s.store.GetSettings()
+	notify.PostDiscordAsync(st.Discord, notify.DiscordNotice{
+		EventKind:     "device",
+		InstanceTitle: st.InstanceTitle,
+		Actor:         deviceID,
+		Title:         "Client device disconnected",
+		Description:   "Active pods on this machine were paused with a Needs You gate until reconnect.",
+	})
 }
 
 // EvaluateUnblocked checks queued pods whose upstream edges are all complete/approved and launches them.

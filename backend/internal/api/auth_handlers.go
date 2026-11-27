@@ -9,6 +9,7 @@ import (
 
 	"github.com/ayyshim/teef/backend/internal/auth"
 	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/notify"
 )
 
 type ctxKey string
@@ -90,12 +91,17 @@ func (s *Server) requireSessionAllowPendingTOTP(next http.HandlerFunc) http.Hand
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	settings := s.store.GetSettings()
+	emailReady := notify.EmailConfigured(settings.Email)
 	if !s.cfg.AuthRequired {
 		writeJSON(w, http.StatusOK, map[string]any{
+			"initialized":   settings.Initialized,
+			"instanceTitle": settings.InstanceTitle,
+			"publicUrl":     settings.PublicURL,
 			"authRequired":  false,
 			"authenticated": true,
 			"totpRequired":  false,
-			"smtpEnabled":   s.mailer.Enabled(),
+			"smtpEnabled":   emailReady,
 			"user": map[string]any{
 				"id":          "dev-operator",
 				"email":       "operator@teef.local",
@@ -110,20 +116,26 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	user, sess, err := s.store.GetSession(tok)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
+			"initialized":   settings.Initialized,
+			"instanceTitle": settings.InstanceTitle,
+			"publicUrl":     settings.PublicURL,
 			"authRequired":  true,
 			"authenticated": false,
 			"totpRequired":  false,
-			"smtpEnabled":   s.mailer.Enabled(),
+			"smtpEnabled":   emailReady,
 		})
 		return
 	}
 
 	totpReq := user.TOTPEnabled && !sess.TOTPVerified
 	writeJSON(w, http.StatusOK, map[string]any{
+		"initialized":   settings.Initialized,
+		"instanceTitle": settings.InstanceTitle,
+		"publicUrl":     settings.PublicURL,
 		"authRequired":  true,
 		"authenticated": !totpReq,
 		"totpRequired":  totpReq,
-		"smtpEnabled":   s.mailer.Enabled(),
+		"smtpEnabled":   emailReady,
 		"user":          user,
 	})
 }
@@ -149,14 +161,24 @@ func (s *Server) handleRequestMagicLink(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	baseURL := strings.TrimRight(s.cfg.PublicURL, "/")
-	if origin := r.Header.Get("Origin"); origin != "" && !s.mailer.Enabled() {
+	settings := s.store.GetSettings()
+	emailReady := notify.EmailConfigured(settings.Email)
+	baseURL := strings.TrimRight(settings.PublicURL, "/")
+	if baseURL == "" {
+		baseURL = strings.TrimRight(s.cfg.PublicURL, "/")
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !emailReady {
 		baseURL = strings.TrimRight(origin, "/")
 	}
 	link := baseURL + "/?magic_token=" + url.QueryEscape(rawToken)
+	title := settings.InstanceTitle
+	if title == "" {
+		title = "Teef"
+	}
 
-	if err := s.mailer.SendMagicLink(email, link); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to deliver magic link email"})
+	mailBody := "Click the link below to sign in to " + title + " (valid for 15 minutes):\n\n" + link
+	if err := notify.SendEmail(r.Context(), nil, settings.Email, title, email, "Sign in to "+title, mailBody); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "failed to deliver magic link email: " + err.Error()})
 		return
 	}
 
@@ -165,7 +187,7 @@ func (s *Server) handleRequestMagicLink(w http.ResponseWriter, r *http.Request) 
 		"email":     strings.ToLower(email),
 		"expiresIn": 900,
 	}
-	if !s.mailer.Enabled() {
+	if !emailReady {
 		resp["devMagicLink"] = link
 		resp["devToken"] = rawToken
 	}
@@ -257,9 +279,13 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to save pending TOTP secret"})
 		return
 	}
+	title := s.store.GetSettings().InstanceTitle
+	if title == "" {
+		title = "Teef"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"secret":     secret,
-		"otpauthUri": auth.BuildOTPAuthURI("Teef", user.Email, secret),
+		"otpauthUri": auth.BuildOTPAuthURI(title, user.Email, secret),
 	})
 }
 

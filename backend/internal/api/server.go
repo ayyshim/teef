@@ -13,6 +13,7 @@ import (
 	"github.com/ayyshim/teef/backend/internal/artifacts"
 	"github.com/ayyshim/teef/backend/internal/auth"
 	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/notify"
 	"github.com/ayyshim/teef/backend/internal/orchestrator"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/ayyshim/teef/backend/internal/scheduler"
@@ -68,8 +69,16 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
-	// Health & Auth
+	// Health, Setup, Settings & Auth
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/setup/status", s.handleSetupStatus)
+	s.mux.HandleFunc("POST /api/setup/complete", s.handleCompleteSetup)
+	s.mux.HandleFunc("POST /api/setup/test-email", s.handleTestEmail)
+	s.mux.HandleFunc("POST /api/setup/test-discord", s.handleTestDiscord)
+	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
+	s.mux.HandleFunc("PUT /api/settings", s.requireAuth(s.handleUpdateSettings))
+	s.mux.HandleFunc("POST /api/settings/test-email", s.requireAuth(s.handleTestEmail))
+	s.mux.HandleFunc("POST /api/settings/test-discord", s.requireAuth(s.handleTestDiscord))
 	s.mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
 	s.mux.HandleFunc("POST /api/auth/magic-link", s.handleRequestMagicLink)
 	s.mux.HandleFunc("POST /api/auth/verify", s.handleVerifyMagicLink)
@@ -607,6 +616,33 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		evType = protocol.EventGoalDisbanded
 	}
 	s.hub.Broadcast(id, evType, updated)
+
+	// Post Orchestrator updates & notices to Discord webhook if configured
+	st := s.store.GetSettings()
+	if len(updated.ChatMessages) > 0 {
+		last := updated.ChatMessages[len(updated.ChatMessages)-1]
+		if last.Sender == "orchestrator" && last.IntentTag != "Inquiry" {
+			kind := "steer"
+			switch last.IntentTag {
+			case "Goal", "Task":
+				kind = "goal"
+			case "Disband":
+				kind = "disband"
+			case "Archive":
+				kind = "archive"
+			case "Approval":
+				kind = "gate"
+			}
+			notify.PostDiscordAsync(st.Discord, notify.DiscordNotice{
+				EventKind:     kind,
+				InstanceTitle: st.InstanceTitle,
+				Workspace:     updated.Name,
+				Actor:         "Orchestrator",
+				Title:         fmt.Sprintf("[%s] %s", last.IntentTag, updated.Name),
+				Description:   last.Text,
+			})
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"board":       updated,
@@ -1166,7 +1202,10 @@ func (s *Server) handleCreatePairToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to generate pairing token"})
 		return
 	}
-	hubURL := strings.TrimRight(s.cfg.PublicURL, "/")
+	hubURL := strings.TrimRight(s.store.GetSettings().PublicURL, "/")
+	if hubURL == "" {
+		hubURL = strings.TrimRight(s.cfg.PublicURL, "/")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":      pt.Code,
 		"expiresAt": pt.ExpiresAt,
