@@ -1,0 +1,285 @@
+import {
+  AgentTeam,
+  Board,
+  CanvasNode,
+  ClientDevice,
+  DeviceDirectory,
+  MemoryEntry,
+  PersonaProfile,
+  Skill,
+  ViewportState,
+} from '../types/board';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+  totpEnabled: boolean;
+}
+
+export interface AuthStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+  totpRequired: boolean;
+  smtpEnabled: boolean;
+  user?: AuthUser;
+}
+
+export interface WorkspaceSnapshot {
+  boards: Board[];
+  teams: AgentTeam[];
+  personas: PersonaProfile[];
+  skills: Skill[];
+  devices: ClientDevice[];
+}
+
+export interface BrowserWSEvent {
+  type: string;
+  workspaceId: string;
+  timestamp: string;
+  payload: unknown;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const hubApi = {
+  // Auth (Magic Link + Optional TOTP)
+  authMe: () => request<AuthStatus>('/api/auth/me'),
+  requestMagicLink: (email: string, displayName?: string) =>
+    request<{ sent: boolean; email: string; devMagicLink?: string; devToken?: string }>(
+      '/api/auth/magic-link',
+      { method: 'POST', body: JSON.stringify({ email, displayName }) }
+    ),
+  verifyMagicLink: (token: string) =>
+    request<{ status: string; authenticated: boolean; totpRequired: boolean; user: AuthUser }>(
+      '/api/auth/verify',
+      { method: 'POST', body: JSON.stringify({ token }) }
+    ),
+  verifyTotp: (code: string) =>
+    request<{ status: string; authenticated: boolean; totpRequired: boolean; user: AuthUser }>(
+      '/api/auth/totp/verify',
+      { method: 'POST', body: JSON.stringify({ code }) }
+    ),
+  setupTotp: () =>
+    request<{ secret: string; otpauthUri: string }>('/api/auth/totp/setup', { method: 'POST' }),
+  confirmTotp: (code: string) =>
+    request<{ totpEnabled: boolean; user: AuthUser }>('/api/auth/totp/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  disableTotp: (code: string) =>
+    request<{ totpEnabled: boolean; user: AuthUser }>('/api/auth/totp/disable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  // Full state & workspaces
+  getState: () => request<WorkspaceSnapshot>('/api/state'),
+  resetPresets: () => request<WorkspaceSnapshot>('/api/reset-presets', { method: 'POST' }),
+  createWorkspace: (name: string, activeTeamId?: string) =>
+    request<Board>('/api/workspaces', {
+      method: 'POST',
+      body: JSON.stringify({ name, activeTeamId }),
+    }),
+  patchWorkspace: (
+    id: string,
+    patch: { viewport?: ViewportState; simulationRunning?: boolean; board?: Board }
+  ) =>
+    request<Board>(`/api/workspaces/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  batchNodes: (id: string, nodes: CanvasNode[]) =>
+    request<Board>(`/api/workspaces/${id}/nodes/batch`, {
+      method: 'PATCH',
+      body: JSON.stringify({ nodes }),
+    }),
+  createOperatorNode: (id: string, type: 'sticky' | 'frame' | 'memory', x: number, y: number) =>
+    request<{ node: CanvasNode; board: Board }>(`/api/workspaces/${id}/operator-nodes`, {
+      method: 'POST',
+      body: JSON.stringify({ type, x, y }),
+    }),
+  deleteNodes: (id: string, ids: string[]) =>
+    request<Board>(`/api/workspaces/${id}/nodes`, {
+      method: 'DELETE',
+      body: JSON.stringify({ ids }),
+    }),
+  addMemory: (id: string, memoryNodeId: string | null, text: string, category: MemoryEntry['category']) =>
+    request<Board>(`/api/workspaces/${id}/memory`, {
+      method: 'POST',
+      body: JSON.stringify({ memoryNodeId: memoryNodeId ?? '', text, category }),
+    }),
+  deleteMemory: (id: string, nodeId: string, entryId: string) =>
+    request<Board>(`/api/workspaces/${id}/memory/${nodeId}/entries/${entryId}`, {
+      method: 'DELETE',
+    }),
+  tidyWorkspace: (id: string) =>
+    request<Board>(`/api/workspaces/${id}/tidy`, { method: 'POST' }),
+  importWorkspace: (bundle: unknown) =>
+    request<{ board: Board; snapshot: WorkspaceSnapshot }>('/api/workspaces/import', {
+      method: 'POST',
+      body: JSON.stringify(bundle),
+    }),
+
+  // Orchestrator & Goal Lifecycle
+  sendOrchestratorMessage: (
+    id: string,
+    text: string,
+    options?: { replyToMessageId?: string; goalId?: string }
+  ) =>
+    request<{
+      board: Board;
+      teams: AgentTeam[];
+      focusNodeId?: string;
+      toast?: { title?: string; detail?: string; tone?: 'default' | 'success' | 'warning' };
+    }>(`/api/workspaces/${id}/orchestrator/messages`, {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        reply_to_message_id: options?.replyToMessageId,
+        goal_id: options?.goalId,
+      }),
+    }),
+  closeGoal: (id: string, goalId: string) =>
+    request<{ board: Board; archived?: { goal: { title: string } } }>(
+      `/api/workspaces/${id}/goals/${goalId}/close`,
+      { method: 'POST' }
+    ),
+  reopenArchive: (id: string, archiveId: string) =>
+    request<Board>(`/api/workspaces/${id}/archives/${archiveId}/reopen`, { method: 'POST' }),
+
+  // Inbox & Diffs
+  resolveInbox: (
+    id: string,
+    itemId: string,
+    action: 'approve' | 'deny' | 'answer',
+    resolution: string,
+    pinToMemory: boolean
+  ) =>
+    request<Board>(`/api/workspaces/${id}/inbox/${itemId}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ action, resolution, pin_to_memory: pinToMemory }),
+    }),
+  approveDiff: (id: string, diffId: string) =>
+    request<Board>(`/api/workspaces/${id}/diffs/${diffId}/approve`, { method: 'POST' }),
+  requestDiffChanges: (id: string, diffId: string, note?: string) =>
+    request<Board>(`/api/workspaces/${id}/diffs/${diffId}/request-changes`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  addDiffComment: (id: string, diffId: string, text: string, lineNumber?: number) =>
+    request<Board>(`/api/workspaces/${id}/diffs/${diffId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ text, line_number: lineNumber }),
+    }),
+  toggleDiffComment: (id: string, diffId: string, commentId: string) =>
+    request<Board>(`/api/workspaces/${id}/diffs/${diffId}/comments/${commentId}/toggle`, {
+      method: 'POST',
+    }),
+
+  // Teams, Library, Devices
+  saveTeam: (team: Omit<AgentTeam, 'id'> & { id?: string }) =>
+    request<AgentTeam>(team.id ? `/api/teams/${team.id}` : '/api/teams', {
+      method: team.id ? 'PUT' : 'POST',
+      body: JSON.stringify(team),
+    }),
+  deleteTeam: (teamId: string) => request<{ deleted: string }>(`/api/teams/${teamId}`, { method: 'DELETE' }),
+  setActiveTeam: (workspaceId: string, teamId: string) =>
+    request<Board>(`/api/workspaces/${workspaceId}/active-team`, {
+      method: 'POST',
+      body: JSON.stringify({ teamId }),
+    }),
+
+  savePersona: (persona: Omit<PersonaProfile, 'id'> & { id?: string }) =>
+    request<PersonaProfile>(
+      persona.id ? `/api/library/personas/${persona.id}` : '/api/library/personas',
+      { method: persona.id ? 'PUT' : 'POST', body: JSON.stringify(persona) }
+    ),
+  deletePersona: (id: string) =>
+    request<{ deleted: string }>(`/api/library/personas/${id}`, { method: 'DELETE' }),
+
+  saveSkill: (skill: Omit<Skill, 'id'> & { id?: string }) =>
+    request<Skill>(skill.id ? `/api/library/skills/${skill.id}` : '/api/library/skills', {
+      method: skill.id ? 'PUT' : 'POST',
+      body: JSON.stringify(skill),
+    }),
+  deleteSkill: (id: string) =>
+    request<{ deleted: string }>(`/api/library/skills/${id}`, { method: 'DELETE' }),
+
+  createPairToken: () =>
+    request<{ code: string; expiresAt: string; command: string }>('/api/devices/pair-token', {
+      method: 'POST',
+    }),
+  createManualDevice: (device: Omit<ClientDevice, 'id' | 'lastSeen'>) =>
+    request<ClientDevice>('/api/devices', { method: 'POST', body: JSON.stringify(device) }),
+  toggleDeviceStatus: (deviceId: string) =>
+    request<ClientDevice[]>(`/api/devices/${deviceId}/status`, { method: 'POST' }),
+  addDeviceDirectory: (deviceId: string, dir: Omit<DeviceDirectory, 'id'>) =>
+    request<DeviceDirectory>(`/api/devices/${deviceId}/directories`, {
+      method: 'POST',
+      body: JSON.stringify(dir),
+    }),
+  deleteDevice: (deviceId: string) =>
+    request<{ deleted: string }>(`/api/devices/${deviceId}`, { method: 'DELETE' }),
+  toggleMount: (workspaceId: string, deviceId: string, directoryId: string) =>
+    request<Board>(`/api/workspaces/${workspaceId}/mounts/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ deviceId, directoryId }),
+    }),
+};
+
+export function connectWorkspaceWS(
+  workspaceId: string,
+  onEvent: (ev: BrowserWSEvent) => void
+): () => void {
+  let closed = false;
+  let ws: WebSocket | null = null;
+  let timer: number | undefined;
+
+  const connect = () => {
+    if (closed) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}`;
+    ws = new WebSocket(url);
+
+    ws.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(String(evt.data)) as BrowserWSEvent;
+        onEvent(parsed);
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    ws.onclose = () => {
+      if (!closed) {
+        timer = window.setTimeout(connect, 2500);
+      }
+    };
+    ws.onerror = () => {
+      ws?.close();
+    };
+  };
+
+  connect();
+  return () => {
+    closed = true;
+    if (timer) window.clearTimeout(timer);
+    ws?.close();
+  };
+}

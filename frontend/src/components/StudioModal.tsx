@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { ALL_CLIS, DOMAIN_TAGS, EFFORT_LEVELS } from '../data/ideCatalog';
+import { hubApi } from '../lib/api';
 import {
   AgentTeam,
   AutonomyLevel,
@@ -165,6 +166,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const [devInitialPath, setDevInitialPath] = useState('~/projects/my-workspace');
   const [devInitialStack, setDevInitialStack] = useState('Documents · Markdown · PDFs');
   const [copiedToken, setCopiedToken] = useState(false);
+  const [livePairCmd, setLivePairCmd] = useState<string>('');
+  const [livePairCode, setLivePairCode] = useState<string>('');
   const [addingDirFor, setAddingDirFor] = useState<string | null>(null);
   const [newDirPath, setNewDirPath] = useState('');
   const [newDirStack, setNewDirStack] = useState('Briefs · Notes · Drafts');
@@ -1535,23 +1538,47 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                   onSubmit={handlePairSubmit}
                   className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#10141D] border border-[#E05A47]/50 space-y-3"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-display text-xs font-semibold text-[#14171F] dark:text-[#F1F4F9]">
-                      Pair Client Device to Reef Hub
+                      Pair Real Client Device (`teefd`) or Add Virtual Device
                     </span>
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText('npx reef-client pair --hub wss://hub.reef.local');
-                        setCopiedToken(true);
-                        window.setTimeout(() => setCopiedToken(false), 1800);
+                        void hubApi
+                          .createPairToken()
+                          .then((res) => {
+                            setLivePairCode(res.code);
+                            setLivePairCmd(res.command);
+                            navigator.clipboard?.writeText(res.command);
+                            setCopiedToken(true);
+                            window.setTimeout(() => setCopiedToken(false), 2200);
+                          })
+                          .catch(() => {
+                            const fallback = 'teefd pair --hub http://localhost:8080 --token REEF-LOCAL';
+                            setLivePairCmd(fallback);
+                            navigator.clipboard?.writeText(fallback);
+                            setCopiedToken(true);
+                            window.setTimeout(() => setCopiedToken(false), 2200);
+                          });
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-mono text-[#5B6270] dark:text-[#94A0B8] hover:text-[#E05A47] cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-mono text-[#E05A47] hover:underline cursor-pointer"
                     >
                       <Copy className="w-3 h-3" />
-                      {copiedToken ? 'Copied CLI command!' : 'npx reef-client pair'}
+                      {copiedToken ? 'Copied pairing command!' : 'Generate live `teefd pair` code'}
                     </button>
                   </div>
+
+                  {livePairCmd && (
+                    <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#16A34A]/40 font-mono text-[11px] flex items-center justify-between gap-2">
+                      <code className="truncate text-[#14171F] dark:text-[#F1F4F9]">{livePairCmd}</code>
+                      {livePairCode && (
+                        <span className="text-[#16A34A] dark:text-[#4ADE80] shrink-0 font-semibold">
+                          {livePairCode}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <input

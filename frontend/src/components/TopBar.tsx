@@ -14,6 +14,8 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Shield,
+  ShieldCheck,
   Sun,
   Upload,
   Users,
@@ -34,6 +36,8 @@ interface TopBarProps {
   openInboxCount: number;
   drawerOpen: boolean;
   drawerTab: 'orchestrator' | 'inbox' | 'feed';
+  totpEnabled?: boolean;
+  userEmail?: string;
   onSelectBoard: (id: string) => void;
   onCreateBoard: (name: string) => void;
   onResetPresets: () => void;
@@ -42,6 +46,7 @@ interface TopBarProps {
   onExportJson: () => void;
   onImportJson: (file: File) => void;
   onToggleTheme: () => void;
+  onOpenSecurity: () => void;
   onOpenStudioTab: (tab: StudioTab) => void;
   onOpenExplorer: (tab: ExplorerTab) => void;
   onOpenInbox: () => void;
@@ -60,6 +65,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   openInboxCount,
   drawerOpen,
   drawerTab,
+  totpEnabled,
+  userEmail,
   onSelectBoard,
   onCreateBoard,
   onResetPresets,
@@ -68,6 +75,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportJson,
   onImportJson,
   onToggleTheme,
+  onOpenSecurity,
   onOpenStudioTab,
   onOpenExplorer,
   onOpenInbox,
@@ -338,8 +346,26 @@ export const TopBar: React.FC<TopBarProps> = ({
         />
       </nav>
 
-      {/* Zone 3: Theme Toggle, Inbox Counter, Primary Orchestrator Chat CTA */}
+      {/* Zone 3: Theme Toggle, Security/2FA, Inbox Counter, Primary Orchestrator Chat CTA */}
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenSecurity}
+          title={
+            totpEnabled
+              ? `Account & Security (${userEmail || 'Operator'} · 2FA TOTP Enabled)`
+              : `Account & Security (${userEmail || 'Operator'} · Optional 2FA)`
+          }
+          aria-label="Account and 2FA Security"
+          className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5B6270] dark:text-[#94A0B8] hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors cursor-pointer"
+        >
+          {totpEnabled ? (
+            <ShieldCheck className="w-4 h-4 text-[#16A34A] dark:text-[#4ADE80]" />
+          ) : (
+            <Shield className="w-4 h-4" />
+          )}
+        </button>
+
         <button
           type="button"
           onClick={onToggleTheme}

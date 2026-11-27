@@ -10,6 +10,8 @@ import { StudioModal, StudioTab } from './components/StudioModal';
 import { AgentInspectorModal } from './components/AgentInspectorModal';
 import { ExplorerTab, FilesExplorerModal } from './components/FilesExplorerModal';
 import { ToastStack } from './components/ToastStack';
+import { AuthGate } from './components/AuthGate';
+import { SecurityModal } from './components/SecurityModal';
 import { AgentNode, DiffNode, GoalNode, ToolMode } from './types/board';
 
 export default function App() {
@@ -30,6 +32,7 @@ export default function App() {
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>('outputs');
   const [showHeatmap, setShowHeatmap] = useState(true);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 1080, height: 800 });
 
   const openInboxCount = useMemo(
@@ -268,6 +271,23 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeBoard.nodes, fitView, openOrchestratorChat, selectedIds, store]);
 
+  if (store.authLoading) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[#F7F6F3] dark:bg-[#0F1218] text-xs text-[#5B6270] dark:text-[#94A0B8]">
+        Connecting to Reef Hub…
+      </div>
+    );
+  }
+
+  if (store.authStatus.authRequired && !store.authStatus.authenticated) {
+    return (
+      <AuthGate
+        authStatus={store.authStatus}
+        onAuthenticated={() => void store.refreshAuthAndState()}
+      />
+    );
+  }
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#F7F6F3] dark:bg-[#0F1218] text-[#14171F] dark:text-[#F1F4F9]">
       {/* Top Hub Header */}
@@ -283,6 +303,8 @@ export default function App() {
         openInboxCount={openInboxCount}
         drawerOpen={drawerOpen}
         drawerTab={drawerTab}
+        totpEnabled={store.authStatus.user?.totpEnabled}
+        userEmail={store.authStatus.user?.email}
         onSelectBoard={(id) => {
           store.selectBoard(id);
           setSelectedIds([]);
@@ -297,6 +319,7 @@ export default function App() {
         onExportJson={store.exportBoardJson}
         onImportJson={store.importBoardJson}
         onToggleTheme={store.toggleTheme}
+        onOpenSecurity={() => setSecurityOpen(true)}
         onOpenStudioTab={openStudioTo}
         onOpenExplorer={openExplorerTo}
         onOpenInbox={() => {
@@ -480,6 +503,14 @@ export default function App() {
         onRequestChanges={store.requestDiffChanges}
         onAddComment={store.addDiffComment}
         onResolveComment={store.resolveDiffComment}
+      />
+
+      {/* Account & Optional 2FA TOTP Security Modal */}
+      <SecurityModal
+        open={securityOpen}
+        authStatus={store.authStatus}
+        onClose={() => setSecurityOpen(false)}
+        onAuthChanged={() => void store.refreshAuthAndState()}
       />
 
       {/* Crisp Action Toasts */}

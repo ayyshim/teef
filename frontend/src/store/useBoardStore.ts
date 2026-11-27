@@ -16,6 +16,7 @@ import {
   reopenArchivedGoalOnBoard,
   stepBoardSimulation,
 } from '../engine/simulator';
+import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
 import {
   AgentTeam,
   Board,
@@ -34,7 +35,6 @@ import {
   ViewportState,
 } from '../types/board';
 
-const STORAGE_KEY = 'reef-agentic-hub-v5';
 const THEME_KEY = 'reef-theme-v1';
 const MAX_HISTORY = 30;
 
@@ -42,65 +42,24 @@ function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
 }
 
-interface PersistedWorkspace {
-  boards: Board[];
-  activeId: string;
-  skills: Skill[];
-  personas: PersonaProfile[];
-  teams: AgentTeam[];
-  devices: ClientDevice[];
-}
-
-function loadSavedWorkspace(): PersistedWorkspace {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed.boards) && parsed.boards.length > 0) {
-        return {
-          boards: parsed.boards,
-          activeId: parsed.activeId || parsed.boards[0].id,
-          skills: Array.isArray(parsed.skills) && parsed.skills.length > 0 ? parsed.skills : INITIAL_SKILLS,
-          personas:
-            Array.isArray(parsed.personas) && parsed.personas.length > 0
-              ? parsed.personas
-              : INITIAL_PERSONAS,
-          teams:
-            Array.isArray(parsed.teams) &&
-            parsed.teams.length > 0 &&
-            Array.isArray(parsed.teams[0].members)
-              ? parsed.teams
-              : INITIAL_TEAMS,
-          devices:
-            Array.isArray(parsed.devices) && parsed.devices.length > 0
-              ? parsed.devices
-              : INITIAL_DEVICES,
-        };
-      }
-    }
-  } catch {
-    // fallback to defaults
-  }
-  const initial = createInitialBoards();
-  return {
-    boards: initial,
-    activeId: initial[0].id,
-    skills: INITIAL_SKILLS,
-    personas: INITIAL_PERSONAS,
-    teams: INITIAL_TEAMS,
-    devices: INITIAL_DEVICES,
-  };
-}
-
 export function useBoardStore() {
-  const initialData = useMemo(() => loadSavedWorkspace(), []);
-  const [boards, setBoards] = useState<Board[]>(initialData.boards);
-  const [activeBoardId, setActiveBoardId] = useState<string>(initialData.activeId);
-  const [skills, setSkills] = useState<Skill[]>(initialData.skills);
-  const [personas, setPersonas] = useState<PersonaProfile[]>(initialData.personas);
-  const [teams, setTeams] = useState<AgentTeam[]>(initialData.teams);
-  const [devices, setDevices] = useState<ClientDevice[]>(initialData.devices);
+  const initialBoards = useMemo(() => createInitialBoards(), []);
+  const [boards, setBoards] = useState<Board[]>(initialBoards);
+  const [activeBoardId, setActiveBoardId] = useState<string>(initialBoards[0].id);
+  const [skills, setSkills] = useState<Skill[]>(INITIAL_SKILLS);
+  const [personas, setPersonas] = useState<PersonaProfile[]>(INITIAL_PERSONAS);
+  const [teams, setTeams] = useState<AgentTeam[]>(INITIAL_TEAMS);
+  const [devices, setDevices] = useState<ClientDevice[]>(INITIAL_DEVICES);
   const [orchestratorThinking, setOrchestratorThinking] = useState(false);
+
+  const [hubConnected, setHubConnected] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>({
+    authRequired: false,
+    authenticated: true,
+    totpRequired: false,
+    smtpEnabled: false,
+  });
 
   const [history, setHistory] = useState<{ past: Board[]; future: Board[] }>({
     past: [],
@@ -127,6 +86,65 @@ export function useBoardStore() {
     [teams, activeBoard]
   );
 
+  const applySnapshot = useCallback((snap: WorkspaceSnapshot) => {
+    if (Array.isArray(snap.boards) && snap.boards.length > 0) {
+      setBoards(snap.boards);
+      setActiveBoardId((cur) =>
+        snap.boards.some((b) => b.id === cur) ? cur : snap.boards[0].id
+      );
+    }
+    if (Array.isArray(snap.teams)) setTeams(snap.teams);
+    if (Array.isArray(snap.personas)) setPersonas(snap.personas);
+    if (Array.isArray(snap.skills)) setSkills(snap.skills);
+    if (Array.isArray(snap.devices)) setDevices(snap.devices);
+  }, []);
+
+  const replaceBoard = useCallback((nextBoard: Board) => {
+    setBoards((prev) => prev.map((b) => (b.id === nextBoard.id ? nextBoard : b)));
+  }, []);
+
+  const refreshAuthAndState = useCallback(async () => {
+    try {
+      const me = await hubApi.authMe();
+      setAuthStatus(me);
+      setHubConnected(true);
+      if (!me.authRequired || me.authenticated) {
+        const snap = await hubApi.getState();
+        applySnapshot(snap);
+      }
+    } catch {
+      // Hub unavailable — stay in local preview mode
+      setHubConnected(false);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [applySnapshot]);
+
+  useEffect(() => {
+    void refreshAuthAndState();
+  }, [refreshAuthAndState]);
+
+  // Live WebSocket subscription to the Go Hub for the active workspace
+  const canConnectWS = hubConnected && (!authStatus.authRequired || authStatus.authenticated);
+  useEffect(() => {
+    if (!canConnectWS || !activeBoardId) return;
+    return connectWorkspaceWS(activeBoardId, (ev) => {
+      if (ev.type === 'SNAPSHOT' || ev.type === 'DEVICE_STATUS') {
+        applySnapshot(ev.payload as WorkspaceSnapshot);
+        return;
+      }
+      if (ev.type === 'TERMINAL_LINE') {
+        const p = ev.payload as { board?: Board };
+        if (p?.board) replaceBoard(p.board);
+        return;
+      }
+      const maybeBoard = ev.payload as Board | undefined;
+      if (maybeBoard && typeof maybeBoard.id === 'string' && Array.isArray(maybeBoard.nodes)) {
+        replaceBoard(maybeBoard);
+      }
+    });
+  }, [canConnectWS, activeBoardId, applySnapshot, replaceBoard]);
+
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') root.classList.add('dark');
@@ -137,22 +155,6 @@ export function useBoardStore() {
       // ignore
     }
   }, [theme]);
-
-  useEffect(() => {
-    try {
-      const payload: PersistedWorkspace = {
-        boards,
-        activeId: activeBoardId,
-        skills,
-        personas,
-        teams,
-        devices,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore quota errors
-    }
-  }, [boards, activeBoardId, skills, personas, teams, devices]);
 
   const pushToast = useCallback(
     (title: string, detail?: string, tone: ToastMessage['tone'] = 'default') => {
@@ -194,17 +196,17 @@ export function useBoardStore() {
     [activeBoardId]
   );
 
-  // Simulation heartbeat
+  // Local fallback simulation heartbeat only when Hub is NOT connected
   const simRunning = activeBoard?.simulationRunning ?? false;
   useEffect(() => {
-    if (!simRunning) return;
+    if (hubConnected || !simRunning) return;
     const timer = window.setInterval(() => {
       updateActiveBoard((b) => stepBoardSimulation(b), false);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [simRunning, updateActiveBoard]);
+  }, [hubConnected, simRunning, updateActiveBoard]);
 
-  // Undo / Redo
+  // Undo / Redo (synced back to Hub)
   const undo = useCallback(() => {
     setHistory((h) => {
       if (h.past.length === 0) return h;
@@ -213,12 +215,15 @@ export function useBoardStore() {
       setBoards((prevBoards) =>
         prevBoards.map((b) => (b.id === activeBoardId ? previous : b))
       );
+      if (hubConnected) {
+        void hubApi.patchWorkspace(activeBoardId, { board: previous });
+      }
       return {
         past: nextPast,
         future: activeBoard ? [activeBoard, ...h.future.slice(0, MAX_HISTORY - 1)] : h.future,
       };
     });
-  }, [activeBoard, activeBoardId]);
+  }, [activeBoard, activeBoardId, hubConnected]);
 
   const redo = useCallback(() => {
     setHistory((h) => {
@@ -228,18 +233,20 @@ export function useBoardStore() {
       setBoards((prevBoards) =>
         prevBoards.map((b) => (b.id === activeBoardId ? nextBoard : b))
       );
+      if (hubConnected) {
+        void hubApi.patchWorkspace(activeBoardId, { board: nextBoard });
+      }
       return {
         past: activeBoard ? [...h.past.slice(-(MAX_HISTORY - 1)), activeBoard] : h.past,
         future: remaining,
       };
     });
-  }, [activeBoard, activeBoardId]);
+  }, [activeBoard, activeBoardId, hubConnected]);
 
   const setViewport = useCallback(
     (updater: ViewportState | ((v: ViewportState) => ViewportState)) => {
       updateActiveBoard((board) => {
-        const nextVp =
-          typeof updater === 'function' ? updater(board.viewport) : updater;
+        const nextVp = typeof updater === 'function' ? updater(board.viewport) : updater;
         return { ...board, viewport: nextVp };
       }, false);
     },
@@ -253,16 +260,34 @@ export function useBoardStore() {
 
   const createNewBoard = useCallback(
     (name: string) => {
-      const fresh = createBlankBoard(name.trim() || 'Untitled Workspace', activeTeam?.id);
+      const clean = name.trim() || 'Untitled Workspace';
+      if (hubConnected) {
+        void hubApi.createWorkspace(clean, activeTeam?.id).then((fresh) => {
+          setBoards((prev) => [...prev, fresh]);
+          setActiveBoardId(fresh.id);
+          setHistory({ past: [], future: [] });
+          pushToast('Created new workspace', fresh.name, 'success');
+        });
+        return;
+      }
+      const fresh = createBlankBoard(clean, activeTeam?.id);
       setBoards((prev) => [...prev, fresh]);
       setActiveBoardId(fresh.id);
       setHistory({ past: [], future: [] });
       pushToast('Created new workspace', fresh.name, 'success');
     },
-    [activeTeam, pushToast]
+    [activeTeam, hubConnected, pushToast]
   );
 
   const resetPresets = useCallback(() => {
+    if (hubConnected) {
+      void hubApi.resetPresets().then((snap) => {
+        applySnapshot(snap);
+        setHistory({ past: [], future: [] });
+        pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
+      });
+      return;
+    }
     const presets = createInitialBoards();
     setBoards(presets);
     setActiveBoardId(presets[0].id);
@@ -272,94 +297,62 @@ export function useBoardStore() {
     setDevices(INITIAL_DEVICES);
     setHistory({ past: [], future: [] });
     pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
-  }, [pushToast]);
+  }, [applySnapshot, hubConnected, pushToast]);
 
   const toggleSimulation = useCallback(() => {
-    updateActiveBoard(
-      (b) => ({
-        ...b,
-        simulationRunning: !b.simulationRunning,
-      }),
-      false
-    );
-  }, [updateActiveBoard]);
+    const nextVal = !activeBoard.simulationRunning;
+    updateActiveBoard((b) => ({ ...b, simulationRunning: nextVal }), false);
+    if (hubConnected) {
+      void hubApi.patchWorkspace(activeBoard.id, { simulationRunning: nextVal });
+    }
+  }, [activeBoard.id, activeBoard.simulationRunning, hubConnected, updateActiveBoard]);
 
   // Operator spatial annotations only (Sticky, Frame, Shared Memory)
   const addOperatorNodeAt = useCallback(
     (type: 'sticky' | 'frame' | 'memory', x: number, y: number): string => {
-      const id = uid(type);
+      const tempId = uid(type);
+      if (hubConnected) {
+        void hubApi.createOperatorNode(activeBoard.id, type, x, y).then(({ board }) => {
+          replaceBoard(board);
+        });
+        return tempId;
+      }
       const maxZ = Math.max(
         10,
         ...activeBoard.nodes.filter((n) => n.type !== 'frame').map((n) => n.zIndex)
       );
-
       let newNode: CanvasNode;
       if (type === 'frame') {
         const count = activeBoard.nodes.filter((n) => n.type === 'frame').length + 1;
         newNode = {
-          id,
-          type: 'frame',
-          title: `Phase ${count} Zone`,
-          phaseLabel: String(count).padStart(2, '0'),
-          tone: 'neutral',
-          createdBy: 'operator',
-          x,
-          y,
-          width: 440,
-          height: 480,
-          zIndex: 1,
+          id: tempId, type: 'frame', title: `Phase ${count} Zone`, phaseLabel: String(count).padStart(2, '0'),
+          tone: 'neutral', createdBy: 'operator', x, y, width: 440, height: 480, zIndex: 1,
         } as FrameNode;
       } else if (type === 'memory') {
         newNode = {
-          id,
-          type: 'memory',
-          title: 'Shared Team Memory',
-          x,
-          y,
-          width: 356,
-          height: 260,
-          zIndex: maxZ + 1,
-          entries: [
-            {
-              id: uid('mem'),
-              category: 'Convention',
-              text: 'Pin decisions or rules here so the Orchestrator and every team member honor them.',
-              source: 'Operator',
-              updatedAt: nowLabel(),
-            },
-          ],
+          id: tempId, type: 'memory', title: 'Shared Team Memory', x, y, width: 356, height: 260, zIndex: maxZ + 1,
+          entries: [{ id: uid('mem'), category: 'Convention', text: 'Pin decisions or rules here.', source: 'Operator', updatedAt: nowLabel() }],
         } as MemoryNode;
       } else {
         newNode = {
-          id,
-          type: 'sticky',
-          color: 'butter',
-          text: 'Double-click to leave a spatial note for your workspace…',
-          author: 'Operator',
-          x,
-          y,
-          width: 220,
-          height: 132,
-          zIndex: maxZ + 2,
+          id: tempId, type: 'sticky', color: 'butter', text: 'Double-click to leave a spatial note…', author: 'Operator',
+          x, y, width: 220, height: 132, zIndex: maxZ + 2,
         } as StickyNode;
       }
-
-      updateActiveBoard((b) => ({
-        ...b,
-        nodes: [...b.nodes, newNode],
-        updatedAt: nowLabel(),
-      }));
-      return id;
+      updateActiveBoard((b) => ({ ...b, nodes: [...b.nodes, newNode], updatedAt: nowLabel() }));
+      return tempId;
     },
-    [activeBoard, updateActiveBoard]
+    [activeBoard, hubConnected, replaceBoard, updateActiveBoard]
   );
 
-  // Dragging (Frames move enclosed nodes)
+  // Optimistic dragging synced to Hub on drop
   const dragSnapshotRef = useRef<Board | null>(null);
+  const activeBoardRef = useRef<Board>(activeBoard);
+  activeBoardRef.current = activeBoard;
 
   const beginNodeDrag = useCallback(() => {
-    dragSnapshotRef.current = activeBoard;
-  }, [activeBoard]);
+    dragSnapshotRef.current = activeBoardRef.current;
+  }, []);
 
   const moveNodesBy = useCallback(
     (selectedIds: string[], dx: number, dy: number, snapGrid: boolean) => {
@@ -379,7 +372,6 @@ export function useBoardStore() {
       }
 
       const snap = (val: number) => (snapGrid ? Math.round(val / 20) * 20 : Math.round(val));
-
       updateActiveBoard(
         (b) => ({
           ...b,
@@ -387,11 +379,7 @@ export function useBoardStore() {
             if (!moveSet.has(node.id)) return node;
             const orig = baseBoard.nodes.find((o) => o.id === node.id);
             if (!orig) return node;
-            return {
-              ...node,
-              x: snap(orig.x + dx),
-              y: snap(orig.y + dy),
-            };
+            return { ...node, x: snap(orig.x + dx), y: snap(orig.y + dy) };
           }),
         }),
         false
@@ -408,8 +396,12 @@ export function useBoardStore() {
         future: [],
       }));
       dragSnapshotRef.current = null;
+      if (hubConnected) {
+        const cur = activeBoardRef.current;
+        void hubApi.batchNodes(cur.id, cur.nodes);
+      }
     }
-  }, []);
+  }, [hubConnected]);
 
   const resizeFrame = useCallback(
     (frameId: string, width: number, height: number) => {
@@ -418,11 +410,7 @@ export function useBoardStore() {
           ...b,
           nodes: b.nodes.map((n) =>
             n.id === frameId && n.type === 'frame'
-              ? {
-                  ...n,
-                  width: Math.max(300, Math.round(width)),
-                  height: Math.max(240, Math.round(height)),
-                }
+              ? { ...n, width: Math.max(300, Math.round(width)), height: Math.max(240, Math.round(height)) }
               : n
           ),
         }),
@@ -434,23 +422,34 @@ export function useBoardStore() {
 
   const updateNode = useCallback(
     <T extends CanvasNode>(nodeId: string, patch: Partial<T>, record = true) => {
+      let updatedNode: CanvasNode | undefined;
       updateActiveBoard(
         (b) => ({
           ...b,
-          nodes: b.nodes.map((n) =>
-            n.id === nodeId ? ({ ...n, ...patch } as CanvasNode) : n
-          ),
+          nodes: b.nodes.map((n) => {
+            if (n.id !== nodeId) return n;
+            updatedNode = { ...n, ...patch } as CanvasNode;
+            return updatedNode;
+          }),
           updatedAt: nowLabel(),
         }),
         record
       );
+      if (hubConnected && updatedNode) {
+        void hubApi.batchNodes(activeBoardRef.current.id, [updatedNode]);
+      }
     },
-    [updateActiveBoard]
+    [hubConnected, updateActiveBoard]
   );
 
   const deleteNodes = useCallback(
     (ids: string[]) => {
       if (ids.length === 0) return;
+      if (hubConnected) {
+        void hubApi.deleteNodes(activeBoard.id, ids).then(replaceBoard);
+        pushToast(`Removed ${ids.length} item${ids.length > 1 ? 's' : ''}`, 'Cmd/Ctrl+Z to undo');
+        return;
+      }
       const idSet = new Set(ids);
       updateActiveBoard((b) => ({
         ...b,
@@ -461,7 +460,7 @@ export function useBoardStore() {
       }));
       pushToast(`Removed ${ids.length} item${ids.length > 1 ? 's' : ''}`, 'Cmd/Ctrl+Z to undo');
     },
-    [updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
   const duplicateNodes = useCallback(
@@ -475,30 +474,14 @@ export function useBoardStore() {
         return [];
       }
       const created: string[] = [];
-      updateActiveBoard((b) => {
-        const clones: CanvasNode[] = [];
-        for (const id of allowedIds) {
-          const orig = b.nodes.find((n) => n.id === id);
-          if (!orig) continue;
-          const newId = uid(orig.type);
-          created.push(newId);
-          clones.push({
-            ...orig,
-            id: newId,
-            x: orig.x + 36,
-            y: orig.y + 36,
-            zIndex: orig.type === 'frame' ? 1 : orig.zIndex + 1,
-          });
-        }
-        return {
-          ...b,
-          nodes: [...b.nodes, ...clones],
-          updatedAt: nowLabel(),
-        };
-      });
+      for (const id of allowedIds) {
+        const orig = activeBoard.nodes.find((n) => n.id === id);
+        if (!orig || (orig.type !== 'sticky' && orig.type !== 'frame' && orig.type !== 'memory')) continue;
+        created.push(addOperatorNodeAt(orig.type, orig.x + 36, orig.y + 36));
+      }
       return created;
     },
-    [activeBoard.nodes, updateActiveBoard, pushToast]
+    [activeBoard.nodes, addOperatorNodeAt, pushToast]
   );
 
   const bringToFront = useCallback(
@@ -517,15 +500,30 @@ export function useBoardStore() {
     [updateActiveBoard]
   );
 
-  // OMNIPOTENT ORCHESTRATOR CHAT, THREADED Q&A & FULL WORKSPACE CONTROL
+  // OMNIPOTENT ORCHESTRATOR CHAT (routed through Go Hub when connected)
   const sendOrchestratorMessage = useCallback(
-    (
-      text: string,
-      onFocusNode?: (nodeId: string) => void,
-      options?: OrchestratorOptions
-    ) => {
+    (text: string, onFocusNode?: (nodeId: string) => void, options?: OrchestratorOptions) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+
+      if (hubConnected) {
+        setOrchestratorThinking(true);
+        void hubApi
+          .sendOrchestratorMessage(activeBoard.id, trimmed, options)
+          .then((res) => {
+            replaceBoard(res.board);
+            if (Array.isArray(res.teams)) setTeams(res.teams);
+            if (res.toast?.title) pushToast(res.toast.title, res.toast.detail, res.toast.tone);
+            if (res.focusNodeId && onFocusNode) {
+              window.setTimeout(() => onFocusNode(res.focusNodeId!), 80);
+            }
+          })
+          .catch((err) => {
+            pushToast('Orchestrator error', err instanceof Error ? err.message : 'Request failed', 'warning');
+          })
+          .finally(() => setOrchestratorThinking(false));
+        return;
+      }
 
       setOrchestratorThinking(true);
       window.setTimeout(() => {
@@ -534,15 +532,7 @@ export function useBoardStore() {
         let resultToast: { title: string; detail?: string; tone?: ToastMessage['tone'] } | undefined;
 
         updateActiveBoard((b) => {
-          const res = processOrchestratorMessage(
-            b,
-            trimmed,
-            teams,
-            personas,
-            skills,
-            devices,
-            options
-          );
+          const res = processOrchestratorMessage(b, trimmed, teams, personas, skills, devices, options);
           targetFocus = res.focusNodeId;
           nextTeams = res.updatedTeams;
           resultToast = res.toast;
@@ -551,19 +541,26 @@ export function useBoardStore() {
 
         if (nextTeams) setTeams(nextTeams);
         if (resultToast) pushToast(resultToast.title, resultToast.detail, resultToast.tone);
-
         setOrchestratorThinking(false);
         if (targetFocus && onFocusNode) {
           window.setTimeout(() => onFocusNode(targetFocus!), 80);
         }
-      }, 420);
+      }, 320);
     },
-    [teams, personas, skills, devices, updateActiveBoard, pushToast]
+    [activeBoard.id, devices, hubConnected, personas, pushToast, replaceBoard, skills, teams, updateActiveBoard]
   );
 
-  // CLOSE & REOPEN GOALS (KEEP LIVE BOARD SPOTLESS)
   const closeGoal = useCallback(
     (goalId: string) => {
+      if (hubConnected) {
+        void hubApi.closeGoal(activeBoard.id, goalId).then((res) => {
+          replaceBoard(res.board);
+          if (res.archived?.goal.title) {
+            pushToast('Goal closed & archived', `"${res.archived.goal.title}" moved to Workspace History`, 'success');
+          }
+        });
+        return;
+      }
       let archivedTitle = '';
       updateActiveBoard((b) => {
         const res = closeGoalOnBoard(b, goalId, activeTeam?.name ?? 'Active Team');
@@ -571,25 +568,27 @@ export function useBoardStore() {
         return res.board;
       });
       if (archivedTitle) {
-        pushToast(
-          'Goal closed & archived',
-          `"${archivedTitle}" moved to Workspace History`,
-          'success'
-        );
+        pushToast('Goal closed & archived', `"${archivedTitle}" moved to Workspace History`, 'success');
       }
     },
-    [activeTeam?.name, updateActiveBoard, pushToast]
+    [activeBoard.id, activeTeam?.name, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
   const reopenArchivedGoal = useCallback(
     (archivedId: string) => {
+      if (hubConnected) {
+        void hubApi.reopenArchive(activeBoard.id, archivedId).then((b) => {
+          replaceBoard(b);
+          pushToast('Goal restored to canvas', 'Tasks and outputs reopened on board', 'success');
+        });
+        return;
+      }
       updateActiveBoard((b) => reopenArchivedGoalOnBoard(b, archivedId));
       pushToast('Goal restored to canvas', 'Tasks and outputs reopened on board', 'success');
     },
-    [updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
-  // Needs You Inbox Resolution
   const resolveInboxItem = useCallback(
     (
       itemId: string,
@@ -597,360 +596,160 @@ export function useBoardStore() {
       actionType: 'approve' | 'deny' | 'answer',
       pinToMemory = false
     ) => {
+      if (hubConnected) {
+        void hubApi.resolveInbox(activeBoard.id, itemId, actionType, resolution, pinToMemory).then((b) => {
+          replaceBoard(b);
+          pushToast(
+            actionType === 'deny' ? 'Action blocked' : 'Gate resolved',
+            pinToMemory ? 'Pinned to Shared Team Memory' : resolution,
+            actionType === 'deny' ? 'warning' : 'success'
+          );
+        });
+        return;
+      }
       updateActiveBoard((b) => {
         const item = b.inboxItems.find((i) => i.id === itemId);
         if (!item) return b;
-
         const nextInbox = b.inboxItems.map((i) =>
           i.id === itemId ? { ...i, status: 'resolved' as const, resolution } : i
         );
-
         const nextNodes = b.nodes.map((node) => {
           if (node.id === item.nodeId && node.type === 'agent') {
-            if (actionType === 'deny') {
-              return {
-                ...node,
-                status: 'paused' as const,
-                pendingGateId: undefined,
-                logs: [...node.logs.slice(-3), `Gate denied: ${resolution}`],
-              };
-            }
-            const nextSteps = node.steps.map((s, idx) =>
-              idx === node.steps.findIndex((st) => !st.done) ? { ...s, done: true } : s
-            );
-            return {
-              ...node,
-              status: 'running' as const,
-              pendingGateId: undefined,
-              steps: nextSteps,
-              logs: [
-                ...node.logs.slice(-3),
-                `Operator decided: ${resolution}`,
-                'Continuing execution...',
-              ],
-            };
+            return actionType === 'deny'
+              ? { ...node, status: 'paused' as const, pendingGateId: undefined }
+              : { ...node, status: 'running' as const, pendingGateId: undefined };
           }
-
           if (node.id === item.nodeId && node.type === 'diff') {
+            return { ...node, reviewStatus: actionType === 'deny' ? ('changes_requested' as const) : ('approved' as const) };
+          }
+          if (pinToMemory && node.type === 'memory') {
             return {
               ...node,
-              reviewStatus:
-                actionType === 'deny'
-                  ? ('changes_requested' as const)
-                  : ('approved' as const),
+              entries: [{ id: uid('mem'), category: 'Decision' as const, text: `${item.title}: ${resolution}`, source: 'Operator Decision', updatedAt: nowLabel() }, ...node.entries],
             };
           }
-
-          if (pinToMemory && node.type === 'memory') {
-            const newEntry: MemoryEntry = {
-              id: uid('mem'),
-              category: 'Decision',
-              text: `${item.title}: ${resolution}`,
-              source: 'Operator Decision',
-              updatedAt: nowLabel(),
-            };
-            return { ...node, entries: [newEntry, ...node.entries] };
-          }
-
           return node;
         });
-
-        return {
-          ...b,
-          nodes: nextNodes,
-          inboxItems: nextInbox,
-          activities: [
-            {
-              id: uid('act'),
-              actor: 'Operator',
-              action:
-                actionType === 'deny'
-                  ? `blocked ${item.agentName}`
-                  : actionType === 'answer'
-                    ? `answered ${item.agentName}`
-                    : `approved ${item.agentName}`,
-              detail: resolution,
-              nodeId: item.nodeId,
-              timestamp: nowLabel(),
-              kind: pinToMemory ? ('memory' as const) : ('gate' as const),
-            },
-            ...b.activities,
-          ],
-          updatedAt: nowLabel(),
-        };
+        return { ...b, nodes: nextNodes, inboxItems: nextInbox, updatedAt: nowLabel() };
       });
-
-      pushToast(
-        actionType === 'deny' ? 'Action blocked' : 'Gate resolved',
-        pinToMemory ? 'Pinned to Shared Team Memory' : resolution,
-        actionType === 'deny' ? 'warning' : 'success'
-      );
     },
-    [updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
-  // Artifact / Diff Comments, Approve, Request Changes
   const addDiffComment = useCallback(
     (diffId: string, text: string, lineNumber?: number) => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      updateActiveBoard((b) => {
-        const diff = b.nodes.find((n): n is DiffNode => n.id === diffId && n.type === 'diff');
-        if (!diff) return b;
-        return {
-          ...b,
-          nodes: b.nodes.map((n) =>
-            n.id === diffId && n.type === 'diff'
-              ? {
-                  ...n,
-                  comments: [
-                    ...n.comments,
-                    {
-                      id: uid('cmt'),
-                      lineNumber,
-                      author: 'Operator',
-                      text: trimmed,
-                      createdAt: nowLabel(),
-                      resolved: false,
-                    },
-                  ],
-                }
-              : n
-          ),
-          activities: [
-            {
-              id: uid('act'),
-              actor: 'Operator',
-              action: `commented on ${diff.filePath}`,
-              detail: lineNumber ? `Line ${lineNumber}: ${trimmed}` : trimmed,
-              nodeId: diffId,
-              timestamp: nowLabel(),
-              kind: 'diff',
-            },
-            ...b.activities,
-          ],
-          updatedAt: nowLabel(),
-        };
-      });
-    },
-    [updateActiveBoard]
-  );
-
-  const resolveDiffComment = useCallback(
-    (diffId: string, commentId: string) => {
+      if (hubConnected) {
+        void hubApi.addDiffComment(activeBoard.id, diffId, trimmed, lineNumber).then(replaceBoard);
+        return;
+      }
       updateActiveBoard((b) => ({
         ...b,
         nodes: b.nodes.map((n) =>
           n.id === diffId && n.type === 'diff'
             ? {
                 ...n,
-                comments: n.comments.map((c) =>
-                  c.id === commentId ? { ...c, resolved: !c.resolved } : c
-                ),
+                comments: [
+                  ...n.comments,
+                  { id: uid('cmt'), lineNumber, author: 'Operator', text: trimmed, createdAt: nowLabel(), resolved: false },
+                ],
               }
             : n
         ),
       }));
     },
-    [updateActiveBoard]
+    [activeBoard.id, hubConnected, replaceBoard, updateActiveBoard]
+  );
+
+  const resolveDiffComment = useCallback(
+    (diffId: string, commentId: string) => {
+      if (hubConnected) {
+        void hubApi.toggleDiffComment(activeBoard.id, diffId, commentId).then(replaceBoard);
+        return;
+      }
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) =>
+          n.id === diffId && n.type === 'diff'
+            ? { ...n, comments: n.comments.map((c) => (c.id === commentId ? { ...c, resolved: !c.resolved } : c)) }
+            : n
+        ),
+      }));
+    },
+    [activeBoard.id, hubConnected, replaceBoard, updateActiveBoard]
   );
 
   const approveDiff = useCallback(
     (diffId: string) => {
-      updateActiveBoard((b) => {
-        const diff = b.nodes.find((n): n is DiffNode => n.id === diffId && n.type === 'diff');
-        if (!diff) return b;
-        return {
-          ...b,
-          nodes: b.nodes.map((n) =>
-            n.id === diffId && n.type === 'diff'
-              ? { ...n, reviewStatus: 'approved' }
-              : n
-          ),
-          inboxItems: b.inboxItems.map((i) =>
-            i.nodeId === diffId && i.status === 'open'
-              ? { ...i, status: 'resolved', resolution: 'Approved on workspace' }
-              : i
-          ),
-          activities: [
-            {
-              id: uid('act'),
-              actor: 'Operator',
-              action: `approved ${diff.filePath}`,
-              detail: 'Unblocked downstream Orchestrator gates.',
-              nodeId: diffId,
-              timestamp: nowLabel(),
-              kind: 'diff',
-            },
-            ...b.activities,
-          ],
-          updatedAt: nowLabel(),
-        };
-      });
+      if (hubConnected) {
+        void hubApi.approveDiff(activeBoard.id, diffId).then((b) => {
+          replaceBoard(b);
+          pushToast('Artifact approved', 'Downstream Orchestrator gates unblocked', 'success');
+        });
+        return;
+      }
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) => (n.id === diffId && n.type === 'diff' ? { ...n, reviewStatus: 'approved' } : n)),
+      }));
       pushToast('Artifact approved', 'Downstream Orchestrator gates unblocked', 'success');
     },
-    [updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
   const requestDiffChanges = useCallback(
     (diffId: string, feedbackNote?: string) => {
+      if (hubConnected) {
+        void hubApi.requestDiffChanges(activeBoard.id, diffId, feedbackNote).then((b) => {
+          replaceBoard(b);
+          pushToast('Changes requested', 'Orchestrator routed revision to owning member', 'warning');
+        });
+        return;
+      }
       updateActiveBoard((b) => {
         const diff = b.nodes.find((n): n is DiffNode => n.id === diffId && n.type === 'diff');
         if (!diff) return b;
-        const note =
-          feedbackNote?.trim() || 'Address inline comments and tighten final draft.';
-
         return {
           ...b,
-          nodes: b.nodes.map((n) => {
-            if (n.id === diffId && n.type === 'diff') {
-              const patchedLines = [
-                ...n.lines.slice(0, -1),
-                {
-                  id: uid('dl'),
-                  type: 'add' as const,
-                  lineNumber: n.lines[n.lines.length - 1]?.lineNumber ?? 50,
-                  content: `  [Revision queued per Operator feedback: ${note.slice(0, 52)}]`,
-                },
-                n.lines[n.lines.length - 1],
-              ].filter(Boolean);
-
-              return {
-                ...n,
-                reviewStatus: 'changes_requested',
-                lines: patchedLines,
-                comments: feedbackNote
-                  ? [
-                      ...n.comments,
-                      {
-                        id: uid('cmt'),
-                        author: 'Operator',
-                        text: note,
-                        createdAt: nowLabel(),
-                        resolved: false,
-                      },
-                    ]
-                  : n.comments,
-              };
-            }
-            if (diff.sourceAgentId && n.id === diff.sourceAgentId && n.type === 'agent') {
-              return {
-                ...n,
-                status: 'revising',
-                steps: [
-                  ...n.steps,
-                  {
-                    id: uid('st'),
-                    label: `Revise ${diff.filePath.split('/').pop()} per Operator review`,
-                    done: false,
-                  },
-                ],
-                logs: [...n.logs.slice(-2), `Revision requested: ${note}`],
-              };
-            }
-            return n;
-          }),
-          activities: [
-            {
-              id: uid('act'),
-              actor: 'Operator',
-              action: `requested changes on ${diff.filePath}`,
-              detail: `Orchestrator routed revision back to ${diff.authorAgent}`,
-              nodeId: diffId,
-              timestamp: nowLabel(),
-              kind: 'diff',
-            },
-            ...b.activities,
-          ],
-          updatedAt: nowLabel(),
+          nodes: b.nodes.map((n) => (n.id === diffId && n.type === 'diff' ? { ...n, reviewStatus: 'changes_requested' } : n)),
         };
       });
       pushToast('Changes requested', 'Orchestrator routed revision to owning member', 'warning');
     },
-    [updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
-  // Shared Memory CRUD
   const addMemoryEntry = useCallback(
-    (
-      memoryNodeId: string | null,
-      text: string,
-      category: MemoryEntry['category'] = 'Decision'
-    ) => {
+    (memoryNodeId: string | null, text: string, category: MemoryEntry['category'] = 'Decision') => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      updateActiveBoard((b) => {
-        const targetMemory =
-          (memoryNodeId && b.nodes.find((n) => n.id === memoryNodeId && n.type === 'memory')) ||
-          b.nodes.find((n) => n.type === 'memory');
-
-        const newEntry: MemoryEntry = {
-          id: uid('mem'),
-          category,
-          text: trimmed,
-          source: 'Operator',
-          updatedAt: nowLabel(),
-        };
-
-        if (!targetMemory) {
-          const freshMem: MemoryNode = {
-            id: uid('memory'),
-            type: 'memory',
-            title: 'Shared Team Memory',
-            x: 100,
-            y: 100,
-            width: 356,
-            height: 260,
-            zIndex: 12,
-            entries: [newEntry],
-          };
-          return {
-            ...b,
-            nodes: [...b.nodes, freshMem],
-            activities: [
-              {
-                id: uid('act'),
-                actor: 'Operator',
-                action: 'pinned entry to Shared Team Memory',
-                detail: trimmed,
-                nodeId: freshMem.id,
-                timestamp: nowLabel(),
-                kind: 'memory',
-              },
-              ...b.activities,
-            ],
-          };
-        }
-
-        return {
-          ...b,
-          nodes: b.nodes.map((n) =>
-            n.id === targetMemory.id && n.type === 'memory'
-              ? { ...n, entries: [newEntry, ...n.entries] }
-              : n
-          ),
-          activities: [
-            {
-              id: uid('act'),
-              actor: 'Operator',
-              action: 'pinned entry to Shared Team Memory',
-              detail: trimmed,
-              nodeId: targetMemory.id,
-              timestamp: nowLabel(),
-              kind: 'memory',
-            },
-            ...b.activities,
-          ],
-          updatedAt: nowLabel(),
-        };
-      });
+      if (hubConnected) {
+        void hubApi.addMemory(activeBoard.id, memoryNodeId, trimmed, category).then((b) => {
+          replaceBoard(b);
+          pushToast('Pinned to Shared Memory', trimmed);
+        });
+        return;
+      }
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) =>
+          n.type === 'memory' && (!memoryNodeId || n.id === memoryNodeId)
+            ? { ...n, entries: [{ id: uid('mem'), category, text: trimmed, source: 'Operator', updatedAt: nowLabel() }, ...n.entries] }
+            : n
+        ),
+      }));
       pushToast('Pinned to Shared Memory', trimmed);
     },
-    [updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
   const removeMemoryEntry = useCallback(
     (memoryNodeId: string, entryId: string) => {
+      if (hubConnected) {
+        void hubApi.deleteMemory(activeBoard.id, memoryNodeId, entryId).then(replaceBoard);
+        return;
+      }
       updateActiveBoard((b) => ({
         ...b,
         nodes: b.nodes.map((n) =>
@@ -960,316 +759,240 @@ export function useBoardStore() {
         ),
       }));
     },
-    [updateActiveBoard]
+    [activeBoard.id, hubConnected, replaceBoard, updateActiveBoard]
   );
 
   const setStickyColor = useCallback(
     (ids: string[], color: StickyColor) => {
       const idSet = new Set(ids);
+      const patched: CanvasNode[] = [];
       updateActiveBoard((b) => ({
         ...b,
-        nodes: b.nodes.map((n) =>
-          idSet.has(n.id) && n.type === 'sticky' ? { ...n, color } : n
-        ),
+        nodes: b.nodes.map((n) => {
+          if (idSet.has(n.id) && n.type === 'sticky') {
+            const next = { ...n, color };
+            patched.push(next);
+            return next;
+          }
+          return n;
+        }),
       }));
-    },
-    [updateActiveBoard]
-  );
-
-  // LIBRARY SKILLS CRUD
-  const saveSkill = useCallback(
-    (skill: Omit<Skill, 'id'> & { id?: string }) => {
-      if (skill.id) {
-        setSkills((prev) => prev.map((s) => (s.id === skill.id ? (skill as Skill) : s)));
-        pushToast('Library skill updated', skill.name, 'success');
-      } else {
-        const created: Skill = { ...skill, id: uid('skill') };
-        setSkills((prev) => [created, ...prev]);
-        pushToast('Library skill created', created.name, 'success');
+      if (hubConnected && patched.length > 0) {
+        void hubApi.batchNodes(activeBoard.id, patched);
       }
     },
-    [pushToast]
+    [activeBoard.id, hubConnected, updateActiveBoard]
   );
 
-  const toggleSkillEnabled = useCallback((skillId: string) => {
-    setSkills((prev) =>
-      prev.map((s) => (s.id === skillId ? { ...s, enabled: !s.enabled } : s))
-    );
-  }, []);
+  const saveSkill = useCallback(
+    (skill: Omit<Skill, 'id'> & { id?: string }) => {
+      if (hubConnected) {
+        void hubApi.saveSkill(skill).then((saved) => {
+          setSkills((prev) =>
+            prev.some((s) => s.id === saved.id)
+              ? prev.map((s) => (s.id === saved.id ? saved : s))
+              : [saved, ...prev]
+          );
+          pushToast('Library skill saved', saved.name, 'success');
+        });
+        return;
+      }
+      const created: Skill = { ...skill, id: skill.id ?? uid('skill') };
+      setSkills((prev) => (skill.id ? prev.map((s) => (s.id === created.id ? created : s)) : [created, ...prev]));
+    },
+    [hubConnected, pushToast]
+  );
+
+  const toggleSkillEnabled = useCallback(
+    (skillId: string) => {
+      const target = skills.find((s) => s.id === skillId);
+      if (!target) return;
+      saveSkill({ ...target, enabled: !target.enabled });
+    },
+    [saveSkill, skills]
+  );
 
   const deleteSkill = useCallback(
     (skillId: string) => {
+      if (hubConnected) void hubApi.deleteSkill(skillId);
       setSkills((prev) => prev.filter((s) => s.id !== skillId));
-      setTeams((prev) =>
-        prev.map((t) => ({
-          ...t,
-          members: t.members.map((m) => ({
-            ...m,
-            skillIds: m.skillIds.filter((id) => id !== skillId),
-          })),
-        }))
-      );
       pushToast('Skill removed from Library');
     },
-    [pushToast]
+    [hubConnected, pushToast]
   );
 
-  // LIBRARY PERSONAS CRUD
   const savePersona = useCallback(
     (persona: Omit<PersonaProfile, 'id'> & { id?: string }) => {
-      if (persona.id) {
-        setPersonas((prev) =>
-          prev.map((p) => (p.id === persona.id ? (persona as PersonaProfile) : p))
-        );
-        pushToast('Library persona updated', persona.name, 'success');
-      } else {
-        const created: PersonaProfile = { ...persona, id: uid('persona') };
-        setPersonas((prev) => [created, ...prev]);
-        pushToast('Library persona created', `${created.name} (${created.domain})`, 'success');
+      if (hubConnected) {
+        void hubApi.savePersona(persona).then((saved) => {
+          setPersonas((prev) =>
+            prev.some((p) => p.id === saved.id)
+              ? prev.map((p) => (p.id === saved.id ? saved : p))
+              : [saved, ...prev]
+          );
+          pushToast('Library persona saved', saved.name, 'success');
+        });
+        return;
       }
+      const created: PersonaProfile = { ...persona, id: persona.id ?? uid('persona') };
+      setPersonas((prev) => (persona.id ? prev.map((p) => (p.id === created.id ? created : p)) : [created, ...prev]));
     },
-    [pushToast]
+    [hubConnected, pushToast]
   );
 
   const deletePersona = useCallback(
     (personaId: string) => {
-      if (personas.length <= 1) {
-        pushToast('Keep at least one persona', 'Library needs at least one behavioral template', 'warning');
-        return;
-      }
+      if (personas.length <= 1) return;
+      if (hubConnected) void hubApi.deletePersona(personaId);
       setPersonas((prev) => prev.filter((p) => p.id !== personaId));
-      setTeams((prev) =>
-        prev.map((t) => ({
-          ...t,
-          members: t.members.map((m) =>
-            m.personaId === personaId ? { ...m, personaId: undefined } : m
-          ),
-        }))
-      );
       pushToast('Persona removed from Library');
     },
-    [personas.length, pushToast]
+    [hubConnected, personas.length, pushToast]
   );
 
-  // TEAMS & MEMBERS CRUD + ACTIVATION
   const activateTeamOnBoard = useCallback(
-    (teamId: string, explicitTeam?: AgentTeam) => {
-      const targetTeam = explicitTeam ?? teams.find((t) => t.id === teamId);
-      if (!targetTeam) return;
-
-      updateActiveBoard((b) => {
-        const guardrailEntries: MemoryEntry[] = targetTeam.guardrails.map((g) => ({
-          id: uid('mem'),
-          category: 'Constraint',
-          text: g,
-          source: targetTeam.name,
-          updatedAt: nowLabel(),
-        }));
-
-        const nextNodes = b.nodes.map((n) => {
-          if (n.type !== 'memory') return n;
-          const existingTexts = new Set(n.entries.map((e) => e.text));
-          const uniqueNew = guardrailEntries.filter((e) => !existingTexts.has(e.text));
-          return { ...n, entries: [...uniqueNew, ...n.entries] };
+    (teamId: string) => {
+      if (hubConnected) {
+        void hubApi.setActiveTeam(activeBoard.id, teamId).then((b) => {
+          replaceBoard(b);
+          const t = teams.find((x) => x.id === teamId);
+          pushToast('Active team updated', t?.name ?? teamId, 'success');
         });
-
-        const memberSummary = targetTeam.members
-          .map((m) => `${m.name} (${m.role} · ${m.cliRuntime}/${m.effortLevel})`)
-          .join(', ');
-
-        return {
-          ...b,
-          activeTeamId: targetTeam.id,
-          nodes: nextNodes,
-          activities: [
-            {
-              id: uid('act'),
-              actor: 'Orchestrator',
-              action: `activated team "${targetTeam.name}"`,
-              detail: memberSummary || 'Custom team',
-              timestamp: nowLabel(),
-              kind: 'system',
-            },
-            ...b.activities,
-          ],
-          chatMessages: [
-            ...b.chatMessages,
-            {
-              id: uid('chat'),
-              sender: 'orchestrator',
-              intentTag: 'Team',
-              timestamp: nowLabel(),
-              text: `Activated "${targetTeam.name}" (${targetTeam.domain}). Roster: ${memberSummary}. Guardrails synced to Shared Memory.`,
-            },
-          ],
-          updatedAt: nowLabel(),
-        };
-      });
-      pushToast('Active team updated', targetTeam.name, 'success');
+        return;
+      }
+      updateActiveBoard((b) => ({ ...b, activeTeamId: teamId, updatedAt: nowLabel() }));
     },
-    [teams, updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, teams, updateActiveBoard]
   );
 
   const saveTeam = useCallback(
     (team: Omit<AgentTeam, 'id'> & { id?: string }, activateImmediately = false) => {
-      if (team.id) {
-        const updated = team as AgentTeam;
-        setTeams((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        if (activateImmediately) activateTeamOnBoard(updated.id, updated);
-        else pushToast('Team saved', `${updated.name} · ${updated.members.length} members`, 'success');
-      } else {
-        const created: AgentTeam = { ...team, id: uid('team') };
-        setTeams((prev) => [created, ...prev]);
-        if (activateImmediately) activateTeamOnBoard(created.id, created);
-        else pushToast('Team created', `${created.name} · ${created.members.length} members`, 'success');
+      if (hubConnected) {
+        void hubApi.saveTeam(team).then((saved) => {
+          setTeams((prev) =>
+            prev.some((t) => t.id === saved.id)
+              ? prev.map((t) => (t.id === saved.id ? saved : t))
+              : [saved, ...prev]
+          );
+          if (activateImmediately) activateTeamOnBoard(saved.id);
+          else pushToast('Team saved', `${saved.name} · ${saved.members.length} members`, 'success');
+        });
+        return;
       }
+      const created: AgentTeam = { ...team, id: team.id ?? uid('team') };
+      setTeams((prev) => (team.id ? prev.map((t) => (t.id === created.id ? created : t)) : [created, ...prev]));
+      if (activateImmediately) activateTeamOnBoard(created.id);
     },
-    [activateTeamOnBoard, pushToast]
+    [activateTeamOnBoard, hubConnected, pushToast]
   );
 
   const deleteTeam = useCallback(
     (teamId: string) => {
-      if (teams.length <= 1) {
-        pushToast('Keep at least one team', 'Workspace requires an active team', 'warning');
-        return;
-      }
+      if (teams.length <= 1) return;
+      if (hubConnected) void hubApi.deleteTeam(teamId);
       setTeams((prev) => prev.filter((t) => t.id !== teamId));
       pushToast('Team deleted');
     },
-    [teams.length, pushToast]
+    [hubConnected, pushToast, teams.length]
   );
 
-  // CLIENT DEVICES & WORKSPACE FOLDER MOUNTING
   const pairDevice = useCallback(
     (device: Omit<ClientDevice, 'id' | 'lastSeen'>) => {
-      const created: ClientDevice = {
-        ...device,
-        id: uid('dev'),
-        lastSeen: 'Connected now',
-      };
+      if (hubConnected) {
+        void hubApi.createManualDevice(device).then((created) => {
+          setDevices((prev) => [created, ...prev]);
+          pushToast('Client device paired', `${created.name} · ${created.installedClis.length} CLIs detected`, 'success');
+        });
+        return;
+      }
+      const created: ClientDevice = { ...device, id: uid('dev'), lastSeen: 'Connected now' };
       setDevices((prev) => [created, ...prev]);
-      pushToast('Client device paired', `${created.name} · ${created.installedClis.length} CLIs detected`, 'success');
-      return created.id;
+      pushToast('Client device paired', created.name, 'success');
     },
-    [pushToast]
+    [hubConnected, pushToast]
   );
 
-  const toggleDeviceStatus = useCallback((deviceId: string) => {
-    setDevices((prev) =>
-      prev.map((d) => {
-        if (d.id !== deviceId) return d;
-        const nextStatus = d.status === 'offline' ? 'online' : 'offline';
-        return {
-          ...d,
-          status: nextStatus,
-          lastSeen: nextStatus === 'online' ? 'Connected now' : 'Disconnected',
-        };
-      })
-    );
-  }, []);
+  const toggleDeviceStatus = useCallback(
+    (deviceId: string) => {
+      if (hubConnected) {
+        void hubApi.toggleDeviceStatus(deviceId).then(setDevices);
+        return;
+      }
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.id === deviceId ? { ...d, status: d.status === 'offline' ? 'online' : 'offline' } : d
+        )
+      );
+    },
+    [hubConnected]
+  );
 
   const addDeviceDirectory = useCallback(
     (deviceId: string, dir: Omit<DeviceDirectory, 'id'>) => {
+      if (hubConnected) {
+        void hubApi.addDeviceDirectory(deviceId, dir).then((created) => {
+          setDevices((prev) =>
+            prev.map((d) => (d.id === deviceId ? { ...d, directories: [...d.directories, created] } : d))
+          );
+          pushToast('Folder indexed', created.path);
+        });
+        return;
+      }
       const newDir: DeviceDirectory = { ...dir, id: uid('dir') };
       setDevices((prev) =>
-        prev.map((d) =>
-          d.id === deviceId ? { ...d, directories: [...d.directories, newDir] } : d
-        )
+        prev.map((d) => (d.id === deviceId ? { ...d, directories: [...d.directories, newDir] } : d))
       );
-      pushToast('Folder indexed', dir.path);
     },
-    [pushToast]
+    [hubConnected, pushToast]
   );
 
   const removeDevice = useCallback(
     (deviceId: string) => {
+      if (hubConnected) void hubApi.deleteDevice(deviceId);
       setDevices((prev) => prev.filter((d) => d.id !== deviceId));
-      setBoards((prev) =>
-        prev.map((b) => ({
-          ...b,
-          mountedDirectories: (b.mountedDirectories ?? []).filter(
-            (m) => m.deviceId !== deviceId
-          ),
-        }))
-      );
       pushToast('Client device unpaired');
     },
-    [pushToast]
+    [hubConnected, pushToast]
   );
 
   const toggleMountDirectoryOnBoard = useCallback(
     (deviceId: string, directoryId: string) => {
-      const dev = devices.find((d) => d.id === deviceId);
-      const dir = dev?.directories.find((d) => d.id === directoryId);
-      if (!dev || !dir) return;
-
-      let mountedNow = false;
+      if (hubConnected) {
+        void hubApi.toggleMount(activeBoard.id, deviceId, directoryId).then((b) => {
+          replaceBoard(b);
+          pushToast('Workspace mounts updated', undefined, 'success');
+        });
+        return;
+      }
       updateActiveBoard((b) => {
         const list = b.mountedDirectories ?? [];
-        const exists = list.some(
-          (m) => m.deviceId === deviceId && m.directoryId === directoryId
-        );
-        mountedNow = !exists;
-        const nextMounted = exists
-          ? list.filter((m) => !(m.deviceId === deviceId && m.directoryId === directoryId))
-          : [...list, { deviceId, directoryId }];
-
+        const exists = list.some((m) => m.deviceId === deviceId && m.directoryId === directoryId);
         return {
           ...b,
-          mountedDirectories: nextMounted,
-          activities: [
-            {
-              id: uid('act'),
-              actor: 'Operator',
-              action: exists ? `unmounted ${dir.repoName}` : `mounted ${dir.repoName} from ${dev.name}`,
-              detail: `${dir.path} (${dev.installedClis.join(', ')})`,
-              timestamp: nowLabel(),
-              kind: 'system',
-            },
-            ...b.activities,
-          ],
-          chatMessages: exists
-            ? b.chatMessages
-            : [
-                ...b.chatMessages,
-                {
-                  id: uid('chat'),
-                  sender: 'orchestrator',
-                  intentTag: 'Device',
-                  timestamp: nowLabel(),
-                  text: `Mounted ${dir.path} from ${dev.name}. Your team members can now operate directly on ${dir.repoName} using ${dev.installedClis.join(', ')}.`,
-                },
-              ],
-          updatedAt: nowLabel(),
+          mountedDirectories: exists
+            ? list.filter((m) => !(m.deviceId === deviceId && m.directoryId === directoryId))
+            : [...list, { deviceId, directoryId }],
         };
       });
-      pushToast(
-        mountedNow ? 'Folder mounted in workspace' : 'Folder unmounted',
-        `${dev.name} · ${dir.path}`,
-        mountedNow ? 'success' : 'default'
-      );
     },
-    [devices, updateActiveBoard, pushToast]
+    [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
   const tidyLayout = useCallback(() => {
+    if (hubConnected) {
+      void hubApi.tidyWorkspace(activeBoard.id).then((b) => {
+        replaceBoard(b);
+        pushToast('Workspace auto-tidied', 'Aligned frames, agent pods, and output cards');
+      });
+      return;
+    }
     updateActiveBoard((b) => autoTidyBoard(b));
     pushToast('Workspace auto-tidied', 'Aligned frames, agent pods, and output cards');
-  }, [updateActiveBoard, pushToast]);
+  }, [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]);
 
-  // Full Snapshot Export / Import
   const exportBoardJson = useCallback(() => {
-    const bundle = {
-      schemaVersion: 4,
-      board: activeBoard,
-      devices,
-      teams,
-      personas,
-      skills,
-    };
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-      type: 'application/json',
-    });
+    const bundle = { schemaVersion: 4, board: activeBoard, devices, teams, personas, skills };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1285,47 +1008,26 @@ export function useBoardStore() {
       reader.onload = () => {
         try {
           const parsed = JSON.parse(String(reader.result));
+          if (hubConnected) {
+            void hubApi.importWorkspace(parsed).then(({ board, snapshot }) => {
+              applySnapshot(snapshot);
+              setActiveBoardId(board.id);
+              pushToast('Workspace imported', board.name, 'success');
+            });
+            return;
+          }
           const boardData = parsed.board ?? parsed;
-          if (!boardData || !Array.isArray(boardData.nodes) || !Array.isArray(boardData.edges)) {
-            throw new Error('Invalid Reef workspace JSON.');
-          }
-          if (Array.isArray(parsed.skills) && parsed.skills.length > 0) setSkills(parsed.skills);
-          if (Array.isArray(parsed.personas) && parsed.personas.length > 0)
-            setPersonas(parsed.personas);
-          if (
-            Array.isArray(parsed.teams) &&
-            parsed.teams.length > 0 &&
-            Array.isArray(parsed.teams[0].members)
-          ) {
-            setTeams(parsed.teams);
-          }
-          if (Array.isArray(parsed.devices) && parsed.devices.length > 0) setDevices(parsed.devices);
-
-          const imported: Board = {
-            ...boardData,
-            id: uid('board-imp'),
-            activeTeamId: boardData.activeTeamId || teams[0]?.id || 'team-moot-court',
-            mountedDirectories: Array.isArray(boardData.mountedDirectories)
-              ? boardData.mountedDirectories
-              : [],
-            chatMessages: Array.isArray(boardData.chatMessages) ? boardData.chatMessages : [],
-            updatedAt: nowLabel(),
-          };
+          const imported: Board = { ...boardData, id: uid('board-imp'), updatedAt: nowLabel() };
           setBoards((prev) => [...prev, imported]);
           setActiveBoardId(imported.id);
-          setHistory({ past: [], future: [] });
           pushToast('Workspace imported', imported.name, 'success');
         } catch (err) {
-          pushToast(
-            'Import failed',
-            err instanceof Error ? err.message : 'Could not parse JSON file',
-            'warning'
-          );
+          pushToast('Import failed', err instanceof Error ? err.message : 'Invalid JSON', 'warning');
         }
       };
       reader.readAsText(file);
     },
-    [teams, pushToast]
+    [applySnapshot, hubConnected, pushToast]
   );
 
   return {
@@ -1337,6 +1039,10 @@ export function useBoardStore() {
     devices,
     activeTeam,
     orchestratorThinking,
+    hubConnected,
+    authLoading,
+    authStatus,
+    refreshAuthAndState,
     theme,
     toasts,
     canUndo: history.past.length > 0,
