@@ -36,6 +36,54 @@ type Options struct {
 	SimMode               bool
 	SkipAppendOperatorMsg bool
 	OperatorMessageID     string
+	AttachmentIDs         []string
+}
+
+// LinkAttachmentsToGoal links attachment metadata and canvas attachment nodes to a goal (and adds context edges).
+func LinkAttachmentsToGoal(b *domain.Board, attIDs []string, goalID, messageID string) {
+	if goalID == "" || len(attIDs) == 0 {
+		return
+	}
+	want := make(map[string]bool, len(attIDs))
+	for _, id := range attIDs {
+		if s := strings.TrimSpace(id); s != "" {
+			want[s] = true
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	linkedAttIDs := make(map[string]bool)
+	for i := range b.Attachments {
+		if want[b.Attachments[i].ID] || (b.Attachments[i].ShortID != "" && want[b.Attachments[i].ShortID]) {
+			if b.Attachments[i].GoalID == "" {
+				b.Attachments[i].GoalID = goalID
+			}
+			if b.Attachments[i].MessageID == "" && messageID != "" {
+				b.Attachments[i].MessageID = messageID
+			}
+			linkedAttIDs[b.Attachments[i].ID] = true
+		}
+	}
+	for i := range b.Nodes {
+		if b.Nodes[i].Type == "attachment" && (linkedAttIDs[b.Nodes[i].AttachmentID] || want[b.Nodes[i].ShortID]) {
+			if b.Nodes[i].GoalID == "" {
+				b.Nodes[i].GoalID = goalID
+			}
+			hasEdge := false
+			for _, e := range b.Edges {
+				if e.SourceID == b.Nodes[i].ID && e.TargetID == goalID {
+					hasEdge = true
+					break
+				}
+			}
+			if !hasEdge {
+				b.Edges = append(b.Edges, domain.CanvasEdge{
+					ID: uid("edge"), SourceID: b.Nodes[i].ID, TargetID: goalID, Kind: "context", Label: "Attachment",
+				})
+			}
+		}
+	}
 }
 
 func appendChat(msgs []domain.ChatMessage, opMsg, reply domain.ChatMessage, skipOp bool) []domain.ChatMessage {
@@ -455,6 +503,39 @@ func CloseGoal(board domain.Board, goalID, teamName string) (domain.Board, *doma
 			archivedMsgs = append(archivedMsgs, m)
 		}
 	}
+	var archivedAtts, remainingAtts []domain.Attachment
+	archivedAttIDs := make(map[string]bool)
+	for _, a := range board.Attachments {
+		if a.GoalID == goalID || (a.PodID != "" && related[a.PodID]) {
+			archivedAtts = append(archivedAtts, a)
+			archivedAttIDs[a.ID] = true
+		} else {
+			remainingAtts = append(remainingAtts, a)
+		}
+	}
+	if len(archivedAttIDs) > 0 {
+		filteredNodes := make([]domain.CanvasNode, 0, len(remainingNodes))
+		removedAttNodeIDs := make(map[string]bool)
+		for _, n := range remainingNodes {
+			if n.Type == "attachment" && archivedAttIDs[n.AttachmentID] {
+				removedAttNodeIDs[n.ID] = true
+				continue
+			}
+			filteredNodes = append(filteredNodes, n)
+		}
+		remainingNodes = filteredNodes
+		if len(removedAttNodeIDs) > 0 {
+			filteredEdges := make([]domain.CanvasEdge, 0, len(remainingEdges))
+			for _, e := range remainingEdges {
+				if removedAttNodeIDs[e.SourceID] || removedAttNodeIDs[e.TargetID] {
+					archivedEdges = append(archivedEdges, e)
+					continue
+				}
+				filteredEdges = append(filteredEdges, e)
+			}
+			remainingEdges = filteredEdges
+		}
+	}
 
 	completedGoal := *goalNode
 	completedGoal.Status = "complete"
@@ -469,6 +550,7 @@ func CloseGoal(board domain.Board, goalID, teamName string) (domain.Board, *doma
 		SummaryNote: fmt.Sprintf("Closed with %d tasks, %d outputs, and %d spatial frames cleared from canvas.", len(tasks), len(outputs), len(frames)),
 		Tasks:       tasks,
 		Outputs:     outputs,
+		Attachments: archivedAtts,
 		Edges:       archivedEdges,
 		Frames:      frames,
 		Activities:  archivedActs,
@@ -482,6 +564,7 @@ func CloseGoal(board domain.Board, goalID, teamName string) (domain.Board, *doma
 	board.Nodes = remainingNodes
 	board.Edges = remainingEdges
 	board.InboxItems = remainingInbox
+	board.Attachments = remainingAtts
 	board.ArchivedGoals = append([]domain.ArchivedGoal{rec}, board.ArchivedGoals...)
 	board.Activities = append([]domain.ActivityItem{{
 		ID:        uid("act"),
@@ -536,6 +619,15 @@ func ReopenArchivedGoal(board domain.Board, archiveID string) domain.Board {
 	for _, o := range arch.Outputs {
 		if !existing[o.ID] {
 			board.Nodes = append(board.Nodes, o)
+		}
+	}
+	existingAtts := make(map[string]bool, len(board.Attachments))
+	for _, a := range board.Attachments {
+		existingAtts[a.ID] = true
+	}
+	for _, a := range arch.Attachments {
+		if !existingAtts[a.ID] {
+			board.Attachments = append(board.Attachments, a)
 		}
 	}
 	existingEdges := make(map[string]bool, len(board.Edges))
@@ -1057,10 +1149,12 @@ func processMessageInternal(
 		Timestamp:       "Just now",
 		Category:        opCat,
 		ParentMessageID: opts.ReplyToMessageID,
+		AttachmentIDs:   opts.AttachmentIDs,
 	}
 	if contextGoal != nil {
 		opMsg.GoalID = contextGoal.ID
 		opMsg.GoalTitle = contextGoal.Title
+		LinkAttachmentsToGoal(&board, opts.AttachmentIDs, contextGoal.ID, opMsg.ID)
 	}
 
 	// 0. THREADED NON-MUTATING INQUIRY
@@ -1746,6 +1840,7 @@ func createAndDecomposeGoal(
 		opMsg.Category = "goal"
 		opMsg.GoalID = goalID
 		opMsg.GoalTitle = title
+		LinkAttachmentsToGoal(&board, opMsg.AttachmentIDs, goalID, opMsg.ID)
 		actions := []domain.ChatActionRef{{Label: "Goal Card", NodeID: goalID}}
 		for _, pod := range spawned {
 			actions = append(actions, domain.ChatActionRef{Label: pod.Persona + " Pod", NodeID: pod.ID})
@@ -1915,6 +2010,7 @@ func createAndDecomposeGoal(
 	opMsg.Category = "goal"
 	opMsg.GoalID = goalID
 	opMsg.GoalTitle = title
+	LinkAttachmentsToGoal(&board, opMsg.AttachmentIDs, goalID, opMsg.ID)
 	reply := domain.ChatMessage{
 		ID: uid("chat"), Sender: "orchestrator", Category: "goal", GoalID: goalID, GoalTitle: title, IntentTag: "Goal", Timestamp: "Just now",
 		Text: fmt.Sprintf("Created goal %q and dispatched 3 wired pods from %s across your mounted folders with an initial draft artifact.", title, teamName),

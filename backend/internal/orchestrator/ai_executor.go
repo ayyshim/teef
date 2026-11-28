@@ -62,6 +62,7 @@ func ApplyAIDecision(
 		Timestamp:       "Just now",
 		Category:        opCat,
 		ParentMessageID: opts.ReplyToMessageID,
+		AttachmentIDs:   opts.AttachmentIDs,
 	}
 	if contextGoal != nil {
 		opMsg.GoalID = contextGoal.ID
@@ -786,6 +787,7 @@ func applyAIDispatchGoal(
 	opMsg.Category = "goal"
 	opMsg.GoalID = goalID
 	opMsg.GoalTitle = title
+	LinkAttachmentsToGoal(&board, opts.AttachmentIDs, goalID, opMsg.ID)
 	replyMsg.Category = "goal"
 	replyMsg.GoalID = goalID
 	replyMsg.GoalTitle = title

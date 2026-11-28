@@ -231,6 +231,29 @@ func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNo
 		}
 	}
 
+	var attachments []protocol.AttachmentContext
+	seenAtt := make(map[string]bool)
+	for _, a := range board.Attachments {
+		if seenAtt[a.ID] {
+			continue
+		}
+		linked := (a.PodID != "" && a.PodID == pod.ID) ||
+			(parentGoal != nil && a.GoalID != "" && a.GoalID == parentGoal.ID)
+		if !linked {
+			continue
+		}
+		seenAtt[a.ID] = true
+		attachments = append(attachments, protocol.AttachmentContext{
+			ID:            a.ID,
+			ShortID:       a.ShortID,
+			FileName:      a.FileName,
+			MimeType:      a.MimeType,
+			SizeBytes:     a.SizeBytes,
+			FilePath:      a.StoragePath,
+			ExtractedText: a.ExtractedText,
+		})
+	}
+
 	return protocol.DispatchJobPayload{
 		JobID:               "job-" + pod.ID,
 		WorkspaceID:         workspaceID,
@@ -256,6 +279,7 @@ func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNo
 		OwnedPaths:          append([]string{}, pod.OwnedPaths...),
 		SiblingTasks:        siblingTasks,
 		UpstreamHandoffs:    upstreamHandoffs,
+		Attachments:         attachments,
 		SessionID:           pod.SessionID,
 	}
 }

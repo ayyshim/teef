@@ -29,11 +29,12 @@ import (
 )
 
 type Config struct {
-	PublicURL    string
-	AuthRequired bool
-	SimMode      bool
-	WebFS        fs.FS
-	WebDir       string
+	PublicURL      string
+	AuthRequired   bool
+	SimMode        bool
+	WebFS          fs.FS
+	WebDir         string
+	AttachmentsDir string
 }
 
 type Server struct {
@@ -126,7 +127,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/close", s.requireAuth(s.handleCloseGoal))
 	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/disband", s.requireAuth(s.handleDisbandGoal))
 	s.mux.HandleFunc("POST /api/workspaces/{id}/tasks/{agentId}/disband", s.requireAuth(s.handleDisbandTask))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/tasks/{agentId}/messages", s.requireAuth(s.handleAgentChatMessage))
 	s.mux.HandleFunc("POST /api/workspaces/{id}/archives/{archiveId}/reopen", s.requireAuth(s.handleReopenArchive))
+
+	// Attachments
+	s.mux.HandleFunc("POST /api/workspaces/{id}/attachments", s.requireAuth(s.handleUploadAttachment))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/attachments", s.requireAuth(s.handleListAttachments))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/attachments/{attachmentId}", s.requireAuth(s.handleGetAttachment))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/attachments/{attachmentId}/content", s.requireAuth(s.handleDownloadAttachment))
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}/attachments/{attachmentId}", s.requireAuth(s.handleDeleteAttachment))
 
 	// Inbox Gates & Output Reviews
 	s.mux.HandleFunc("POST /api/workspaces/{id}/inbox/{itemId}/resolve", s.requireAuth(s.handleResolveInbox))
@@ -731,13 +740,15 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Text             string `json:"text"`
-		ReplyToMessageID string `json:"reply_to_message_id"`
-		ReplyToCamel     string `json:"replyToMessageId"`
-		GoalID           string `json:"goal_id"`
-		GoalIDCamel      string `json:"goalId"`
+		Text               string   `json:"text"`
+		ReplyToMessageID   string   `json:"reply_to_message_id"`
+		ReplyToCamel       string   `json:"replyToMessageId"`
+		GoalID             string   `json:"goal_id"`
+		GoalIDCamel        string   `json:"goalId"`
+		AttachmentIDs      []string `json:"attachmentIds"`
+		AttachmentIDsSnake []string `json:"attachment_ids"`
 	}
-	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
+	if err := decodeJSON(r, &body); err != nil || (strings.TrimSpace(body.Text) == "" && len(body.AttachmentIDs) == 0 && len(body.AttachmentIDsSnake) == 0) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message text required"})
 		return
 	}
@@ -749,6 +760,10 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 	if goalID == "" {
 		goalID = body.GoalIDCamel
 	}
+	attIDs := body.AttachmentIDs
+	if len(attIDs) == 0 {
+		attIDs = body.AttachmentIDsSnake
+	}
 
 	var result orchestrator.Result
 	var aiBackend string
@@ -757,6 +772,9 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		//    instantly and survives browser refreshes/disconnects without interrupting the AI turn.
 		opMsgID := uid("chat")
 		trimmedText := strings.TrimSpace(body.Text)
+		if trimmedText == "" && len(attIDs) > 0 {
+			trimmedText = fmt.Sprintf("Attached %d file(s).", len(attIDs))
+		}
 		prevChatLen := 0
 		prevThinking := false
 		updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
@@ -788,6 +806,10 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 				GoalID:          ctxGoalID,
 				GoalTitle:       ctxGoalTitle,
 				ParentMessageID: replyTo,
+				AttachmentIDs:   attIDs,
+			}
+			if len(attIDs) > 0 && ctxGoalID != "" {
+				orchestrator.LinkAttachmentsToGoal(b, attIDs, ctxGoalID, opMsgID)
 			}
 			b.ChatMessages = append(b.ChatMessages, opMsg)
 			b.OrchestratorThinking = true
@@ -814,7 +836,7 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		snapBefore := s.store.Snapshot()
 
 		// 2. Run Orchestrator AI in a detached background context (never cancelled by browser refresh!)
-		go s.runDetachedOrchestratorTurn(id, opMsgID, trimmedText, replyTo, goalID, boardBefore, snapBefore)
+		go s.runDetachedOrchestratorTurn(id, opMsgID, trimmedText, replyTo, goalID, attIDs, boardBefore, snapBefore)
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"board":   updated,
@@ -824,11 +846,16 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	msgText := strings.TrimSpace(body.Text)
+	if msgText == "" && len(attIDs) > 0 {
+		msgText = fmt.Sprintf("Attached %d file(s).", len(attIDs))
+	}
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
-		result = orchestrator.ProcessMessage(*b, body.Text, snap.TeamsForWorkspace(id), snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
+		result = orchestrator.ProcessMessage(*b, msgText, snap.TeamsForWorkspace(id), snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
 			ReplyToMessageID: replyTo,
 			GoalID:           goalID,
 			SimMode:          s.cfg.SimMode,
+			AttachmentIDs:    attIDs,
 		})
 		*b = result.Board
 		if result.UpdatedTeams != nil {
@@ -878,6 +905,7 @@ func (s *Server) pushOrchestratorThinkingStep(wsID, step string, replaceLast boo
 
 func (s *Server) runDetachedOrchestratorTurn(
 	wsID, opMsgID, text, replyTo, goalID string,
+	attIDs []string,
 	boardSnap domain.Board,
 	fullSnap domain.WorkspaceSnapshot,
 ) {
@@ -970,6 +998,7 @@ func (s *Server) runDetachedOrchestratorTurn(
 				SimMode:               false,
 				SkipAppendOperatorMsg: true,
 				OperatorMessageID:     opMsgID,
+				AttachmentIDs:         attIDs,
 			},
 		},
 		s.buildDeviceOrchestratorAsker(fullSnap.Devices),
@@ -998,6 +1027,7 @@ func (s *Server) runDetachedOrchestratorTurn(
 			SimMode:               false,
 			SkipAppendOperatorMsg: true,
 			OperatorMessageID:     opMsgID,
+			AttachmentIDs:         attIDs,
 		}
 		prevMsgLen := len(b.ChatMessages)
 		switch {

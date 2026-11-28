@@ -833,6 +833,27 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		}
 	}
 
+	// Attachments sent directly with this Operator message
+	if len(in.Options.AttachmentIDs) > 0 {
+		attSet := make(map[string]bool, len(in.Options.AttachmentIDs))
+		for _, id := range in.Options.AttachmentIDs {
+			attSet[id] = true
+		}
+		var attached []domain.Attachment
+		for _, a := range in.Board.Attachments {
+			if attSet[a.ID] || (a.ShortID != "" && attSet[a.ShortID]) {
+				attached = append(attached, a)
+			}
+		}
+		if len(attached) > 0 {
+			user.WriteString("\nATTACHED FILES IN THIS MESSAGE:\n")
+			for _, a := range attached {
+				em := populateAttachmentMention(EntityMention{Raw: "@a:" + a.ShortID, Prefix: "a", Kind: "attachment"}, a, in.Board.Nodes)
+				fmt.Fprintf(&user, "=== @a:%s (%s) ===\n%s\n", a.ShortID, a.FileName, em.Content)
+			}
+		}
+	}
+
 	// Referenced @t:ID / @n:ID / @o:ID / @a:ID / @g:ID canvas entities
 	if entityMentions := ExtractEntityMentions(in.UserText, in.Board); len(entityMentions) > 0 {
 		user.WriteString("\nREFERENCED CANVAS ENTITIES (from Operator @mentions):\n")
