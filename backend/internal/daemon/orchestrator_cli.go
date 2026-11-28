@@ -38,7 +38,8 @@ func RunOrchestratorPrompt(ctx context.Context, adapters []CLIAdapter, req proto
 		}
 		effort := strings.TrimSpace(req.EffortLevel)
 		if effort == "" {
-			effort = "high"
+			// Default to low effort for ultra-snappy (~4-8s) Orchestrator JSON routing & planning while keeping full Opus intelligence.
+			effort = "low"
 		}
 
 		callCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
@@ -119,6 +120,9 @@ func execOrchestratorCLI(
 			"-p",
 			"--output-format", "text",
 			"--no-session-persistence",
+			"--strict-mcp-config",
+			"--disable-slash-commands",
+			"--no-chrome",
 			"--tools", "",
 			"--model", usedModel,
 		)
@@ -141,7 +145,6 @@ func execOrchestratorCLI(
 		}
 		args = append(args,
 			"-p", combinedPrompt,
-			"--mode", "plan",
 			"--output-format", "text",
 			"--disable-slash-commands",
 			"--model", usedModel,

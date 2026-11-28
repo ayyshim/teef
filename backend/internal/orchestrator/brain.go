@@ -282,9 +282,6 @@ func invokeAIModel(
 			return "", ThinkMeta{}, ErrNoAIBackend
 		}
 		effort := strings.TrimSpace(cfg.EffortLevel)
-		if effort == "" {
-			effort = "high"
-		}
 		res, devName, err := deviceAsk(ctx, protocol.OrchestratorAskReqPayload{
 			SystemPrompt: systemPrompt,
 			UserPrompt:   userPrompt,
@@ -472,8 +469,8 @@ CRITICAL DECISION RULES:
    - Use "dispatch_goal" or "dispatch_task" ONLY when the Operator clearly asks to build, implement, fix, refactor, test, review/audit as a task, run, start, dispatch, or approves a plan you just proposed (e.g., "yes, go ahead", "dispatch it", "run that").
    - When dispatching, decompose smart, role-specific tasks tailored to the ACTUAL members in the Active Team roster, using real shared directories from the paired devices.
    - PARALLEL OWNERSHIP & DEPENDENCIES:
-     * When spawning 2+ parallel pods in the same folder, assign disjoint "ownedPaths" (relative file/dir paths) to each pod so they never overwrite each other's edits.
-     * Whenever a task depends on outputs from earlier sibling tasks (e.g. synthesizing audit reports into a final spec, integrating frontend+backend, or running final QA after implementation), set "dependsOn": ["<Upstream MemberName or Task Title>"]! Upstream pods will run in parallel and the dependent pod will wait in "queued" state and automatically receive their completed Result Summaries on handoff.
+     * Maximize parallelism and speed: launch independent backend, frontend, docs, or discovery tasks IN PARALLEL with disjoint "ownedPaths" instead of blocking the whole team behind one slow monolithic discovery pod.
+     * Only use "dependsOn": ["<Upstream MemberName or Task Title>"] when a task genuinely requires an earlier pod's completed output (e.g. final QA or merging separate audit reports). Keep every pod's prompt focused with concrete files/directories so each finishes fast (1-4 min).
    - If the Operator is replying inside a thread (threadReply=true), answer in "chat" unless they explicitly ask to execute a command.
 3. BE VERBOSE, TRANSPARENT, AND INSIGHTFUL ABOUT GOALS & TASKS — AND ESTIMATE TIME.
    - Never fabricate file contents, diffs, or agent outputs that are not in the workspace context below.
