@@ -150,7 +150,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onOpenWorkspaceSettings}
-            title="Workspace settings (logo, name, archive)"
+            title="Workspace settings (logo, name, archive, delete)"
             aria-label="Workspace settings"
             className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[#5B6270] dark:text-[#94A0B8] hover:bg-[#F2F0EB] dark:hover:bg-[#1E2430] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors shrink-0 cursor-pointer"
           >

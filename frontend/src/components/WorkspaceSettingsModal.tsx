@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ImagePlus, RotateCcw, Settings2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ImagePlus, RotateCcw, Settings2, Trash2, X } from 'lucide-react';
 import { Board } from '../types/board';
 import { TeefLogo } from './TeefLogo';
 
 interface WorkspaceSettingsModalProps {
   open: boolean;
   board: Board;
+  // False for the only workspace, which the hub refuses to delete.
+  canDelete: boolean;
   onClose: () => void;
   onSave: (patch: { name?: string; subtitle?: string; logo?: string; archived?: boolean }) => void;
+  onDelete: () => void;
 }
 
 const MAX_LOGO_BYTES = 512 * 1024;
@@ -15,13 +18,17 @@ const MAX_LOGO_BYTES = 512 * 1024;
 export const WorkspaceSettingsModal: React.FC<WorkspaceSettingsModalProps> = ({
   open,
   board,
+  canDelete,
   onClose,
   onSave,
+  onDelete,
 }) => {
   const [name, setName] = useState(board.name);
   const [subtitle, setSubtitle] = useState(board.subtitle);
   const [logo, setLogo] = useState(board.logo ?? '');
   const [error, setError] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -30,7 +37,11 @@ export const WorkspaceSettingsModal: React.FC<WorkspaceSettingsModalProps> = ({
     setSubtitle(board.subtitle);
     setLogo(board.logo ?? '');
     setError(null);
+    setConfirmingDelete(false);
+    setConfirmText('');
   }, [open, board.id, board.name, board.subtitle, board.logo]);
+
+  const deleteConfirmed = confirmText.trim() === board.name.trim();
 
   if (!open) return null;
 
@@ -70,6 +81,12 @@ export const WorkspaceSettingsModal: React.FC<WorkspaceSettingsModalProps> = ({
 
   const handleToggleArchive = () => {
     onSave({ archived: !board.archived });
+    onClose();
+  };
+
+  const handleDelete = () => {
+    if (!canDelete || !deleteConfirmed) return;
+    onDelete();
     onClose();
   };
 
@@ -227,6 +244,78 @@ export const WorkspaceSettingsModal: React.FC<WorkspaceSettingsModalProps> = ({
                 </>
               )}
             </button>
+          </div>
+
+          {/* Delete Section */}
+          <div className="pt-4 border-t border-[#ECEAE3] dark:border-[#232A38] space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">Delete Workspace</div>
+                <p className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] mt-0.5">
+                  {canDelete
+                    ? 'Permanently removes its canvas, goals, chat and history, plus teams, personas and skills used only here. Running pods are stopped. This cannot be undone.'
+                    : 'Your only workspace cannot be deleted. Create another workspace first.'}
+                </p>
+              </div>
+              {!confirmingDelete && (
+                <button
+                  type="button"
+                  disabled={!canDelete}
+                  onClick={() => {
+                    setConfirmText('');
+                    setConfirmingDelete(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 bg-[#DC2626] text-white hover:bg-[#B91C1C] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[#DC2626]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete
+                </button>
+              )}
+            </div>
+
+            {confirmingDelete && (
+              <div className="rounded-lg border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#2A161A] p-3 space-y-2">
+                <label
+                  htmlFor="confirm-delete-workspace"
+                  className="block text-[11px] text-[#B91C1C] dark:text-[#FCA5A5]"
+                >
+                  Type <span className="font-semibold">{board.name}</span> to confirm.
+                </label>
+                <input
+                  id="confirm-delete-workspace"
+                  autoFocus
+                  autoComplete="off"
+                  value={confirmText}
+                  onChange={(e) => setConfirmText(e.target.value)}
+                  onKeyDown={(e) => {
+                    // Enter must never submit the settings form from here.
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleDelete();
+                    }
+                  }}
+                  className="w-full text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#0F1218] border border-[#FECACA] dark:border-[#7F1D1D] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#DC2626]"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(false)}
+                    className="px-3 py-1.5 rounded-lg text-xs text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!deleteConfirmed}
+                    onClick={handleDelete}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#DC2626] text-white hover:bg-[#B91C1C] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[#DC2626]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete forever
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="pt-2 flex justify-end gap-2">

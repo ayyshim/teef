@@ -565,12 +565,14 @@ export default function App() {
         onResolveComment={store.resolveDiffComment}
       />
 
-      {/* Workspace Settings Modal (Name, Logo, Archive) */}
+      {/* Workspace Settings Modal (Name, Logo, Archive, Delete) */}
       <WorkspaceSettingsModal
         open={workspaceSettingsOpen}
         board={activeBoard}
+        canDelete={store.boards.length > 1}
         onClose={() => setWorkspaceSettingsOpen(false)}
         onSave={(patch) => store.updateWorkspaceSettings(activeBoard.id, patch)}
+        onDelete={() => store.deleteWorkspace(activeBoard.id)}
       />
 
       {/* Account & Optional 2FA TOTP Security Modal */}
