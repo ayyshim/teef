@@ -208,6 +208,11 @@ export function useBoardStore() {
   const dragSnapshotRef = useRef<Board | null>(null);
   const inFlightLayoutBoardIdRef = useRef<string | null>(null);
   const layoutCommitSeqRef = useRef(0);
+  const pendingNodeEditsRef = useRef<Map<string, { boardId: string; seq: number; node: CanvasNode }>>(
+    new Map()
+  );
+  const nodeEditSeqRef = useRef(0);
+  const viewportSaveTimerRef = useRef<number | null>(null);
   const hasLoadedHubRef = useRef(false);
 
   const mergeServerBoard = useCallback((incoming: Board, prev?: Board): Board => {
@@ -225,16 +230,25 @@ export function useBoardStore() {
     const lockLayout =
       (dragSnapshotRef.current && prev?.id === dragSnapshotRef.current.id) ||
       (inFlightLayoutBoardIdRef.current && prev?.id === inFlightLayoutBoardIdRef.current);
-    if (prev && lockLayout) {
-      const prevGeom = new Map(prev.nodes.map((n) => [n.id, n]));
+    const hasPendingEdits = Array.from(pendingNodeEditsRef.current.values()).some(
+      (entry) => entry.boardId === clean.id
+    );
+    if ((prev && lockLayout) || hasPendingEdits) {
+      const prevGeom = prev && lockLayout ? new Map(prev.nodes.map((n) => [n.id, n])) : null;
       return {
         ...clean,
         viewport,
         nodes: clean.nodes.map((n) => {
-          const local = prevGeom.get(n.id);
-          return local
-            ? { ...n, x: local.x, y: local.y, width: local.width, height: local.height }
-            : n;
+          let merged = n;
+          const pending = pendingNodeEditsRef.current.get(n.id);
+          if (pending && pending.boardId === clean.id) {
+            merged = pending.node;
+          }
+          const local = prevGeom?.get(n.id);
+          if (local) {
+            merged = { ...merged, x: local.x, y: local.y, width: local.width, height: local.height };
+          }
+          return merged;
         }),
       };
     }
@@ -450,7 +464,14 @@ export function useBoardStore() {
     (updater: ViewportState | ((v: ViewportState) => ViewportState)) => {
       updateActiveBoard((board) => {
         const nextVp = typeof updater === 'function' ? updater(board.viewport) : updater;
-        saveViewport(board.id, nextVp);
+        if (viewportSaveTimerRef.current !== null) {
+          window.clearTimeout(viewportSaveTimerRef.current);
+        }
+        const boardId = board.id;
+        viewportSaveTimerRef.current = window.setTimeout(() => {
+          saveViewport(boardId, nextVp);
+          viewportSaveTimerRef.current = null;
+        }, 180);
         return { ...board, viewport: nextVp };
       }, false);
     },
@@ -737,21 +758,30 @@ export function useBoardStore() {
 
   const updateNode = useCallback(
     <T extends CanvasNode>(nodeId: string, patch: Partial<T>, record = true) => {
-      let updatedNode: CanvasNode | undefined;
+      const current = activeBoardRef.current;
+      const existing = current.nodes.find((n) => n.id === nodeId);
+      if (!existing) return;
+      const updatedNode = { ...existing, ...patch } as CanvasNode;
       updateActiveBoard(
         (b) => ({
           ...b,
-          nodes: b.nodes.map((n) => {
-            if (n.id !== nodeId) return n;
-            updatedNode = { ...n, ...patch } as CanvasNode;
-            return updatedNode;
-          }),
+          nodes: b.nodes.map((n) => (n.id === nodeId ? ({ ...n, ...patch } as CanvasNode) : n)),
           updatedAt: nowLabel(),
         }),
         record
       );
-      if (hubConnected && updatedNode) {
-        void hubApi.batchNodes(activeBoardRef.current.id, [updatedNode]);
+      if (hubConnected) {
+        const seq = ++nodeEditSeqRef.current;
+        pendingNodeEditsRef.current.set(nodeId, {
+          boardId: current.id,
+          seq,
+          node: updatedNode,
+        });
+        void hubApi.batchNodes(current.id, [updatedNode]).finally(() => {
+          if (pendingNodeEditsRef.current.get(nodeId)?.seq === seq) {
+            pendingNodeEditsRef.current.delete(nodeId);
+          }
+        });
       }
     },
     [hubConnected, updateActiveBoard]
@@ -1124,23 +1154,31 @@ export function useBoardStore() {
   const setStickyColor = useCallback(
     (ids: string[], color: StickyColor) => {
       const idSet = new Set(ids);
-      const patched: CanvasNode[] = [];
+      const current = activeBoardRef.current;
+      const patched: CanvasNode[] = current.nodes
+        .filter((n) => idSet.has(n.id) && n.type === 'sticky')
+        .map((n) => ({ ...n, color }));
       updateActiveBoard((b) => ({
         ...b,
-        nodes: b.nodes.map((n) => {
-          if (idSet.has(n.id) && n.type === 'sticky') {
-            const next = { ...n, color };
-            patched.push(next);
-            return next;
-          }
-          return n;
-        }),
+        nodes: b.nodes.map((n) =>
+          idSet.has(n.id) && n.type === 'sticky' ? { ...n, color } : n
+        ),
       }));
       if (hubConnected && patched.length > 0) {
-        void hubApi.batchNodes(activeBoard.id, patched);
+        const seq = ++nodeEditSeqRef.current;
+        for (const node of patched) {
+          pendingNodeEditsRef.current.set(node.id, { boardId: current.id, seq, node });
+        }
+        void hubApi.batchNodes(current.id, patched).finally(() => {
+          for (const node of patched) {
+            if (pendingNodeEditsRef.current.get(node.id)?.seq === seq) {
+              pendingNodeEditsRef.current.delete(node.id);
+            }
+          }
+        });
       }
     },
-    [activeBoard.id, hubConnected, updateActiveBoard]
+    [hubConnected, updateActiveBoard]
   );
 
   const saveSkill = useCallback(

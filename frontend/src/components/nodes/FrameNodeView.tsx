@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FrameNode } from '../../types/board';
 
 interface FrameNodeViewProps {
@@ -43,7 +43,46 @@ export const FrameNodeView: React.FC<FrameNodeViewProps> = ({
   onResizeStart,
 }) => {
   const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(node.title);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const editingRef = useRef(false);
   const style = TONE_STYLES[node.tone];
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(node.title);
+    }
+  }, [editing, node.title]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, [editing]);
+
+  const startEditing = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setDraft(node.title);
+    editingRef.current = true;
+    setEditing(true);
+  };
+
+  const commitEditing = (revert = false) => {
+    if (!editingRef.current) return;
+    editingRef.current = false;
+    setEditing(false);
+    if (revert) {
+      setDraft(node.title);
+      return;
+    }
+    const nextTitle = draft.trim() || node.title;
+    setDraft(nextTitle);
+    if (nextTitle !== node.title) {
+      onUpdate({ title: nextTitle });
+    }
+  };
 
   return (
     <div
@@ -54,7 +93,9 @@ export const FrameNodeView: React.FC<FrameNodeViewProps> = ({
       }`}
     >
       {/* Frame Header */}
-      <div className="flex items-center justify-between px-5 pt-4 pb-2 select-none">
+      <div
+        className={`flex items-center justify-between px-5 pt-4 pb-2 ${editing ? '' : 'select-none'}`}
+      >
         <div className="flex items-baseline gap-2.5 min-w-0">
           <span
             className={`font-mono-tabular text-xs font-semibold ${style.label}`}
@@ -63,24 +104,31 @@ export const FrameNodeView: React.FC<FrameNodeViewProps> = ({
           </span>
           {editing ? (
             <input
-              autoFocus
-              value={node.title}
+              ref={inputRef}
+              value={draft}
               onPointerDown={(e) => e.stopPropagation()}
-              onChange={(e) => onUpdate({ title: e.target.value })}
-              onBlur={() => setEditing(false)}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => commitEditing(false)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === 'Escape') setEditing(false);
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitEditing(false);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  commitEditing(true);
+                }
               }}
-              className="font-display text-sm font-semibold bg-white dark:bg-[#171B24] text-[#14171F] dark:text-[#F1F4F9] px-1.5 py-0.5 rounded border border-[#E05A47] outline-none"
+              className="font-display text-sm font-semibold bg-white dark:bg-[#171B24] text-[#14171F] dark:text-[#F1F4F9] px-1.5 py-0.5 rounded border border-[#E05A47] outline-none select-text min-w-[140px]"
             />
           ) : (
             <h3
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                setEditing(true);
-              }}
+              onDoubleClick={startEditing}
               title="Double-click to rename frame"
-              className="font-display text-sm font-semibold tracking-tight text-[#14171F] dark:text-[#F1F4F9] truncate cursor-text"
+              className="font-display text-sm font-semibold tracking-tight text-[#14171F] dark:text-[#F1F4F9] truncate cursor-text min-w-[40px]"
             >
               {node.title}
             </h3>

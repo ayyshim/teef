@@ -374,6 +374,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const handleNodePointerDown = (e: React.PointerEvent, node: CanvasNode) => {
     if (e.button === 1 || isPanMode) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, [contenteditable="true"]')) {
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
 
     let nextSelected: string[];
