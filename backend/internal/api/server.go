@@ -597,17 +597,28 @@ func (s *Server) handleBatchNodes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateOperatorNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Type string  `json:"type"`
-		X    float64 `json:"x"`
-		Y    float64 `json:"y"`
+		Type     string  `json:"type"`
+		X        float64 `json:"x"`
+		Y        float64 `json:"y"`
+		DeviceID string  `json:"deviceId"`
+		FilePath string  `json:"filePath"`
+		Title    string  `json:"title"`
+		Width    float64 `json:"width"`
+		Height   float64 `json:"height"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
 		return
 	}
-	if body.Type != "sticky" && body.Type != "frame" && body.Type != "memory" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "operators can only create sticky, frame, or memory nodes"})
+	if body.Type != "sticky" && body.Type != "frame" && body.Type != "memory" && body.Type != "image" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "operators can only create sticky, frame, memory, or image nodes"})
 		return
+	}
+	if body.Type == "image" {
+		if msg := s.validateImageNode(body.DeviceID, body.FilePath); msg != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
+			return
+		}
 	}
 	var created domain.CanvasNode
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
@@ -625,6 +636,16 @@ func (s *Server) handleCreateOperatorNode(w http.ResponseWriter, r *http.Request
 				ID: uid("frame"), Type: "frame", Title: fmt.Sprintf("Phase %d Zone", frames+1),
 				PhaseLabel: fmt.Sprintf("%02d", frames+1), Tone: "neutral", CreatedBy: "operator",
 				X: body.X, Y: body.Y, Width: 440, Height: 480, ZIndex: 1,
+			}
+		case "image":
+			iw, ih := body.Width, body.Height
+			if iw <= 0 || ih <= 0 {
+				iw, ih = domain.ImageNodeWidth, domain.ImageNodeHeight
+			}
+			created = domain.CanvasNode{
+				ID: uid("image"), Type: "image", Title: strings.TrimSpace(body.Title), CreatedBy: "operator",
+				DeviceID: body.DeviceID, FilePath: body.FilePath,
+				X: body.X, Y: body.Y, Width: iw, Height: ih, ZIndex: maxZ + 1,
 			}
 		case "memory":
 			created = domain.CanvasNode{
@@ -676,7 +697,7 @@ func (s *Server) handleDeleteOperatorNodes(w http.ResponseWriter, r *http.Reques
 		next := make([]domain.CanvasNode, 0, len(b.Nodes))
 		removed := make(map[string]bool)
 		for _, n := range b.Nodes {
-			if del[n.ID] && (n.Type == "sticky" || n.Type == "frame" || n.Type == "memory") {
+			if del[n.ID] && (n.Type == "sticky" || n.Type == "frame" || n.Type == "memory" || n.Type == "image") {
 				removed[n.ID] = true
 				continue
 			}

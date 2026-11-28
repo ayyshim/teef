@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 )
 
@@ -28,15 +29,6 @@ const (
 	ImageReadFailed  = "read_failed"
 )
 
-// imageMimeByExt is the allowlist of servable image types. SVG is deliberately absent.
-var imageMimeByExt = map[string]string{
-	".png":  "image/png",
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif":  "image/gif",
-	".webp": "image/webp",
-}
-
 func imageFail(code, msg string) protocol.ReadImageResPayload {
 	return protocol.ReadImageResPayload{Code: code, Error: msg}
 }
@@ -55,7 +47,7 @@ func ReadImage(sb *Sandbox, req protocol.ReadImageReqPayload) protocol.ReadImage
 		}
 		return imageFail(ImageReadFailed, err.Error())
 	}
-	mime, ok := imageMimeByExt[strings.ToLower(filepath.Ext(canonical))]
+	mime, ok := domain.ImageMimeByExt[strings.ToLower(filepath.Ext(canonical))]
 	if !ok {
 		return imageFail(ImageUnsupported, "not a supported image type")
 	}

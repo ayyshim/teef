@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/daemon"
+	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/ayyshim/teef/backend/internal/ws"
 )
@@ -138,4 +139,20 @@ func (s *Server) handleDeviceImage(w http.ResponseWriter, r *http.Request) {
 		}
 		chunk = next
 	}
+}
+
+// validateImageNode returns a message when an image node reference is unusable, or "" when it is fine.
+func (s *Server) validateImageNode(deviceID, filePath string) string {
+	if strings.TrimSpace(filePath) == "" || len(filePath) > maxImagePathBytes || strings.ContainsRune(filePath, 0) {
+		return "filePath is required, without NUL, up to 4096 bytes"
+	}
+	if !domain.IsImagePath(filePath) {
+		return "filePath must be a .png, .jpg, .jpeg, .gif or .webp file"
+	}
+	for _, d := range s.store.Snapshot().Devices {
+		if d.ID == deviceID {
+			return ""
+		}
+	}
+	return "unknown deviceId"
 }
