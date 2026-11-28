@@ -9,6 +9,8 @@ import {
   Send,
 } from 'lucide-react';
 import { DiffNode } from '../../types/board';
+import { outputKind, prefersDiff } from '../../lib/output/registry';
+import { OutputPreview } from '../output/OutputView';
 
 interface DiffNodeViewProps {
   node: DiffNode;
@@ -36,6 +38,7 @@ export const DiffNodeView: React.FC<DiffNodeViewProps> = ({
   const additions = node.lines.filter((l) => l.type === 'add').length;
   const removals = node.lines.filter((l) => l.type === 'remove').length;
   const openComments = node.comments.filter((c) => !c.resolved).length;
+  const showDiff = prefersDiff(outputKind(node.filePath), node.lines);
 
   const statusLabel =
     node.reviewStatus === 'approved'
@@ -96,12 +99,16 @@ export const DiffNodeView: React.FC<DiffNodeViewProps> = ({
         </div>
       </div>
 
-      {/* Interactive Code Diff Block (Click any line to annotate) */}
+      {/* Output rendered by file type; real code changes keep the diff (click any line to annotate) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
         className="mt-2.5 flex-1 min-h-0 overflow-y-auto rounded-lg border border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F7] dark:bg-[#0F1218] font-mono text-[11px] leading-[1.55]"
       >
-        {node.lines.map((line) => {
+        {!showDiff ? (
+          <div className="p-3 font-sans">
+            <OutputPreview output={node} compact onOpen={onExpandModal} />
+          </div>
+        ) : node.lines.map((line) => {
           const lineComments = node.comments.filter((c) => c.lineNumber === line.lineNumber);
           const isCommenting = activeLine === line.lineNumber;
           const rowTone =
@@ -213,10 +220,13 @@ export const DiffNodeView: React.FC<DiffNodeViewProps> = ({
         <button
           type="button"
           onClick={() => {
-            if (node.comments.length === 0) {
+            if (node.comments.length > 0) {
+              setShowComments((v) => !v);
+            } else if (showDiff) {
               setActiveLine(node.lines[0]?.lineNumber ?? 1);
             } else {
-              setShowComments((v) => !v);
+              // Rendered previews have no lines to pin a note to, so annotate in the full viewer.
+              onExpandModal();
             }
           }}
           className="inline-flex items-center gap-1.5 text-xs text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors whitespace-nowrap cursor-pointer"
