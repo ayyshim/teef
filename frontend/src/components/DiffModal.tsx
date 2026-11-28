@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Check, CheckCircle2, FileCode2, RotateCcw, Send, X } from 'lucide-react';
 import { CanvasNode, DiffNode } from '../types/board';
 import { outputKind, prefersDiff } from '../lib/output/registry';
-import { OutputPreview } from './output/OutputView';
+import { OutputPreview } from './output';
 
 interface DiffModalProps {
   diff: DiffNode | null;

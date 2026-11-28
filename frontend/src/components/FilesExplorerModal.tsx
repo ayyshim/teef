@@ -35,7 +35,7 @@ import {
   GoalNode,
 } from '../types/board';
 import { outputKind, prefersDiff } from '../lib/output/registry';
-import { OutputPreview } from './output/OutputView';
+import { OutputPreview } from './output';
 
 export type ExplorerTab = 'goals' | 'outputs' | 'tasks' | 'timeline' | 'messages';
 type GroupByMode = 'folder' | 'author' | 'status';

@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { DiffNode } from '../../types/board';
 import { outputKind, prefersDiff } from '../../lib/output/registry';
-import { OutputPreview } from '../output/OutputView';
+import { OutputPreview } from '../output';
 
 interface DiffNodeViewProps {
   node: DiffNode;
