@@ -82,7 +82,6 @@ function uid(prefix: string): string {
 function normalizeTeam(t: AgentTeam): AgentTeam {
   return {
     ...t,
-    workspaceId: t.workspaceId ?? '',
     members: Array.isArray(t.members)
       ? t.members.map((m) => ({ ...m, skillIds: Array.isArray(m.skillIds) ? m.skillIds : [] }))
       : [],
@@ -610,7 +609,6 @@ export function useBoardStore() {
         const clonedTeam: AgentTeam = {
           ...activeTeam,
           id: uid('team'),
-          workspaceId: fresh.id,
           allowedWorkspaceIds: [fresh.id],
           members: activeTeam.members.map((m) => ({
             ...m,
@@ -1410,10 +1408,7 @@ export function useBoardStore() {
         void hubApi
           .saveTeam(workspaceId, team)
           .then((saved) => {
-            const normalized = normalizeTeam({
-              ...saved,
-              workspaceId: saved.workspaceId || workspaceId,
-            });
+            const normalized = normalizeTeam(saved);
             setTeams((prev) =>
               prev.some((t) => t.id === normalized.id)
                 ? prev.map((t) => (t.id === normalized.id ? normalized : t))
@@ -1442,7 +1437,7 @@ export function useBoardStore() {
           });
         return;
       }
-      const created: AgentTeam = { ...team, id: team.id ?? uid('team'), workspaceId };
+      const created: AgentTeam = { ...team, id: team.id ?? uid('team') };
       setTeams((prev) => (team.id ? prev.map((t) => (t.id === created.id ? created : t)) : [created, ...prev]));
       if (activateImmediately) activateTeamOnBoard(created.id, created.name);
     },
@@ -1624,7 +1619,7 @@ export function useBoardStore() {
             const importedTeams: AgentTeam[] = (parsed.teams as AgentTeam[]).map((t) => {
               const newId = uid('team');
               idMap.set(t.id, newId);
-              return normalizeTeam({ ...t, id: newId, workspaceId: importedId, allowedWorkspaceIds: [importedId] });
+              return normalizeTeam({ ...t, id: newId, allowedWorkspaceIds: [importedId] });
             });
             nextActiveTeamId = idMap.get(boardData.activeTeamId) ?? '';
             setTeams((prev) => [...prev, ...importedTeams]);
