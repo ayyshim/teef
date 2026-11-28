@@ -222,8 +222,20 @@ export interface AgentNode extends BaseNode {
   lastActivityAt?: string;
   sessionId?: string;
   resultSummary?: string;
+  usage?: PodUsage;
   ownedPaths?: string[];
   modifiedFiles?: string[];
+}
+
+/** Token use and cost (at API rates) the pod's CLI runs reported, totalled over every run. */
+export interface PodUsage {
+  runs?: number;
+  turns?: number;
+  costUsd?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface DiffLine {

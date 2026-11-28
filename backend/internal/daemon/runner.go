@@ -490,6 +490,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		resIsErr := parserState.ResultIsError
 		resErrText := parserState.ResultError
 		denials := append([]string{}, parserState.PermissionDenials...)
+		usage := parserState.Usage
 		parseMu.Unlock()
 
 		if waitErr != nil || resIsErr {
@@ -500,6 +501,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 			r.send(protocol.FrameJobFailed, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
 				Error:     errMsg,
 				SessionID: finalSession,
+				Usage:     usage,
 			})
 			return
 		}
@@ -508,6 +510,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 			SessionID:         finalSession,
 			ResultSummary:     finalSummary,
 			PermissionDenials: denials,
+			Usage:             usage,
 		})
 	}()
 

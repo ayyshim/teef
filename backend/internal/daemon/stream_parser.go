@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 )
 
@@ -176,6 +177,7 @@ type StreamParserState struct {
 	ResultIsError     bool
 	ResultError       string
 	PermissionDenials []string
+	Usage             *domain.PodUsage
 	AgyTextBuf        string
 	LastAssistantText string
 	SawReadOrSearch   bool
@@ -237,17 +239,23 @@ func ParseCLILine(binName, line string, st *StreamParserState, fallback func(str
 
 func parseClaudeStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdate, bool) {
 	var envelope struct {
-		Type              string            `json:"type"`
-		Subtype           string            `json:"subtype"`
-		Status            string            `json:"status"`
-		SessionID         string            `json:"session_id"`
-		Model             string            `json:"model"`
-		PermissionMode    string            `json:"permissionMode"`
-		IsError           bool              `json:"is_error"`
-		Result            string            `json:"result"`
-		NumTurns          int               `json:"num_turns"`
-		DurationMS        int64             `json:"duration_ms"`
-		TotalCostUSD      float64           `json:"total_cost_usd"`
+		Type           string  `json:"type"`
+		Subtype        string  `json:"subtype"`
+		Status         string  `json:"status"`
+		SessionID      string  `json:"session_id"`
+		Model          string  `json:"model"`
+		PermissionMode string  `json:"permissionMode"`
+		IsError        bool    `json:"is_error"`
+		Result         string  `json:"result"`
+		NumTurns       int     `json:"num_turns"`
+		DurationMS     int64   `json:"duration_ms"`
+		TotalCostUSD   float64 `json:"total_cost_usd"`
+		Usage          *struct {
+			InputTokens              int64 `json:"input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
 		PermissionDenials []json.RawMessage `json:"permission_denials"`
 		Event             *struct {
 			Type         string `json:"type"`
@@ -382,6 +390,16 @@ func parseClaudeStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdat
 		}
 		st.ResultSummary = summary
 		upd.ResultSummary = summary
+		if envelope.Usage != nil || envelope.TotalCostUSD > 0 || envelope.NumTurns > 0 {
+			u := domain.PodUsage{Runs: 1, Turns: envelope.NumTurns, CostUSD: envelope.TotalCostUSD}
+			if eu := envelope.Usage; eu != nil {
+				u.InputTokens = eu.InputTokens
+				u.OutputTokens = eu.OutputTokens
+				u.CacheReadTokens = eu.CacheReadInputTokens
+				u.CacheWriteTokens = eu.CacheCreationInputTokens
+			}
+			st.Usage = &u
+		}
 
 		for _, rawDenial := range envelope.PermissionDenials {
 			var dm map[string]any

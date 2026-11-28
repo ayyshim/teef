@@ -815,6 +815,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					if p.SessionID != "" {
 						b.Nodes[i].SessionID = p.SessionID
 					}
+					addPodUsage(&b.Nodes[i], p.Usage)
 					if summary := strings.TrimSpace(p.ResultSummary); summary != "" {
 						if len(summary) > 4000 {
 							summary = summary[:4000] + "…"
@@ -889,6 +890,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 					if p.SessionID != "" {
 						b.Nodes[i].SessionID = p.SessionID
 					}
+					addPodUsage(&b.Nodes[i], p.Usage)
 					b.Nodes[i].Logs = append(b.Nodes[i].Logs, "Execution error: "+errText)
 					b.Nodes[i].TerminalLines = append(b.Nodes[i].TerminalLines, domain.TerminalLine{
 						ID: uid("tl"), Time: time.Now().Format("15:04:05"), Kind: "warn",
@@ -970,6 +972,17 @@ func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
 		Title:         "Client device disconnected",
 		Description:   "Active pods on this machine were paused with a Needs You gate until reconnect.",
 	})
+}
+
+// addPodUsage adds a finished run's reported usage to the pod's running totals.
+func addPodUsage(n *domain.CanvasNode, run *domain.PodUsage) {
+	if run == nil {
+		return
+	}
+	if n.Usage == nil {
+		n.Usage = &domain.PodUsage{}
+	}
+	n.Usage.AddRun(*run)
 }
 
 // EvaluateUnblocked checks queued pods whose upstream edges are all complete/approved and launches them.

@@ -225,6 +225,29 @@ type Attachment struct {
 
 // CanvasNode represents any spatial node on a board (frame, goal, agent, diff, memory, sticky, attachment).
 // Using a single flat struct keeps JSON encoding identical to the frontend discriminated union.
+// PodUsage is what a pod's CLI runs consumed, as their result events report it. On a pod it
+// totals every run (first dispatch plus each resume).
+type PodUsage struct {
+	Runs             int     `json:"runs,omitempty"`
+	Turns            int     `json:"turns,omitempty"`
+	CostUSD          float64 `json:"costUsd,omitempty"`
+	InputTokens      int64   `json:"inputTokens,omitempty"`
+	OutputTokens     int64   `json:"outputTokens,omitempty"`
+	CacheReadTokens  int64   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int64   `json:"cacheWriteTokens,omitempty"`
+}
+
+// AddRun folds one run's usage into the totals.
+func (u *PodUsage) AddRun(run PodUsage) {
+	u.Runs += max(run.Runs, 1)
+	u.Turns += run.Turns
+	u.CostUSD += run.CostUSD
+	u.InputTokens += run.InputTokens
+	u.OutputTokens += run.OutputTokens
+	u.CacheReadTokens += run.CacheReadTokens
+	u.CacheWriteTokens += run.CacheWriteTokens
+}
+
 type CanvasNode struct {
 	ID      string  `json:"id"`
 	ShortID string  `json:"shortId,omitempty"`
@@ -278,6 +301,7 @@ type CanvasNode struct {
 	LastActivityAt   string         `json:"lastActivityAt,omitempty"`
 	SessionID        string         `json:"sessionId,omitempty"`
 	ResultSummary    string         `json:"resultSummary,omitempty"`
+	Usage            *PodUsage      `json:"usage,omitempty"`
 	OwnedPaths       []string       `json:"ownedPaths,omitempty"`
 	ModifiedFiles    []string       `json:"modifiedFiles,omitempty"`
 

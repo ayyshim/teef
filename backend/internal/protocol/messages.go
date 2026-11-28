@@ -203,6 +203,8 @@ type JobStatusPayload struct {
 	SessionID         string   `json:"sessionId,omitempty"`
 	ResultSummary     string   `json:"resultSummary,omitempty"`
 	PermissionDenials []string `json:"permissionDenials,omitempty"`
+	// Usage is the run's token use and cost, when the CLI reports it.
+	Usage *domain.PodUsage `json:"usage,omitempty"`
 }
 
 type ListFilesReqPayload struct {
