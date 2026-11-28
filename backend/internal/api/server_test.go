@@ -129,3 +129,39 @@ func TestMagicLinkAndOptionalTOTPAuthFlow(t *testing.T) {
 		t.Fatalf("expected 200 after TOTP verify, got %d", rr.Code)
 	}
 }
+
+func TestSavePersonaRoundTripsDefaults(t *testing.T) {
+	st, err := store.New(context.Background(), nil, true)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	hub := ws.NewHub()
+	srv := NewServer(Config{PublicURL: "http://localhost:8080", SimMode: true}, st, hub, scheduler.New(st, hub, false))
+	h := srv.Handler()
+
+	rr := doReq(h, http.MethodPut, "/api/library/personas/persona-seo-specialist", map[string]any{
+		"name": "SEO Specialist", "domain": "Content & Marketing", "archetype": "Search Lead",
+		"defaultEffort": "medium", "defaultCliRuntime": "Claude Code", "defaultModel": "sonnet",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save persona: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doReq(h, http.MethodGet, "/api/library/personas", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list personas: %d", rr.Code)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range list {
+		if p["id"] != "persona-seo-specialist" {
+			continue
+		}
+		if p["defaultCliRuntime"] != "Claude Code" || p["defaultModel"] != "sonnet" {
+			t.Fatalf("defaults not round-tripped: %v", p)
+		}
+		return
+	}
+	t.Fatal("persona-seo-specialist missing from list")
+}
