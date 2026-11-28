@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/mcpserve"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/google/uuid"
 )
@@ -48,8 +49,9 @@ type BrowserTools interface {
 	Detach(jobID string)
 }
 
-// browserToolTimeout lets request_help wait for the Operator (Claude Code's MCP_TOOL_TIMEOUT, ms).
-const browserToolTimeout = "2100000"
+// podToolTimeout lets ask_operator and request_help wait for the Operator (Claude Code's
+// MCP_TOOL_TIMEOUT, ms).
+const podToolTimeout = "3600000"
 
 type Runner struct {
 	deviceID string
@@ -57,6 +59,7 @@ type Runner struct {
 	adapters []CLIAdapter
 	emit     func(protocol.DeviceFrame)
 	browser  BrowserTools
+	ask      *mcpserve.Server // ask_operator for Claude Code jobs
 
 	mu         sync.Mutex
 	jobs       map[string]*activeJob                  // jobID -> activeJob
@@ -65,12 +68,13 @@ type Runner struct {
 	sessions   map[string]string                      // jobID -> captured CLI session/conversation ID
 	pinned     map[string]string                      // jobID -> system prompt of the session's first run
 	seen       map[string]seenContext                 // jobID -> memory and attachments the session already has
+	askWaiters map[string]askWaiter                   // gateID -> pending ask_operator call
 	fileOwners map[string]fileOwnerEntry              // absPath -> most recent editing job
 	diffDedup  map[string]string                      // absPath -> last emitted diff fingerprint
 }
 
 func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(protocol.DeviceFrame)) *Runner {
-	return &Runner{
+	r := &Runner{
 		deviceID:   deviceID,
 		sandbox:    sb,
 		adapters:   adapters,
@@ -83,31 +87,47 @@ func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(pr
 		seen:       make(map[string]seenContext),
 		fileOwners: make(map[string]fileOwnerEntry),
 		diffDedup:  make(map[string]string),
+		askWaiters: make(map[string]askWaiter),
 	}
+	r.ask = mcpserve.New(AskServerName, askTools{r})
+	return r
 }
 
 // SetBrowserTools enables the managed browser for Claude Code jobs.
 func (r *Runner) SetBrowserTools(b BrowserTools) { r.browser = b }
 
-// attachBrowser adds the browser tools to a Claude Code command; other CLIs run without them.
-func (r *Runner) attachBrowser(cmd *exec.Cmd, adapter CLIAdapter, job protocol.DispatchJobPayload) {
-	if r.browser == nil || adapterBinaryName(adapter) != "claude" || job.NodeID == "" {
+// attachTools gives a Claude Code pod its MCP tools: ask_operator always, and the browser when
+// this device runs one. Other CLIs run without them.
+func (r *Runner) attachTools(cmd *exec.Cmd, adapter CLIAdapter, job protocol.DispatchJobPayload) {
+	if adapterBinaryName(adapter) != "claude" || job.NodeID == "" {
 		return
 	}
-	cfg, err := r.browser.Attach(job.JobID, job.WorkspaceID, job.NodeID)
-	if err != nil {
-		r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, "warn", "browser tools unavailable: "+err.Error())
+	var cfgs []string
+	if cfg, err := r.ask.Attach(job.JobID, job.WorkspaceID, job.NodeID); err != nil {
+		r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, "warn", "ask_operator unavailable: "+err.Error())
+	} else {
+		cfgs = append(cfgs, cfg)
+	}
+	if r.browser != nil {
+		if cfg, err := r.browser.Attach(job.JobID, job.WorkspaceID, job.NodeID); err != nil {
+			r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, "warn", "browser tools unavailable: "+err.Error())
+		} else {
+			cfgs = append(cfgs, cfg)
+		}
+	}
+	if len(cfgs) == 0 {
 		return
 	}
 	// --mcp-config takes several values, so it must stay last (the prompt goes in on stdin).
-	cmd.Args = append(cmd.Args, "--mcp-config", cfg)
+	cmd.Args = append(append(cmd.Args, "--mcp-config"), cfgs...)
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
-	cmd.Env = append(cmd.Env, "MCP_TOOL_TIMEOUT="+browserToolTimeout)
+	cmd.Env = append(cmd.Env, "MCP_TOOL_TIMEOUT="+podToolTimeout)
 }
 
-func (r *Runner) detachBrowser(jobID string) {
+func (r *Runner) detachTools(jobID string) {
+	r.ask.Detach(jobID)
 	if r.browser != nil {
 		r.browser.Detach(jobID)
 	}
@@ -212,6 +232,7 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 	}
 
 	job.BrowserTools = r.browser != nil && adapterBinaryName(adapter) == "claude" && job.NodeID != ""
+	job.AskTool = adapterBinaryName(adapter) == "claude" && job.NodeID != ""
 	r.mu.Lock()
 	r.lastJobs[job.JobID] = job
 	if job.SessionID != "" {
@@ -300,12 +321,12 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		}
 	})
 
-	r.attachBrowser(cmd, adapter, job)
+	r.attachTools(cmd, adapter, job)
 	if err := cmd.Start(); err != nil {
 		if dw != nil {
 			dw.Close()
 		}
-		r.detachBrowser(job.JobID)
+		r.detachTools(job.JobID)
 		cancel()
 		r.send(protocol.FrameJobFailed, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Error: err.Error()})
 		return err
@@ -436,6 +457,10 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 							Detail:         ev.Text,
 							CommandPreview: ev.CommandPreview,
 						})
+						if aj.stdin == nil {
+							// Nothing reads an answer mid-run; ResolveGate resumes the pod with it.
+							continue
+						}
 						select {
 						case res := <-aj.gateWaitCh:
 							reply := "y\n"
@@ -475,7 +500,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		if wasSteering {
 			return
 		}
-		r.detachBrowser(job.JobID)
+		r.detachTools(job.JobID)
 		if wasDisbanded {
 			r.send(protocol.FrameJobDisbanded, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Message: "process group terminated"})
 			return
@@ -588,8 +613,14 @@ func (r *Runner) Steer(jobID string, payload protocol.SteerPodPayload) {
 		resumeJob.Prompt = directive
 	} else {
 		resumeJob.SessionID = ""
-		if hasCached && strings.TrimSpace(cachedJob.Prompt) != "" && !strings.Contains(cachedJob.Prompt, directive) {
-			resumeJob.Prompt = strings.TrimSpace(cachedJob.Prompt) + "\n\nOperator Steering / Revision Directive:\n" + directive
+		// A fresh run needs the task itself: the last run's prompt, or the task the hub sent
+		// (a pod that never started, or a daemon that restarted, has no cached run).
+		base := strings.TrimSpace(resumeJob.Prompt)
+		if hasCached && strings.TrimSpace(cachedJob.Prompt) != "" {
+			base = strings.TrimSpace(cachedJob.Prompt)
+		}
+		if base != "" && !strings.Contains(base, directive) {
+			resumeJob.Prompt = base + "\n\nOperator Steering / Revision Directive:\n" + directive
 		} else {
 			resumeJob.Prompt = directive
 		}
@@ -598,17 +629,32 @@ func (r *Runner) Steer(jobID string, payload protocol.SteerPodPayload) {
 	_ = r.StartJob(resumeJob)
 }
 
+// ResolveGate delivers the Operator's decision to the ask_operator call or CLI prompt waiting
+// for it. When nothing waits any more (the run ended on a question or an error, or the call
+// timed out), it resumes the pod with the answer instead; a denial resumes nothing.
 func (r *Runner) ResolveGate(jobID string, payload protocol.GateResolvedPayload) {
 	r.mu.Lock()
+	w, asking := r.askWaiters[payload.GateID]
 	aj := r.jobs[jobID]
 	r.mu.Unlock()
-	if aj == nil {
+	if asking {
+		select {
+		case w.ch <- payload:
+		default:
+		}
 		return
 	}
-	select {
-	case aj.gateWaitCh <- payload:
-	default:
+	if aj != nil && aj.stdin != nil {
+		select {
+		case aj.gateWaitCh <- payload:
+		default:
+		}
+		return
 	}
+	if payload.Action == "deny" {
+		return
+	}
+	go r.Steer(jobID, protocol.SteerPodPayload{Directive: gateDirective(payload), ResumeJob: payload.ResumeJob})
 }
 
 // Cancel terminates the job's entire OS process group (SIGTERM -> 3s -> SIGKILL).

@@ -348,8 +348,9 @@ func (s *Scheduler) SteerPod(workspaceID string, pod domain.CanvasNode, directiv
 	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
 		return
 	}
+	// The resume job keeps the pod's task: teefd sends only the directive into a resumed
+	// session, but needs the task to start a pod again that has no session.
 	resumeJob := s.buildDispatchPayload(workspaceID, pod)
-	resumeJob.Prompt = directive
 	frame, err := protocol.NewDeviceFrame(
 		protocol.FrameSteerPod, pod.DeviceID, "job-"+pod.ID, workspaceID, pod.ID,
 		protocol.SteerPodPayload{
@@ -378,13 +379,67 @@ func (s *Scheduler) CancelPod(workspaceID string, pod domain.CanvasNode, reason 
 	}
 }
 
-func (s *Scheduler) RelayGateResolution(workspaceID string, nodeID, gateID, action, resolution string, pinToMemory bool) {
+// openGate puts a pod's question or permission request in the Inbox and marks the pod as
+// waiting on the Operator. onPod, when set, updates the pod in the same board change.
+func (s *Scheduler) openGate(workspaceID, nodeID string, p protocol.GateRequestedPayload, onPod func(*domain.CanvasNode)) {
+	if p.GateID == "" {
+		p.GateID = uid("inbox")
+	}
+	updated, err := s.store.MutateBoard(workspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		if !hasPodOnBoard(b, nodeID) {
+			return store.ErrNotFound
+		}
+		agentName := p.AgentName
+		var targetPod *domain.CanvasNode
+		for i := range b.Nodes {
+			if b.Nodes[i].ID == nodeID && b.Nodes[i].Type == "agent" {
+				if onPod != nil {
+					onPod(&b.Nodes[i])
+				}
+				b.Nodes[i].Status = "needs_you"
+				b.Nodes[i].PendingGateID = p.GateID
+				b.Nodes[i].WaitingOn = "Waiting on Operator: " + p.Title
+				if agentName == "" {
+					agentName = b.Nodes[i].Persona
+				}
+				cp := b.Nodes[i]
+				targetPod = &cp
+			}
+		}
+		b.InboxItems = append([]domain.InboxItem{{
+			ID: p.GateID, NodeID: nodeID, AgentName: agentName, Kind: p.Kind,
+			Title: p.Title, Detail: p.Detail, CommandPreview: p.CommandPreview,
+			Options: p.Options, Status: "open", CreatedAt: "Just now",
+		}}, b.InboxItems...)
+		syncWaitingReasons(b)
+		emitPodGateNotice(b, targetPod, p.Title, p.Detail, p.CommandPreview)
+		return nil
+	})
+	if err != nil {
+		return
+	}
+	s.hub.Broadcast(workspaceID, protocol.EventGateOpened, updated)
+	st := s.store.GetSettings()
+	notify.PostDiscordAsync(st.Discord, notify.DiscordNotice{
+		EventKind:     "gate",
+		InstanceTitle: st.InstanceTitle,
+		Workspace:     updated.Name,
+		Actor:         p.AgentName,
+		Title:         "Needs You: " + p.Title,
+		Description:   p.Detail,
+	})
+}
+
+// RelayGateResolution sends the Operator's decision to the pod's device, with the question
+// and the pod's current context so teefd can resume the pod when its run no longer waits.
+func (s *Scheduler) RelayGateResolution(workspaceID string, nodeID, gateID, action, resolution, question string, pinToMemory bool) {
 	board, ok := s.store.GetBoard(workspaceID)
 	if !ok {
 		return
 	}
 	for _, n := range board.Nodes {
 		if n.ID == nodeID && n.Type == "agent" && n.DeviceID != "" {
+			resume := s.buildDispatchPayload(workspaceID, n)
 			frame, err := protocol.NewDeviceFrame(
 				protocol.FrameGateResolved, n.DeviceID, "job-"+n.ID, workspaceID, n.ID,
 				protocol.GateResolvedPayload{
@@ -392,6 +447,8 @@ func (s *Scheduler) RelayGateResolution(workspaceID string, nodeID, gateID, acti
 					Action:      action,
 					Resolution:  resolution,
 					PinToMemory: pinToMemory,
+					Question:    question,
+					ResumeJob:   &resume,
 				},
 			)
 			if err == nil {
@@ -656,48 +713,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			return
 		}
 		s.touchPod(frame.NodeID)
-		if p.GateID == "" {
-			p.GateID = uid("inbox")
-		}
-		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
-			if !hasPodOnBoard(b, frame.NodeID) {
-				return store.ErrNotFound
-			}
-			agentName := p.AgentName
-			var targetPod *domain.CanvasNode
-			for i := range b.Nodes {
-				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
-					b.Nodes[i].Status = "needs_you"
-					b.Nodes[i].PendingGateID = p.GateID
-					b.Nodes[i].WaitingOn = "Waiting on Operator: " + p.Title
-					if agentName == "" {
-						agentName = b.Nodes[i].Persona
-					}
-					cp := b.Nodes[i]
-					targetPod = &cp
-				}
-			}
-			b.InboxItems = append([]domain.InboxItem{{
-				ID: p.GateID, NodeID: frame.NodeID, AgentName: agentName, Kind: p.Kind,
-				Title: p.Title, Detail: p.Detail, CommandPreview: p.CommandPreview,
-				Options: p.Options, Status: "open", CreatedAt: "Just now",
-			}}, b.InboxItems...)
-			syncWaitingReasons(b)
-			emitPodGateNotice(b, targetPod, p.Title, p.Detail, p.CommandPreview)
-			return nil
-		})
-		if err == nil {
-			s.hub.Broadcast(frame.WorkspaceID, protocol.EventGateOpened, updated)
-			st := s.store.GetSettings()
-			notify.PostDiscordAsync(st.Discord, notify.DiscordNotice{
-				EventKind:     "gate",
-				InstanceTitle: st.InstanceTitle,
-				Workspace:     updated.Name,
-				Actor:         p.AgentName,
-				Title:         "Needs You: " + p.Title,
-				Description:   p.Detail,
-			})
-		}
+		s.openGate(frame.WorkspaceID, frame.NodeID, p, nil)
 
 	case protocol.FrameDiffProduced:
 		if frame.WorkspaceID == "" || frame.NodeID == "" {
@@ -794,6 +810,22 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		s.clearPodActivity(frame.NodeID)
 		var p protocol.JobStatusPayload
 		_ = json.Unmarshal(frame.Payload, &p)
+		// A run that ends on a question waits for the Operator instead of completing: its
+		// dependents stay queued, and the answer resumes the session.
+		if q := pendingQuestion(p.ResultSummary); q != "" {
+			s.openGate(frame.WorkspaceID, frame.NodeID, protocol.GateRequestedPayload{
+				Kind: "question", Title: questionTitle(q), Detail: q,
+			}, func(n *domain.CanvasNode) {
+				if p.SessionID != "" {
+					n.SessionID = p.SessionID
+				}
+				n.ResultSummary = capSummary(p.ResultSummary)
+				n.LastActivityAt = time.Now().Format("15:04:05")
+				n.Logs = append(n.Logs, "Run ended on a question for the Operator")
+				addPodUsage(n, p.Usage)
+			})
+			return
+		}
 		var spawned []domain.CanvasNode
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			if !hasPodOnBoard(b, frame.NodeID) {

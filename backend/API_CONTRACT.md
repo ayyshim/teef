@@ -259,3 +259,23 @@ Unit tests run by default. Opt-in tests drive real software: `TEEF_BROWSER_E2E=1
   - After a teefd restart, the first resume falls back to the full context.
 - Opt-in test: `TEEF_CLAUDE_COST_E2E=1` runs a real Haiku pod and a resume of it (`TestClaudePodCostSettings`). It reads the session transcript and checks two things: every cache write uses the 5-minute TTL, and the resume reads the earlier run from cache.
 - Re-dispatch: a dispatch for a job that is still running on the device starts no second process. teefd answers with `JOB_STARTED` `{message: "already running on this device; duplicate dispatch ignored"}`. This happens when the hub resumes paused pods after a tunnel reconnect.
+
+## 8. Operator Questions (Inbox)
+
+### How pods ask
+- **Claude Code pods:** teefd serves a second MCP server, `teef`, next to `teef-browser`. It has one tool, `ask_operator` `{question, context?, options?}`, which the agent sees as `mcp__teef__ask_operator`.
+  - The call sends `GATE_REQUESTED` `{kind: "question", title, detail, options}`, and the hub opens an Inbox question.
+  - The call then waits for the answer: `MCP_TOOL_TIMEOUT` is 1 hour, shared with `request_help`. The pod keeps working in the same run once it has the answer.
+  - If the wait times out, the question stays open in the Inbox.
+- **Other CLIs:** they write a line starting `QUESTION: `, as before. teefd no longer stops reading their output while the question waits.
+- **Safety net:** if a run's result contains a line starting `QUESTION:` or `CLARIFICATION NEEDED:` (also bold, quoted or bulleted), the hub does not complete the pod.
+  - It opens an Inbox question with the text from that line on, and the pod becomes `needs_you`.
+  - The pod's session, summary and usage are kept, and its dependents stay queued.
+
+### Answers
+- `GATE_RESOLVED` now carries `question` and `resumeJob`, the pod's current dispatch context.
+- teefd hands the answer to the waiting `ask_operator` call, or to a CLI prompt that reads stdin.
+- When nothing waits (the run ended on a question or an error, or the call timed out), teefd resumes the pod's session. The follow-up repeats the question, gives the answer, and says to continue.
+- A denial resumes nothing. The hub pauses the pod, as before.
+- This also makes answering an "Execution error" gate resume the pod; before, it did nothing.
+- Opt-in test: `TEEF_CLAUDE_ASK_E2E=1` (`TestClaudePodAsksTheOperator`) runs a real Haiku pod that must ask. It answers the gate with a value that isn't among the offered options, and checks that the pod used it.

@@ -2125,7 +2125,11 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, updated)
 		return
 	}
-	s.scheduler.RelayGateResolution(id, resolvedItem.NodeID, resolvedItem.ID, body.Action, body.Resolution, pin)
+	question := strings.TrimSpace(resolvedItem.Detail)
+	if question == "" {
+		question = resolvedItem.Title
+	}
+	s.scheduler.RelayGateResolution(id, resolvedItem.NodeID, resolvedItem.ID, body.Action, body.Resolution, question, pin)
 	s.scheduler.EvaluateUnblocked(id)
 	s.hub.Broadcast(id, protocol.EventGateResolved, updated)
 	writeJSON(w, http.StatusOK, updated)

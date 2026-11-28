@@ -86,11 +86,15 @@ func TestRunnerAttachesBrowserToolsToClaudeJobs(t *testing.T) {
 			idx = i
 		}
 	}
-	if idx < 0 || idx+1 >= len(args) || !strings.Contains(args[idx+1], "teef-browser") {
+	// --mcp-config is last: the ask_operator server, then the browser (the env line follows).
+	if idx < 0 || idx+3 != len(args)-1 || !strings.Contains(args[idx+1], `"`+AskServerName+`"`) || !strings.Contains(args[idx+2], "teef-browser") {
 		t.Fatalf("--mcp-config missing or not last: %q", args)
 	}
-	if args[len(args)-1] != "MCP_TOOL_TIMEOUT="+browserToolTimeout {
+	if args[len(args)-1] != "MCP_TOOL_TIMEOUT="+podToolTimeout {
 		t.Fatalf("MCP_TOOL_TIMEOUT not set: %q", args[len(args)-1])
+	}
+	if !strings.Contains(string(raw), "ask_operator tool") {
+		t.Fatal("Claude Code system prompt does not mention ask_operator")
 	}
 	if !strings.Contains(string(raw), "use the teef-browser tools") || !strings.Contains(string(raw), "even when the task names Playwright") {
 		t.Fatal("Claude Code system prompt lacks the browser-first rule")

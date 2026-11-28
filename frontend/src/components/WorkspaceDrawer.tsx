@@ -1710,7 +1710,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               </div>
             ) : (
               visibleInbox.map((item) => {
-                const pinChecked = pinFlags[item.id] ?? item.kind === 'question';
+                // Off by default: pinned answers join Shared Team Memory, which every pod run carries.
+                const pinChecked = pinFlags[item.id] ?? false;
                 const replyVal = customReplies[item.id] ?? '';
 
                 return (
