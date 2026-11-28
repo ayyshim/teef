@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -9,9 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +26,8 @@ import (
 const MCPServerName = "teef-browser"
 
 const mcpInstructions = `This is the Operator-visible browser that Teef manages for you. The Operator can watch it live on the canvas and take over at any time.
-- Use these tools for all web browsing. Do not launch Chrome, Chromium, Playwright, Puppeteer or another browser yourself.
+- Use these tools for all web browsing and screenshots, even when your task names Playwright, Puppeteer, Selenium or Chrome. Do not install or launch another browser for that work; only the project's own automated test suite may use one.
+- screenshot saves a PNG when you pass path (full_page captures the whole page); viewport sets the page size, e.g. 1440x900.
 - Call request_help with a clear reason whenever a human is needed: a login or SSO page, CAPTCHA, 2FA or SMS code, payment, consent, or anything you can't or shouldn't do yourself. It waits until the Operator takes over, acts and hands control back, then tells you the current page. Never ask for passwords or codes in chat.
 - While the Operator is in control, other browser tools fail; wait for request_help to return.`
 
@@ -260,8 +265,16 @@ var toolDefs = []map[string]any{
 			"selector": strProp("CSS selector; defaults to the whole page"),
 			"format":   map[string]any{"type": "string", "enum": []string{"text", "html"}},
 		})},
-	{"name": "screenshot", "description": "Capture a PNG screenshot of the current viewport.",
-		"inputSchema": schema(map[string]any{})},
+	{"name": "screenshot", "description": "Capture a PNG screenshot. With path it is saved to that file (absolute .png path) instead of returned; full_page captures the whole page.",
+		"inputSchema": schema(map[string]any{
+			"path":      strProp("Absolute file path ending in .png to save the screenshot to"),
+			"full_page": map[string]any{"type": "boolean", "description": "Capture the whole scrollable page instead of the viewport"},
+		})},
+	{"name": "viewport", "description": "Set the browser viewport size in CSS pixels (e.g. 1440x900, or 390x844 for a phone).",
+		"inputSchema": schema(map[string]any{
+			"width":  map[string]any{"type": "integer", "minimum": minViewport, "maximum": maxViewportW},
+			"height": map[string]any{"type": "integer", "minimum": minViewport, "maximum": maxViewportH},
+		}, "width", "height")},
 	{"name": "eval", "description": "Evaluate a JavaScript expression in the page and return its JSON result.",
 		"inputSchema": schema(map[string]any{"script": strProp("JavaScript expression")}, "script")},
 	{"name": "request_help", "description": "Ask the Operator to act in your browser (login, CAPTCHA, 2FA, payment, consent, or anything a human must do). Blocks until they hand control back, then returns the current page.",
@@ -282,6 +295,35 @@ type toolArgs struct {
 	Script   string `json:"script"`
 	Reason   string `json:"reason"`
 	Kind     string `json:"kind"`
+	Path     string `json:"path"`
+	FullPage bool   `json:"full_page"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+}
+
+const (
+	minViewport  = 200
+	maxViewportW = 3840
+	maxViewportH = 2160
+)
+
+// saveScreenshot writes a PNG to an absolute .png path and reports its size.
+func saveScreenshot(path string, img []byte) (string, error) {
+	path = strings.TrimSpace(path)
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".png") {
+		return "", fmt.Errorf("path must be an absolute file path ending in .png, got %q", path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", fmt.Errorf("create screenshot folder: %w", err)
+	}
+	if err := os.WriteFile(path, img, 0o644); err != nil {
+		return "", fmt.Errorf("save screenshot: %w", err)
+	}
+	size := ""
+	if cfg, err := png.DecodeConfig(bytes.NewReader(img)); err == nil {
+		size = fmt.Sprintf(" (%dx%d)", cfg.Width, cfg.Height)
+	}
+	return fmt.Sprintf("Saved screenshot%s to %s", size, path), nil
 }
 
 func textResult(text string, isErr bool) map[string]any {
@@ -335,7 +377,19 @@ func (s *MCPServer) callTool(ctx context.Context, b jobBinding, name string, raw
 			return e
 		})
 	case "screenshot":
-		p, err = do(func(d Driver) error { var e error; img, e = d.Screenshot(ctx); return e })
+		p, err = do(func(d Driver) error { var e error; img, e = d.Screenshot(ctx, a.FullPage); return e })
+		if err == nil && strings.TrimSpace(a.Path) != "" {
+			out, err = saveScreenshot(a.Path, img)
+			img = nil
+		}
+	case "viewport":
+		if a.Width < minViewport || a.Width > maxViewportW || a.Height < minViewport || a.Height > maxViewportH {
+			return textResult(fmt.Sprintf("width must be %d-%d and height %d-%d", minViewport, maxViewportW, minViewport, maxViewportH), true)
+		}
+		p, err = do(func(d Driver) error { return d.SetViewport(ctx, a.Width, a.Height) })
+		if err == nil {
+			out = fmt.Sprintf("Viewport set to %dx%d.", a.Width, a.Height)
+		}
 	case "eval":
 		p, err = do(func(d Driver) error {
 			v, e := d.Eval(ctx, a.Script)

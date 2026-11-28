@@ -44,7 +44,8 @@ type Driver interface {
 	Type(ctx context.Context, selector, text string, clear bool) error
 	Text(ctx context.Context, selector string) (string, error)
 	DOM(ctx context.Context, selector string) (string, error)
-	Screenshot(ctx context.Context) ([]byte, error)
+	Screenshot(ctx context.Context, fullPage bool) ([]byte, error)
+	SetViewport(ctx context.Context, width, height int) error
 	Eval(ctx context.Context, script string) (json.RawMessage, error)
 	Input(ctx context.Context, ev protocol.BrowserInput) error
 	StartScreencast(onFrame func(protocol.BrowserFramePayload)) error
@@ -228,8 +229,15 @@ func (d *chromeDriver) DOM(ctx context.Context, selector string) (string, error)
 	return truncate(s), err
 }
 
-func (d *chromeDriver) Screenshot(ctx context.Context) ([]byte, error) {
+func (d *chromeDriver) Screenshot(ctx context.Context, fullPage bool) ([]byte, error) {
+	if fullPage {
+		return runValue(d, ctx, chromedp.FullScreenshot(100)) // quality 100 keeps it PNG
+	}
 	return runValue(d, ctx, chromedp.CaptureScreenshot())
+}
+
+func (d *chromeDriver) SetViewport(ctx context.Context, width, height int) error {
+	return d.do(ctx, chromedp.EmulateViewport(int64(width), int64(height)))
 }
 
 func (d *chromeDriver) Eval(ctx context.Context, script string) (json.RawMessage, error) {

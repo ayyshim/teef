@@ -1,9 +1,12 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,13 +17,21 @@ import (
 )
 
 type stubDriver struct {
-	mu      sync.Mutex
-	page    Page
-	dead    atomic.Bool
-	inputs  []protocol.BrowserInput
-	onFrame func(protocol.BrowserFramePayload)
-	closed  atomic.Bool
+	mu       sync.Mutex
+	page     Page
+	dead     atomic.Bool
+	inputs   []protocol.BrowserInput
+	onFrame  func(protocol.BrowserFramePayload)
+	closed   atomic.Bool
+	viewport [2]int
 }
+
+// stubPNG is a valid 2x1 PNG.
+var stubPNG = func() []byte {
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 1)))
+	return buf.Bytes()
+}()
 
 func (d *stubDriver) Navigate(_ context.Context, u string) (Page, error) {
 	if _, err := validateURL(u); err != nil {
@@ -48,7 +59,13 @@ func (d *stubDriver) Click(context.Context, string) error {
 func (d *stubDriver) Type(context.Context, string, string, bool) error { return nil }
 func (d *stubDriver) Text(context.Context, string) (string, error)     { return "stub text", nil }
 func (d *stubDriver) DOM(context.Context, string) (string, error)      { return "<p>stub</p>", nil }
-func (d *stubDriver) Screenshot(context.Context) ([]byte, error)       { return []byte("\x89PNG"), nil }
+func (d *stubDriver) Screenshot(context.Context, bool) ([]byte, error) { return stubPNG, nil }
+func (d *stubDriver) SetViewport(_ context.Context, w, h int) error {
+	d.mu.Lock()
+	d.viewport = [2]int{w, h}
+	d.mu.Unlock()
+	return nil
+}
 func (d *stubDriver) Eval(context.Context, string) (json.RawMessage, error) {
 	return json.RawMessage("2"), nil
 }
