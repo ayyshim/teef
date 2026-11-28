@@ -540,7 +540,7 @@ func foreignNodeExists(snap *domain.WorkspaceSnapshot, wsID string, nodeIDs map[
 func (s *Server) handleBatchNodes(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Nodes []domain.CanvasNode `json:"nodes"`
+		Nodes []json.RawMessage `json:"nodes"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
@@ -548,9 +548,19 @@ func (s *Server) handleBatchNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	patchByID := make(map[string]domain.CanvasNode, len(body.Nodes))
 	wantIDs := make(map[string]bool, len(body.Nodes))
-	for _, n := range body.Nodes {
+	// A node that sends "title" sets it, even to "" (clearing an image caption); a node
+	// that leaves it out keeps its title.
+	sendsTitle := make(map[string]bool, len(body.Nodes))
+	for _, raw := range body.Nodes {
+		var n domain.CanvasNode
+		var keys map[string]json.RawMessage
+		if json.Unmarshal(raw, &n) != nil || json.Unmarshal(raw, &keys) != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+			return
+		}
 		patchByID[n.ID] = n
 		wantIDs[n.ID] = true
+		_, sendsTitle[n.ID] = keys["title"]
 	}
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
 		if foreignNodeExists(snap, id, wantIDs) {
@@ -572,7 +582,7 @@ func (s *Server) handleBatchNodes(w http.ResponseWriter, r *http.Request) {
 				if p.Text != "" {
 					b.Nodes[i].Text = p.Text
 				}
-				if p.Title != "" {
+				if p.Title != "" || sendsTitle[p.ID] {
 					b.Nodes[i].Title = p.Title
 				}
 				if p.Color != "" {
