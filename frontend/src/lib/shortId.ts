@@ -109,6 +109,7 @@ export function collectWorkspaceMentionEntities(board: Board): WorkspaceMentionE
   const items: WorkspaceMentionEntity[] = [];
   const seenTags = new Set<string>();
   const seenAttachmentIds = new Set<string>();
+  const isForeign = (att: Attachment) => Boolean(att.workspaceId) && att.workspaceId !== board.id;
 
   const push = (item: WorkspaceMentionEntity) => {
     const dedupeKey = item.tag.toLowerCase();
@@ -203,6 +204,7 @@ export function collectWorkspaceMentionEntities(board: Board): WorkspaceMentionE
   // Attachments (board.attachments first, then any attachment canvas nodes not already represented)
   for (const att of board.attachments ?? []) {
     seenAttachmentIds.add(att.id);
+    if (isForeign(att)) continue;
     const shortId = getShortId(att, 'att');
     const canvasNode = (board.nodes ?? []).find(
       (n) => n.type === 'attachment' && n.attachmentId === att.id
@@ -284,6 +286,7 @@ export function collectWorkspaceMentionEntities(board: Board): WorkspaceMentionE
       });
     }
     for (const att of ag.attachments ?? []) {
+      if (isForeign(att)) continue;
       const shortId = getShortId(att, 'att');
       push({
         key: `arch-att:${att.id}`,

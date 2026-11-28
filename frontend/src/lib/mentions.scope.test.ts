@@ -167,11 +167,17 @@ describe('buildMentionSuggestions scoping', () => {
     assert.deepEqual(tags(buildMentionSuggestions(mention('@g:'), b, [])), ['@g:bg1']);
   });
 
-  // Backend skips attachments stamped with another workspaceId (mentions.go attachmentInWorkspace),
-  // but the frontend still suggests them, so picking one yields "not found on this workspace".
-  it('excludes attachments stamped with another workspace', { todo: 'QA-MENTION-01: shortId.ts collects foreign-stamped attachments' }, () => {
+  // Mirrors the backend (mentions.go attachmentInWorkspace): attachments stamped with another
+  // workspaceId, their canvas nodes and archived copies are never suggested.
+  it('excludes attachments stamped with another workspace', () => {
     const b = board('ws-a', 'a');
-    b.attachments!.push({ ...b.attachments![0], id: 'foreign', shortId: 'xx01', workspaceId: 'ws-b' });
-    assert.ok(!tags(buildMentionSuggestions(mention('@a:'), b, [])).includes('@a:xx01'));
+    const foreign = { ...b.attachments![0], id: 'foreign', shortId: 'xx01', workspaceId: 'ws-b' };
+    b.attachments!.push(foreign);
+    b.nodes.push({ id: 'foreign-node', shortId: 'xx01', type: 'attachment', attachmentId: 'foreign', title: 'x' } as unknown as Board['nodes'][number]);
+    b.archivedGoals = [{ attachments: [{ ...foreign, id: 'foreign-arch', shortId: 'xx02' }] } as unknown as NonNullable<Board['archivedGoals']>[number]];
+    const got = tags(buildMentionSuggestions(mention('@a:'), b, []));
+    assert.ok(!got.includes('@a:xx01'));
+    assert.ok(!got.includes('@a:xx02'));
+    assert.ok(got.includes('@a:aa1'));
   });
 });
