@@ -576,28 +576,11 @@ export function useBoardStore() {
             applySnapshot(snap);
           })
           .catch(() => {
-            // Fallback to direct board + teams fetch if scoped state endpoint is unavailable
-            void Promise.all([
-              hubApi.getWorkspace(boardId).catch(() => null),
-              hubApi.listWorkspaceTeams(boardId).catch(() => null),
-            ]).then(([freshBoard, scopedTeams]) => {
-              if (
-                workspaceSwitchSeqRef.current !== switchSeq ||
-                activeBoardIdRef.current !== boardId
-              ) {
-                return;
-              }
-              if (freshBoard && freshBoard.id === boardId) {
-                replaceBoard(freshBoard);
-              }
-              if (Array.isArray(scopedTeams)) {
-                setTeams((prev) => mergeWorkspaceTeams(prev, boardId, scopedTeams));
-              }
-            });
+            // ignore transient fetch errors; the workspace socket sends a scoped snapshot on connect
           });
       }
     },
-    [applySnapshot, hubConnected, replaceBoard, switchToBoard]
+    [applySnapshot, hubConnected, switchToBoard]
   );
 
   const createNewBoard = useCallback(

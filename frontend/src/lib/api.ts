@@ -239,8 +239,6 @@ export const hubApi = {
         ? `/api/state?workspaceId=${encodeURIComponent(workspaceId)}`
         : '/api/state'
     ),
-  getWorkspace: (id: string) =>
-    request<Board>(`/api/workspaces/${encodeURIComponent(id)}`),
   resetPresets: (workspaceId?: string) =>
     request<WorkspaceSnapshot>(
       workspaceId
