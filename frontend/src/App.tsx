@@ -496,6 +496,7 @@ export default function App() {
         initialTab={studioTab}
         workspaceId={activeBoard.id}
         workspaceName={activeBoard.name}
+        workspaces={store.boards.filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name }))}
         activeTeamId={activeBoard.activeTeamId}
         mountedDirectories={activeBoard.mountedDirectories ?? []}
         devices={store.devices}
