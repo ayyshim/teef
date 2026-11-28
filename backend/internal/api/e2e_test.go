@@ -94,7 +94,7 @@ func TestEndToEndMultiDeviceOrchestratorLifecycle(t *testing.T) {
 	}
 	_ = json.Unmarshal(rrOpFrame.Body.Bytes(), &opFrameResp)
 
-	// 3. Decompose goal via Orchestrator chat
+	// 3. Decompose goal via Orchestrator chat -> persists in 'plan' state with 0 pods started
 	rrGoal := doReq(h, http.MethodPost, "/api/workspaces/"+board.ID+"/orchestrator/messages", map[string]any{
 		"text": "Create a goal to build a distributed webhook retry queue in Go",
 	})
@@ -105,20 +105,39 @@ func TestEndToEndMultiDeviceOrchestratorLifecycle(t *testing.T) {
 		Board domain.Board `json:"board"`
 	}
 	_ = json.Unmarshal(rrGoal.Body.Bytes(), &goalResp)
-	var goalID, firstAgentID, firstInboxID string
+	var goalID, firstAgentID string
 	for _, n := range goalResp.Board.Nodes {
 		if n.Type == "goal" {
 			goalID = n.ID
+			if n.Status != "plan" {
+				t.Fatalf("expected goal in 'plan' state before approval, got %q", n.Status)
+			}
 		}
+		if n.Type == "agent" {
+			t.Fatalf("expected no agent pods started before plan approval")
+		}
+	}
+	if goalID == "" {
+		t.Fatalf("expected goal plan created")
+	}
+
+	// 3b. Approve goal plan via dedicated endpoint -> starts pods
+	rrApprovePlan := doReq(h, http.MethodPost, "/api/workspaces/"+board.ID+"/goals/"+goalID+"/approve-plan", nil)
+	if rrApprovePlan.Code != http.StatusOK {
+		t.Fatalf("approve plan failed: %d %s", rrApprovePlan.Code, rrApprovePlan.Body.String())
+	}
+	var approveResp struct {
+		Board domain.Board `json:"board"`
+	}
+	_ = json.Unmarshal(rrApprovePlan.Body.Bytes(), &approveResp)
+	goalResp.Board = approveResp.Board
+	for _, n := range goalResp.Board.Nodes {
 		if n.Type == "agent" && firstAgentID == "" {
 			firstAgentID = n.ID
 		}
 	}
-	if goalID == "" || firstAgentID == "" {
-		t.Fatalf("expected goal and spawned agent pods")
-	}
-	if len(goalResp.Board.InboxItems) > 0 {
-		firstInboxID = goalResp.Board.InboxItems[0].ID
+	if firstAgentID == "" {
+		t.Fatalf("expected spawned agent pods after plan approval")
 	}
 
 	// 4. Threaded non-mutating Q&A
@@ -152,26 +171,20 @@ func TestEndToEndMultiDeviceOrchestratorLifecycle(t *testing.T) {
 		t.Fatalf("expected non-empty agent & action suggestions, got %+v", sug)
 	}
 
-	// 6. Resolve open gate and pin decision to Shared Team Memory
-	if firstInboxID != "" {
-		rrGate := doReq(h, http.MethodPost, "/api/workspaces/"+board.ID+"/inbox/"+firstInboxID+"/resolve", map[string]any{
-			"action": "answer", "resolution": "Use exponential backoff with jitter", "pin_to_memory": true,
-		})
-		if rrGate.Code != http.StatusOK {
-			t.Fatalf("resolve inbox failed: %d", rrGate.Code)
-		}
-	}
-
 	// 7. Disband single pod mid-flight
 	rrDisband := doReq(h, http.MethodPost, "/api/workspaces/"+board.ID+"/tasks/"+firstAgentID+"/disband", nil)
 	if rrDisband.Code != http.StatusOK {
 		t.Fatalf("disband task failed: %d", rrDisband.Code)
 	}
 
-	// 8. Close & Archive goal -> Orchestrator frames cleared, Operator frame preserved
-	rrClose := doReq(h, http.MethodPost, "/api/workspaces/"+board.ID+"/goals/"+goalID+"/close", nil)
+	// 8. Close goal without approval returns 409 and generates Close Review summary doc; approving close archives it
+	rrCloseBlocked := doReq(h, http.MethodPost, "/api/workspaces/"+board.ID+"/goals/"+goalID+"/close", nil)
+	if rrCloseBlocked.Code != http.StatusConflict {
+		t.Fatalf("expected 409 before close-review approval, got %d %s", rrCloseBlocked.Code, rrCloseBlocked.Body.String())
+	}
+	rrClose := doReq(h, http.MethodPost, "/api/workspaces/"+board.ID+"/goals/"+goalID+"/approve-close", nil)
 	if rrClose.Code != http.StatusOK {
-		t.Fatalf("close goal failed: %d", rrClose.Code)
+		t.Fatalf("approve-close goal failed: %d %s", rrClose.Code, rrClose.Body.String())
 	}
 	var closeResp struct {
 		Board    domain.Board        `json:"board"`

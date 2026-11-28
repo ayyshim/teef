@@ -11,6 +11,7 @@ import (
 
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/notify"
+	"github.com/ayyshim/teef/backend/internal/orchestrator"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/ayyshim/teef/backend/internal/store"
 	"github.com/ayyshim/teef/backend/internal/ws"
@@ -714,7 +715,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			syncWaitingReasons(b)
 			var newlyCompletedGoals []domain.CanvasNode
 			for _, n := range b.Nodes {
-				if n.Type == "goal" && n.Status == "complete" && wasOrchestrating[n.ID] {
+				if n.Type == "goal" && (n.Status == "close_review" || n.Status == "complete") && wasOrchestrating[n.ID] {
 					newlyCompletedGoals = append(newlyCompletedGoals, n)
 				}
 			}
@@ -1030,7 +1031,8 @@ func unblockReadyPods(b *domain.Board) []domain.CanvasNode {
 		}
 	}
 
-	// Mark parent goals complete when all spawned tasks are done
+	// Move parent goals into 'close_review' and generate a 'What Was Done' summary doc when all spawned tasks are done.
+	var readyToReviewGoalIDs []string
 	for i := range b.Nodes {
 		g := &b.Nodes[i]
 		if g.Type != "goal" || g.Status != "orchestrating" || len(g.SpawnedTaskIDs) == 0 {
@@ -1045,8 +1047,11 @@ func unblockReadyPods(b *domain.Board) []domain.CanvasNode {
 			}
 		}
 		if allDone {
-			g.Status = "complete"
+			readyToReviewGoalIDs = append(readyToReviewGoalIDs, g.ID)
 		}
+	}
+	for _, gid := range readyToReviewGoalIDs {
+		orchestrator.BuildCloseReview(b, gid)
 	}
 	return started
 }

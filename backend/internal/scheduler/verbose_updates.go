@@ -305,11 +305,14 @@ func emitPodCompletedNotices(b *domain.Board, completedPod domain.CanvasNode, un
 
 func emitGoalCompletedWrapUp(b *domain.Board, g domain.CanvasNode) {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "**Goal complete: \"%s\"** — all %d task pod(s) finished.\n", g.Title, len(g.SpawnedTaskIDs))
+	fmt.Fprintf(&sb, "**Goal complete — ready for close review: \"%s\"** — all %d task pod(s) finished.\n", g.Title, len(g.SpawnedTaskIDs))
 
 	var totalDiffs int
 	var actions []domain.ChatActionRef
 	actions = append(actions, domain.ChatActionRef{Label: "Goal Card", NodeID: g.ID})
+	if g.CloseReview != nil && g.CloseReview.SummaryDocID != "" {
+		actions = append(actions, domain.ChatActionRef{Label: "What Was Done Summary", NodeID: g.CloseReview.SummaryDocID})
+	}
 
 	podIDSet := make(map[string]bool, len(g.SpawnedTaskIDs))
 	for _, tid := range g.SpawnedTaskIDs {
@@ -341,13 +344,15 @@ func emitGoalCompletedWrapUp(b *domain.Board, g domain.CanvasNode) {
 			}
 		}
 	}
-	if totalDiffs > 0 {
-		fmt.Fprintf(&sb, "\n\n%d deliverable artifact(s) posted on the canvas. Say `close goal` to archive or `clear canvas` when done.", totalDiffs)
+	if g.CloseReview != nil && g.CloseReview.FilePath != "" {
+		fmt.Fprintf(&sb, "\n\nGenerated **What Was Done** summary doc (`%s`). Review the summary and approve closing to archive this goal.", g.CloseReview.FilePath)
+	} else if totalDiffs > 0 {
+		fmt.Fprintf(&sb, "\n\n%d deliverable artifact(s) posted on the canvas. Review and approve closing to archive.", totalDiffs)
 	} else {
-		sb.WriteString("\n\nSay `close goal` to archive this workstream or `clear canvas` to reset.")
+		sb.WriteString("\n\nReview the summary and approve closing to archive this workstream.")
 	}
 
-	appendOrchestratorNotice(b, nil, &g, "Goal", sb.String(), actions, nil)
+	appendOrchestratorNotice(b, nil, &g, "Review", sb.String(), actions, nil)
 }
 
 func emitPodGateNotice(b *domain.Board, pod *domain.CanvasNode, title, detail, cmdPreview string) {

@@ -643,6 +643,15 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 			tag = "@g:" + g.ShortID + " / " + g.ID
 		}
 		fmt.Fprintf(&user, "- Goal [%s]: %s (status=%s, pods=%d%s)\n", tag, g.Title, g.Status, len(g.SpawnedTaskIDs), estPart)
+		if g.Status == "plan" && g.Plan != nil {
+			fmt.Fprintf(&user, "    Pending plan approval (%d planned tasks, ETA %s):\n", len(g.Plan.Tasks), formatSecs(g.Plan.EstimatedSeconds))
+			for i, pt := range g.Plan.Tasks {
+				fmt.Fprintf(&user, "      %d. %s — Owner: %s (%s), ETA %s\n", i+1, pt.Title, pt.OwnerName, pt.OwnerRole, formatSecs(pt.EstimatedSeconds))
+			}
+		}
+		if g.CloseReview != nil {
+			fmt.Fprintf(&user, "    Close review: status=%s, summaryDoc=%s (%s)\n", g.CloseReview.Status, g.CloseReview.SummaryDocID, g.CloseReview.FilePath)
+		}
 	}
 
 	var completedDurations []int

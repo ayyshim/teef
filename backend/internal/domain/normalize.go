@@ -153,6 +153,9 @@ func (n *CanvasNode) Normalize() {
 		if n.SpawnedTaskIDs == nil {
 			n.SpawnedTaskIDs = []string{}
 		}
+		if n.Plan != nil && n.Plan.Tasks == nil {
+			n.Plan.Tasks = []PlannedTask{}
+		}
 	case "agent":
 		if n.Steps == nil {
 			n.Steps = []AgentStep{}

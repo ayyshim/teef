@@ -124,6 +124,10 @@ func (s *Server) registerRoutes() {
 	// Orchestrator & Goal Lifecycle
 	s.mux.HandleFunc("POST /api/workspaces/{id}/orchestrator/messages", s.requireAuth(s.handleOrchestratorMessage))
 	s.mux.HandleFunc("GET /api/workspaces/{id}/suggestions", s.requireAuth(s.handleSuggestions))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/approve-plan", s.requireAuth(s.handleApproveGoalPlan))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/reject-plan", s.requireAuth(s.handleRejectGoalPlan))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/approve-close", s.requireAuth(s.handleApproveCloseGoal))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/request-close-changes", s.requireAuth(s.handleRequestCloseChanges))
 	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/close", s.requireAuth(s.handleCloseGoal))
 	s.mux.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/disband", s.requireAuth(s.handleDisbandGoal))
 	s.mux.HandleFunc("POST /api/workspaces/{id}/tasks/{agentId}/disband", s.requireAuth(s.handleDisbandTask))
@@ -1305,7 +1309,81 @@ func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleCloseGoal(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleApproveGoalPlan(w http.ResponseWriter, r *http.Request) {
+	id, goalID := r.PathValue("id"), r.PathValue("goalId")
+	var body struct {
+		Tasks []domain.PlannedTask `json:"tasks"`
+	}
+	_ = decodeJSON(r, &body)
+
+	var result orchestrator.Result
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+		res, aErr := orchestrator.ApproveGoalPlan(*b, goalID, body.Tasks, snap.TeamsForWorkspace(id), snap.Personas, snap.Skills, snap.Devices, s.cfg.SimMode)
+		if aErr != nil {
+			return aErr
+		}
+		result = res
+		*b = res.Board
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, orchestrator.ErrGoalNotInPlan) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, orchestrator.ErrGoalNotFound) || errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	updated = s.applyOrchestratorSideEffects(id, updated, result)
+	var goalNode *domain.CanvasNode
+	for i := range updated.Nodes {
+		if updated.Nodes[i].Type == "goal" && (updated.Nodes[i].ID == goalID || strings.EqualFold(updated.Nodes[i].ShortID, goalID)) {
+			cp := updated.Nodes[i]
+			goalNode = &cp
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"board":       updated,
+		"goal":        goalNode,
+		"spawnedPods": result.SpawnedPods,
+	})
+}
+
+func (s *Server) handleRejectGoalPlan(w http.ResponseWriter, r *http.Request) {
+	id, goalID := r.PathValue("id"), r.PathValue("goalId")
+	var body struct {
+		Note    string `json:"note"`
+		Discard bool   `json:"discard"`
+	}
+	_ = decodeJSON(r, &body)
+
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		next, rErr := orchestrator.RejectGoalPlan(*b, goalID, body.Note, body.Discard)
+		if rErr != nil {
+			return rErr
+		}
+		*b = next
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, orchestrator.ErrGoalNotInPlan) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, map[string]any{"board": updated})
+}
+
+func (s *Server) handleApproveCloseGoal(w http.ResponseWriter, r *http.Request) {
 	id, goalID := r.PathValue("id"), r.PathValue("goalId")
 	var archived *domain.ArchivedGoal
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
@@ -1316,11 +1394,103 @@ func (s *Server) handleCloseGoal(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		*b, archived = orchestrator.CloseGoal(*b, goalID, teamName)
+		next, arch, aErr := orchestrator.ApproveCloseReview(*b, goalID, teamName)
+		if aErr != nil {
+			return aErr
+		}
+		*b = next
+		archived = arch
 		return nil
 	})
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
+	writeJSON(w, http.StatusOK, map[string]any{"board": updated, "archived": archived})
+}
+
+func (s *Server) handleRequestCloseChanges(w http.ResponseWriter, r *http.Request) {
+	id, goalID := r.PathValue("id"), r.PathValue("goalId")
+	var body struct {
+		Note string `json:"note"`
+	}
+	_ = decodeJSON(r, &body)
+
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+		next, rErr := orchestrator.RequestCloseChanges(*b, goalID, body.Note)
+		if rErr != nil {
+			return rErr
+		}
+		*b = next
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+	writeJSON(w, http.StatusOK, map[string]any{"board": updated})
+}
+
+func (s *Server) handleCloseGoal(w http.ResponseWriter, r *http.Request) {
+	id, goalID := r.PathValue("id"), r.PathValue("goalId")
+	var body struct {
+		Approved bool `json:"approved"`
+		Force    bool `json:"force"`
+	}
+	_ = decodeJSON(r, &body)
+
+	var archived *domain.ArchivedGoal
+	var pendingReview *domain.CloseReview
+	needsApproval := false
+
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+		var goalNode *domain.CanvasNode
+		for i := range b.Nodes {
+			if b.Nodes[i].Type == "goal" && (b.Nodes[i].ID == goalID || strings.EqualFold(b.Nodes[i].ShortID, goalID)) {
+				goalNode = &b.Nodes[i]
+				break
+			}
+		}
+		if goalNode == nil {
+			return orchestrator.ErrGoalNotFound
+		}
+		realGoalID := goalNode.ID
+		alreadyApproved := goalNode.CloseReview != nil && goalNode.CloseReview.Status == "approved"
+		if !alreadyApproved && !body.Approved && !body.Force {
+			rev, _ := orchestrator.BuildCloseReview(b, realGoalID)
+			pendingReview = rev
+			needsApproval = true
+			return nil
+		}
+		teamName := "Active Team"
+		for _, t := range snap.TeamsForWorkspace(id) {
+			if t.ID == b.ActiveTeamID {
+				teamName = t.Name
+				break
+			}
+		}
+		next, arch, aErr := orchestrator.ApproveCloseReview(*b, realGoalID, teamName)
+		if aErr != nil {
+			return aErr
+		}
+		*b = next
+		archived = arch
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace or goal not found"})
+		return
+	}
+	if needsApproval {
+		s.hub.Broadcast(id, protocol.EventNodeUpsert, updated)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":       "close review requires operator approval before closing goal",
+			"goalId":      goalID,
+			"closeReview": pendingReview,
+			"board":       updated,
+		})
 		return
 	}
 	s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
@@ -1393,7 +1563,9 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	pin := body.PinToMemory || body.PinCamel
 	var resolvedItem *domain.InboxItem
-	updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+	var planApproveResult *orchestrator.Result
+	var closeApproved bool
+	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
 		for i := range b.InboxItems {
 			if b.InboxItems[i].ID == itemID {
 				b.InboxItems[i].Status = "resolved"
@@ -1405,6 +1577,39 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolvedItem == nil {
 			return store.ErrNotFound
+		}
+		if resolvedItem.Kind == "plan_approval" {
+			if body.Action == "deny" {
+				if next, rErr := orchestrator.RejectGoalPlan(*b, resolvedItem.NodeID, body.Resolution, false); rErr == nil {
+					*b = next
+				}
+			} else {
+				if res, aErr := orchestrator.ApproveGoalPlan(*b, resolvedItem.NodeID, nil, snap.TeamsForWorkspace(id), snap.Personas, snap.Skills, snap.Devices, s.cfg.SimMode); aErr == nil {
+					*b = res.Board
+					planApproveResult = &res
+				}
+			}
+			return nil
+		}
+		if resolvedItem.Kind == "close_review" {
+			if body.Action == "deny" {
+				if next, rErr := orchestrator.RequestCloseChanges(*b, resolvedItem.NodeID, body.Resolution); rErr == nil {
+					*b = next
+				}
+			} else {
+				teamName := "Active Team"
+				for _, t := range snap.TeamsForWorkspace(id) {
+					if t.ID == b.ActiveTeamID {
+						teamName = t.Name
+						break
+					}
+				}
+				if next, _, aErr := orchestrator.ApproveCloseReview(*b, resolvedItem.NodeID, teamName); aErr == nil {
+					*b = next
+					closeApproved = true
+				}
+			}
+			return nil
 		}
 		for i := range b.Nodes {
 			n := &b.Nodes[i]
@@ -1458,6 +1663,14 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "inbox item not found"})
+		return
+	}
+	if planApproveResult != nil {
+		updated = s.applyOrchestratorSideEffects(id, updated, *planApproveResult)
+	}
+	if closeApproved {
+		s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
+		writeJSON(w, http.StatusOK, updated)
 		return
 	}
 	s.scheduler.RelayGateResolution(id, resolvedItem.NodeID, resolvedItem.ID, body.Action, body.Resolution, pin)

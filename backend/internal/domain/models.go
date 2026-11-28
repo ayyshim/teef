@@ -154,6 +154,44 @@ type MemoryEntry struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
+type PlannedTask struct {
+	ID               string   `json:"id"`
+	Title            string   `json:"title"`
+	Prompt           string   `json:"prompt"`
+	OwnerMemberID    string   `json:"ownerMemberId,omitempty"`
+	OwnerName        string   `json:"ownerName"`
+	OwnerRole        string   `json:"ownerRole,omitempty"`
+	CliRuntime       string   `json:"cliRuntime,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	EffortLevel      string   `json:"effortLevel,omitempty"`
+	DeviceID         string   `json:"deviceId,omitempty"`
+	DeviceName       string   `json:"deviceName,omitempty"`
+	WorkingDir       string   `json:"workingDir,omitempty"`
+	Steps            []string `json:"steps,omitempty"`
+	OwnedPaths       []string `json:"ownedPaths,omitempty"`
+	DependsOn        []string `json:"dependsOn,omitempty"`
+	EstimatedSeconds int      `json:"estimatedSeconds,omitempty"`
+}
+
+type GoalPlan struct {
+	Tasks            []PlannedTask `json:"tasks"`
+	EstimatedSeconds int           `json:"estimatedSeconds,omitempty"`
+	ApprovedAt       string        `json:"approvedAt,omitempty"`
+	ApprovedBy       string        `json:"approvedBy,omitempty"`
+	RejectedAt       string        `json:"rejectedAt,omitempty"`
+	RejectionNote    string        `json:"rejectionNote,omitempty"`
+}
+
+type CloseReview struct {
+	Status        string `json:"status"` // "pending_approval" | "approved" | "changes_requested"
+	SummaryDocID  string `json:"summaryDocId,omitempty"`
+	FilePath      string `json:"filePath,omitempty"`
+	Summary       string `json:"summary"`
+	GeneratedAt   string `json:"generatedAt"`
+	ApprovedAt    string `json:"approvedAt,omitempty"`
+	RejectionNote string `json:"rejectionNote,omitempty"`
+}
+
 type Attachment struct {
 	ID            string `json:"id"`
 	ShortID       string `json:"shortId,omitempty"`
@@ -192,10 +230,12 @@ type CanvasNode struct {
 	CreatedBy  string `json:"createdBy,omitempty"`
 
 	// Goal fields
-	Prompt         string   `json:"prompt,omitempty"`
-	Status         string   `json:"status,omitempty"`
-	SpawnedTaskIDs []string `json:"spawnedTaskIds,omitempty"`
-	TargetBranch   string   `json:"targetBranch,omitempty"`
+	Prompt         string       `json:"prompt,omitempty"`
+	Status         string       `json:"status,omitempty"`
+	SpawnedTaskIDs []string     `json:"spawnedTaskIds,omitempty"`
+	TargetBranch   string       `json:"targetBranch,omitempty"`
+	Plan           *GoalPlan    `json:"plan,omitempty"`
+	CloseReview    *CloseReview `json:"closeReview,omitempty"`
 
 	// Agent fields
 	MemberID         string         `json:"memberId,omitempty"`

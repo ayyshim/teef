@@ -62,9 +62,25 @@ func TestParseAIDecisionAndApplyChatVsDispatch(t *testing.T) {
 			}]
 		}
 	}`)
-	resDispatch := ApplyAIDecision(board, "go ahead and implement rate limiting", dispatchDec, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	resPlan := ApplyAIDecision(board, "go ahead and implement rate limiting", dispatchDec, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	if len(resPlan.SpawnedPods) != 0 {
+		t.Fatalf("expected 0 pods started before plan approval, got %d", len(resPlan.SpawnedPods))
+	}
+	var goalID string
+	for _, n := range resPlan.Board.Nodes {
+		if n.Type == "goal" {
+			goalID = n.ID
+			if n.Status != "plan" || n.Plan == nil || len(n.Plan.Tasks) != 1 {
+				t.Fatalf("expected persisted plan in 'plan' state, got %+v", n)
+			}
+		}
+	}
+	resDispatch, err := ApproveGoalPlan(resPlan.Board, goalID, nil, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, false)
+	if err != nil {
+		t.Fatalf("ApproveGoalPlan: %v", err)
+	}
 	if len(resDispatch.SpawnedPods) != 1 {
-		t.Fatalf("expected 1 spawned pod, got %d", len(resDispatch.SpawnedPods))
+		t.Fatalf("expected 1 spawned pod after plan approval, got %d", len(resDispatch.SpawnedPods))
 	}
 	pod := resDispatch.SpawnedPods[0]
 	if pod.Persona != "Ada" || pod.Title != "Add token-bucket middleware" || len(pod.Steps) != 3 {
@@ -126,9 +142,22 @@ func TestParseAIDecisionAndApplyChatVsDispatch(t *testing.T) {
 			]
 		}
 	}`)
-	resDAG := ApplyAIDecision(board, "sync spec", dagDec, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	resDAGPlan := ApplyAIDecision(board, "sync spec", dagDec, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	if len(resDAGPlan.SpawnedPods) != 0 {
+		t.Fatalf("expected 0 pods started before DAG plan approval, got %+v", resDAGPlan.SpawnedPods)
+	}
+	var dagGoalID string
+	for _, n := range resDAGPlan.Board.Nodes {
+		if n.Type == "goal" {
+			dagGoalID = n.ID
+		}
+	}
+	resDAG, err := ApproveGoalPlan(resDAGPlan.Board, dagGoalID, nil, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, false)
+	if err != nil {
+		t.Fatalf("ApproveGoalPlan DAG: %v", err)
+	}
 	if len(resDAG.SpawnedPods) != 1 || resDAG.SpawnedPods[0].Persona != "Ada" {
-		t.Fatalf("expected only Ada to dispatch immediately, got %+v", resDAG.SpawnedPods)
+		t.Fatalf("expected only Ada to dispatch immediately after plan approval, got %+v", resDAG.SpawnedPods)
 	}
 	var mateoNode *domain.CanvasNode
 	for i := range resDAG.Board.Nodes {

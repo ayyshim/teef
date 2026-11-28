@@ -145,12 +145,27 @@ func TestAttachmentsUploadStorageCanvasAndContextInjection(t *testing.T) {
 		if n.Type == "goal" {
 			goalID = n.ID
 		}
+	}
+	if goalID == "" {
+		t.Fatalf("expected goal node created")
+	}
+
+	// Approve plan to materialize pods for mid-flight agent chat attachment test
+	rrApp := doReq(h, http.MethodPost, "/api/workspaces/"+wsID+"/goals/"+goalID+"/approve-plan", nil)
+	if rrApp.Code != http.StatusOK {
+		t.Fatalf("approve plan failed: %d %s", rrApp.Code, rrApp.Body.String())
+	}
+	var appResp struct {
+		Board domain.Board `json:"board"`
+	}
+	_ = json.Unmarshal(rrApp.Body.Bytes(), &appResp)
+	for _, n := range appResp.Board.Nodes {
 		if n.Type == "agent" && podID == "" {
 			podID = n.ID
 		}
 	}
-	if goalID == "" {
-		t.Fatalf("expected goal node created")
+	if podID == "" {
+		t.Fatalf("expected pod created after plan approval")
 	}
 
 	// Filter attachments by goalId -> both goal-start attachments are linked!

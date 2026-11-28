@@ -434,6 +434,18 @@ func populateGoalMention(em EntityMention, n domain.CanvasNode) EntityMention {
 	if n.Prompt != "" {
 		fmt.Fprintf(&b, "Prompt: %s\n", strings.TrimSpace(n.Prompt))
 	}
+	if n.Plan != nil && len(n.Plan.Tasks) > 0 {
+		fmt.Fprintf(&b, "Plan (ETA %s, %d task(s)):\n", formatSecs(n.Plan.EstimatedSeconds), len(n.Plan.Tasks))
+		for i, pt := range n.Plan.Tasks {
+			fmt.Fprintf(&b, "  %d. %s — Owner: %s (%s) | ETA %s\n", i+1, pt.Title, pt.OwnerName, pt.OwnerRole, formatSecs(pt.EstimatedSeconds))
+		}
+	}
+	if n.CloseReview != nil {
+		fmt.Fprintf(&b, "Close review (%s): %s\n", n.CloseReview.Status, n.CloseReview.FilePath)
+		if n.CloseReview.Summary != "" {
+			fmt.Fprintf(&b, "%s\n", n.CloseReview.Summary)
+		}
+	}
 	em.Content = truncateMentionText(b.String(), 4000)
 	return em
 }

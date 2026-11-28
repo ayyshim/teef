@@ -125,21 +125,33 @@ func TestRealModeDoesNotFabricateFakeDiffOrMisrouteAddEngineer(t *testing.T) {
 		t.Fatalf("expected casual greeting not to spawn pods or nodes, got pods=%d nodes=%d", len(resHi.SpawnedPods), len(resHi.Board.Nodes))
 	}
 
-	// 3. Explicit goal dispatch spawns 1 pod (no fake handler.go diff, no fake inbox gate) with real prompt
+	// 3. Explicit goal dispatch creates a persisted plan in 'plan' state (0 pods started until approved)
 	resGoal := ProcessMessage(board, "New goal: Implement health check endpoint", teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
-	if len(resGoal.SpawnedPods) != 1 {
-		t.Fatalf("expected 1 real pod matching 1 team member, got %d", len(resGoal.SpawnedPods))
+	if len(resGoal.SpawnedPods) != 0 {
+		t.Fatalf("expected 0 pods started before plan approval, got %d", len(resGoal.SpawnedPods))
 	}
-	if resGoal.SpawnedPods[0].Summary != "New goal: Implement health check endpoint" {
-		t.Fatalf("expected real prompt in pod Summary, got %q", resGoal.SpawnedPods[0].Summary)
-	}
-	if len(resGoal.Board.InboxItems) != 0 {
-		t.Fatalf("expected 0 fake inbox items in non-sim mode, got %d", len(resGoal.Board.InboxItems))
-	}
-	for _, n := range resGoal.Board.Nodes {
-		if n.Type == "diff" {
-			t.Fatalf("unexpected fabricated diff node %q in non-sim mode", n.FilePath)
+	var plannedGoal *domain.CanvasNode
+	for i := range resGoal.Board.Nodes {
+		if resGoal.Board.Nodes[i].Type == "goal" {
+			plannedGoal = &resGoal.Board.Nodes[i]
 		}
+		if resGoal.Board.Nodes[i].Type == "diff" {
+			t.Fatalf("unexpected fabricated diff node %q in non-sim mode", resGoal.Board.Nodes[i].FilePath)
+		}
+	}
+	if plannedGoal == nil || plannedGoal.Status != "plan" || plannedGoal.Plan == nil || len(plannedGoal.Plan.Tasks) != 1 {
+		t.Fatalf("expected persisted plan with 1 task in 'plan' state, got %+v", plannedGoal)
+	}
+	// Approving the plan spawns 1 real pod matching 1 team member with the real prompt
+	resApproved, err := ApproveGoalPlan(resGoal.Board, plannedGoal.ID, nil, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, false)
+	if err != nil {
+		t.Fatalf("ApproveGoalPlan: %v", err)
+	}
+	if len(resApproved.SpawnedPods) != 1 {
+		t.Fatalf("expected 1 real pod after plan approval, got %d", len(resApproved.SpawnedPods))
+	}
+	if resApproved.SpawnedPods[0].Summary != "New goal: Implement health check endpoint" {
+		t.Fatalf("expected real prompt in pod Summary, got %q", resApproved.SpawnedPods[0].Summary)
 	}
 }
 
@@ -182,10 +194,23 @@ func TestDevicePathMentionRoutingAndPrompt(t *testing.T) {
 	}
 
 	res := ProcessMessage(board, msg, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{SimMode: false})
-	if len(res.SpawnedPods) != 1 {
-		t.Fatalf("expected 1 spawned pod, got %d", len(res.SpawnedPods))
+	if len(res.SpawnedPods) != 0 {
+		t.Fatalf("expected 0 pods started before plan approval, got %d", len(res.SpawnedPods))
 	}
-	pod := res.SpawnedPods[0]
+	var goalID string
+	for _, n := range res.Board.Nodes {
+		if n.Type == "goal" {
+			goalID = n.ID
+		}
+	}
+	approved, err := ApproveGoalPlan(res.Board, goalID, nil, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, false)
+	if err != nil {
+		t.Fatalf("ApproveGoalPlan: %v", err)
+	}
+	if len(approved.SpawnedPods) != 1 {
+		t.Fatalf("expected 1 spawned pod after approval, got %d", len(approved.SpawnedPods))
+	}
+	pod := approved.SpawnedPods[0]
 	if pod.DeviceID != "dev-mac" || pod.WorkingDir != "/Users/odin/Workspace/own/teef" {
 		t.Fatalf("expected pod routed to mentioned device/root, got device=%q dir=%q", pod.DeviceID, pod.WorkingDir)
 	}
