@@ -23,7 +23,7 @@ import { DiffNodeView } from './nodes/DiffNodeView';
 import { MemoryNodeView } from './nodes/MemoryNodeView';
 import { STICKY_SWATCHES, StickyNodeView } from './nodes/StickyNodeView';
 import { AttachmentNodeView } from './nodes/AttachmentNodeView';
-import { ImageNodeView } from './nodes/ImageNodeView';
+import { MediaNodeView } from './nodes/MediaNodeView';
 import { isOperatorEditableType } from '../lib/imageNode';
 import { MemberAvatar } from './MemberAvatar';
 
@@ -1162,8 +1162,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 />
               )}
 
-              {node.type === 'image' && (
-                <ImageNodeView
+              {node.type === 'media' && (
+                <MediaNodeView
                   node={node}
                   deviceName={deviceNameById.get(node.deviceId)}
                   selected={isSelected}

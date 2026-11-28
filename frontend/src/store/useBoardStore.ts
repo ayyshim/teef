@@ -16,6 +16,7 @@ import {
   stepBoardSimulation,
 } from '../engine/simulator';
 import { IMAGE_DEFAULT_SIZE, fitImageSize, getImageRatio, isOperatorEditableType } from '../lib/imageNode';
+import { mediaKeepsAspect, migrateLegacyImageNode } from '../lib/mediaNode';
 import { applyBrowserEvent, browserStore, parseSession } from '../lib/browser/store';
 import { createBrowserClient } from '../lib/browser/client';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
@@ -94,6 +95,7 @@ function normalizeTeam(t: AgentTeam): AgentTeam {
 }
 
 function normalizeNode(n: CanvasNode): CanvasNode {
+  n = migrateLegacyImageNode(n);
   if (n.type === 'goal') {
     return { ...n, spawnedTaskIds: Array.isArray(n.spawnedTaskIds) ? n.spawnedTaskIds : [] };
   }
@@ -832,22 +834,22 @@ export function useBoardStore() {
     [activeBoard, hubConnected, replaceBoard, updateActiveBoard]
   );
 
-  // Image node: a reference to an image in a device's shared folder.
-  const addImageNode = useCallback(
+  // Media node: a reference to a file in a device's shared folder.
+  const addMediaNode = useCallback(
     (deviceId: string, filePath: string, x: number, y: number, title?: string): string => {
-      const tempId = uid('image');
+      const tempId = uid('media');
       if (hubConnected) {
         void hubApi
-          .createImageNode(activeBoard.id, { deviceId, filePath, x, y, ...(title ? { title } : {}) })
+          .createMediaNode(activeBoard.id, { deviceId, filePath, x, y, ...(title ? { title } : {}) })
           .then(({ board }) => replaceBoard(board))
           .catch((err) => {
-            pushToast('Could not add image', err instanceof Error ? err.message : 'Request failed', 'warning');
+            pushToast('Could not add file', err instanceof Error ? err.message : 'Request failed', 'warning');
           });
         return tempId;
       }
       const maxZ = Math.max(10, ...activeBoard.nodes.filter((n) => n.type !== 'frame').map((n) => n.zIndex));
       const node: CanvasNode = {
-        id: tempId, type: 'image', deviceId, filePath, ...(title ? { title } : {}), createdBy: 'operator',
+        id: tempId, type: 'media', deviceId, filePath, ...(title ? { title } : {}), createdBy: 'operator',
         x, y, ...IMAGE_DEFAULT_SIZE, zIndex: maxZ + 1,
       };
       updateActiveBoard((b) => ({ ...b, nodes: [...b.nodes, node], updatedAt: nowLabel() }));
@@ -919,7 +921,7 @@ export function useBoardStore() {
     }
   }, [hubConnected]);
 
-  // Resizes frames freely and image nodes with their aspect ratio kept.
+  // Resizes frames freely and media nodes with their aspect ratio kept where the content has one.
   const resizeFrame = useCallback(
     (frameId: string, width: number, height: number) => {
       updateActiveBoard(
@@ -930,8 +932,8 @@ export function useBoardStore() {
               ? n
               : n.type === 'frame'
                 ? { ...n, width: Math.max(300, Math.round(width)), height: Math.max(240, Math.round(height)) }
-                : n.type === 'image'
-                  ? { ...n, ...fitImageSize(width, height, getImageRatio(n.id)) }
+                : n.type === 'media'
+                  ? { ...n, ...fitImageSize(width, height, mediaKeepsAspect(n.mediaKind) ? getImageRatio(n.id) : undefined) }
                   : n
           ),
         }),
@@ -1007,15 +1009,15 @@ export function useBoardStore() {
       for (const id of allowedIds) {
         const orig = activeBoard.nodes.find((n) => n.id === id);
         if (!orig) continue;
-        if (orig.type === 'image') {
-          created.push(addImageNode(orig.deviceId, orig.filePath, orig.x + 36, orig.y + 36, orig.title));
+        if (orig.type === 'media') {
+          created.push(addMediaNode(orig.deviceId, orig.filePath, orig.x + 36, orig.y + 36, orig.title));
         } else if (orig.type === 'sticky' || orig.type === 'frame' || orig.type === 'memory') {
           created.push(addOperatorNodeAt(orig.type, orig.x + 36, orig.y + 36));
         }
       }
       return created;
     },
-    [activeBoard.nodes, addImageNode, addOperatorNodeAt, pushToast]
+    [activeBoard.nodes, addMediaNode, addOperatorNodeAt, pushToast]
   );
 
   const bringToFront = useCallback(
@@ -1781,7 +1783,7 @@ export function useBoardStore() {
     moveNodesBy,
     commitNodeDrag,
     resizeFrame,
-    addImageNode,
+    addMediaNode,
     updateNode,
     deleteNodes,
     duplicateNodes,
