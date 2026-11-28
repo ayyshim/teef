@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentNode, Skill } from '../types/board';
+import { formatPodUsage } from '../lib/podUsage';
 import { formatMentionTag, getShortId } from '../lib/shortId';
 import { AttachButton, AttachmentChips, useAttachments } from './AttachmentComposer';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -112,6 +113,14 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
                   {agent.effortLevel ? ` · Effort: ${agent.effortLevel.toUpperCase()}` : ''}
                   {agent.sessionId ? ` · Session ${agent.sessionId.slice(0, 8)}` : ''}
                 </span>
+                {formatPodUsage(agent.usage) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono" title="Token use and cost at API rates, all runs">
+                      {formatPodUsage(agent.usage)}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>

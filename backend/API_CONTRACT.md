@@ -238,3 +238,24 @@ teefd → hub: `BROWSER_STATE` (`protocol.BrowserStatus`) and `BROWSER_FRAME`. H
 
 ### Tests
 Unit tests run by default. Opt-in tests drive real software: `TEEF_BROWSER_E2E=1` runs the driver against a downloaded Chromium (`TEEF_BROWSER_CACHE` sets the cache dir), and adding `TEEF_BROWSER_CLAUDE_E2E=1` runs a real Claude Code session against the tools and the full hub → teefd → Chromium flow (`TestBrowserFullStack`).
+
+## 7. Pod Usage & Session Cost
+
+### Usage reporting
+- teefd reads each Claude Code run's result event and sends its usage on `JOB_COMPLETED` and `JOB_FAILED`, as `JobStatusPayload.usage`: `{ runs, turns, costUsd, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }` (`domain.PodUsage`). `costUsd` is Claude Code's `total_cost_usd`, an estimate at API rates. It is reported on a subscription too.
+- The hub adds every run (first dispatch plus each resume) to the agent node's `usage`, with the same shape. The node keeps the totals.
+- The goal's "What Was Done" close review adds one line, `**Agent usage:** $X at API rates · N turns · T tokens over R run(s)`, summed over its pods.
+- The pod inspector shows the same totals in one line.
+
+### How teefd runs Claude Code pods
+- Flags: `--disable-slash-commands`. Pods follow Teef's skill checklists, so Claude Code's skill listing is not loaded.
+- Environment:
+  - `FORCE_PROMPT_CACHING_5M=1`: 5-minute cache writes, at 1.25× input instead of 2×.
+  - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`: the Operator's auto-memory is neither loaded nor written.
+  - `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`: compact at 300k instead of ~967k on 1M models.
+- Resume:
+  - A resumed session (`--resume`) gets the same `--append-system-prompt` as its first run, pinned on the device, so the persona and rules stay and the cached transcript is reused.
+  - The follow-up prompt lists only the Shared Team Memory entries and attachments the session has not seen.
+  - After a teefd restart, the first resume falls back to the full context.
+- Opt-in test: `TEEF_CLAUDE_COST_E2E=1` runs a real Haiku pod and a resume of it (`TestClaudePodCostSettings`). It reads the session transcript and checks two things: every cache write uses the 5-minute TTL, and the resume reads the earlier run from cache.
+- Re-dispatch: a dispatch for a job that is still running on the device starts no second process. teefd answers with `JOB_STARTED` `{message: "already running on this device; duplicate dispatch ignored"}`. This happens when the hub resumes paused pods after a tunnel reconnect.

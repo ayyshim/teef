@@ -54,3 +54,40 @@ func TestClaudeSessionsAreIsolated(t *testing.T) {
 		t.Fatalf("orchestrator session not isolated: %v", orchArgs)
 	}
 }
+
+// Claude pods skip Claude Code's skill listing and the Operator's auto-memory, use the
+// 5-minute prompt cache and compact early; other CLIs are left alone.
+func TestClaudePodsRunLean(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"claude", "gemini"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	job := protocol.DispatchJobPayload{JobID: "job-1", CliRuntime: "Claude Code", Prompt: "hi"}
+	cmd, err := FindAdapter(BuiltinAdapters(nil), "Claude Code").BuildCommand(context.Background(), bin, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cmd.Args, "--disable-slash-commands") {
+		t.Fatalf("pod still loads the skill listing: %v", cmd.Args)
+	}
+	for _, kv := range claudePodEnv {
+		if !slices.Contains(cmd.Env, kv) {
+			t.Fatalf("pod env missing %s", kv)
+		}
+	}
+
+	job.CliRuntime = "Gemini CLI"
+	gem, err := FindAdapter(BuiltinAdapters(nil), "Gemini CLI").BuildCommand(context.Background(), bin, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range claudePodEnv {
+		if slices.Contains(gem.Env, kv) {
+			t.Fatalf("non-claude CLI got Claude env %s", kv)
+		}
+	}
+}

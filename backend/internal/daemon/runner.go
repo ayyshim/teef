@@ -60,8 +60,11 @@ type Runner struct {
 
 	mu         sync.Mutex
 	jobs       map[string]*activeJob                  // jobID -> activeJob
+	starting   map[string]bool                        // jobIDs being launched, not yet in jobs
 	lastJobs   map[string]protocol.DispatchJobPayload // jobID -> most recent payload (for resume/steer)
 	sessions   map[string]string                      // jobID -> captured CLI session/conversation ID
+	pinned     map[string]string                      // jobID -> system prompt of the session's first run
+	seen       map[string]seenContext                 // jobID -> memory and attachments the session already has
 	fileOwners map[string]fileOwnerEntry              // absPath -> most recent editing job
 	diffDedup  map[string]string                      // absPath -> last emitted diff fingerprint
 }
@@ -73,8 +76,11 @@ func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(pr
 		adapters:   adapters,
 		emit:       emit,
 		jobs:       make(map[string]*activeJob),
+		starting:   make(map[string]bool),
 		lastJobs:   make(map[string]protocol.DispatchJobPayload),
 		sessions:   make(map[string]string),
+		pinned:     make(map[string]string),
+		seen:       make(map[string]seenContext),
 		fileOwners: make(map[string]fileOwnerEntry),
 		diffDedup:  make(map[string]string),
 	}
@@ -171,6 +177,24 @@ func (r *Runner) shouldEmitDiff(jobID, workDir string, diff protocol.DiffProduce
 }
 
 func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
+	// The hub re-dispatches paused pods when the tunnel reconnects, but their CLI kept running
+	// here: report the live job instead of starting a second copy of it.
+	r.mu.Lock()
+	if r.jobs[job.JobID] != nil || r.starting[job.JobID] {
+		r.mu.Unlock()
+		r.send(protocol.FrameJobStarted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
+			Message: "already running on this device; duplicate dispatch ignored",
+		})
+		return nil
+	}
+	r.starting[job.JobID] = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.starting, job.JobID)
+		r.mu.Unlock()
+	}()
+
 	workDir, err := r.sandbox.Validate(job.WorkingDir)
 	if err != nil {
 		msg := fmt.Sprintf("sandbox rejected directory: %v — run `teefd share %s` on this device to authorize access", err, job.WorkingDir)
@@ -187,14 +211,15 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 		return err
 	}
 
+	job.BrowserTools = r.browser != nil && adapterBinaryName(adapter) == "claude" && job.NodeID != ""
 	r.mu.Lock()
 	r.lastJobs[job.JobID] = job
 	if job.SessionID != "" {
 		r.sessions[job.JobID] = job.SessionID
 	}
+	r.pinContext(&job)
 	r.mu.Unlock()
 
-	job.BrowserTools = r.browser != nil && adapterBinaryName(adapter) == "claude" && job.NodeID != ""
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd, err := adapter.BuildCommand(ctx, workDir, job)
 	if err != nil {
@@ -203,6 +228,48 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 		return err
 	}
 	return r.launchCmd(ctx, cancel, cmd, adapter, workDir, job)
+}
+
+// seenContext is what a CLI session has already been given.
+type seenContext struct {
+	memory      map[string]bool // trimmed Shared Team Memory entries
+	attachments map[string]bool // attachment IDs
+}
+
+// pinContext keeps a resumed session on the system prompt of its first run and drops the
+// memory entries and attachments it already has, so a follow-up does not re-send them and
+// the cached transcript stays reusable. A fresh session, or a resume this daemon has no
+// record of (it restarted), starts a new record. Callers hold r.mu.
+func (r *Runner) pinContext(job *protocol.DispatchJobPayload) {
+	seen, known := r.seen[job.JobID]
+	if job.SessionID != "" && known {
+		job.PinnedSystemPrompt = r.pinned[job.JobID]
+		var memory []string
+		for _, m := range job.SharedMemory {
+			if !seen.memory[strings.TrimSpace(m)] {
+				memory = append(memory, m)
+			}
+		}
+		job.SharedMemory = memory
+		var atts []protocol.AttachmentContext
+		for _, a := range job.Attachments {
+			if !seen.attachments[a.ID] {
+				atts = append(atts, a)
+			}
+		}
+		job.Attachments = atts
+	} else {
+		seen = seenContext{memory: map[string]bool{}, attachments: map[string]bool{}}
+		r.seen[job.JobID] = seen
+		r.pinned[job.JobID] = AssembleSystemPrompt(*job)
+		job.PinnedSystemPrompt = r.pinned[job.JobID]
+	}
+	for _, m := range job.SharedMemory {
+		seen.memory[strings.TrimSpace(m)] = true
+	}
+	for _, a := range job.Attachments {
+		seen.attachments[a.ID] = true
+	}
 }
 
 func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, adapter CLIAdapter, workDir string, job protocol.DispatchJobPayload) error {
@@ -423,6 +490,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		resIsErr := parserState.ResultIsError
 		resErrText := parserState.ResultError
 		denials := append([]string{}, parserState.PermissionDenials...)
+		usage := parserState.Usage
 		parseMu.Unlock()
 
 		if waitErr != nil || resIsErr {
@@ -433,6 +501,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 			r.send(protocol.FrameJobFailed, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
 				Error:     errMsg,
 				SessionID: finalSession,
+				Usage:     usage,
 			})
 			return
 		}
@@ -441,6 +510,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 			SessionID:         finalSession,
 			ResultSummary:     finalSummary,
 			PermissionDenials: denials,
+			Usage:             usage,
 		})
 	}()
 

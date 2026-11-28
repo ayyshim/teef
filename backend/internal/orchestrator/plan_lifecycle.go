@@ -453,6 +453,17 @@ func RejectGoalPlan(board domain.Board, goalID, note string, discard bool) (doma
 	return board, nil
 }
 
+// compactCount renders a count as 950, 12.3k or 4.1M.
+func compactCount(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
 // BuildCloseReview generates a 'What Was Done' summary markdown document and moves the goal into 'close_review' state.
 func BuildCloseReview(board *domain.Board, goalID string) (*domain.CloseReview, *domain.CanvasNode) {
 	idx := findGoalIndex(board, goalID)
@@ -500,6 +511,16 @@ func BuildCloseReview(board *domain.Board, goalID string) (*domain.CloseReview, 
 		totalElapsed += p.ElapsedSeconds
 	}
 	fmt.Fprintf(&sb, "- **Pods completed:** %d (total pod runtime: %s)\n", len(pods), formatSecs(totalElapsed))
+	var spend domain.PodUsage
+	for _, p := range pods {
+		if p.Usage != nil {
+			spend.AddRun(*p.Usage)
+		}
+	}
+	if spend.Runs > 0 {
+		tokens := spend.InputTokens + spend.OutputTokens + spend.CacheReadTokens + spend.CacheWriteTokens
+		fmt.Fprintf(&sb, "- **Agent usage:** $%.2f at API rates · %d turns · %s tokens over %d run(s)\n", spend.CostUSD, spend.Turns, compactCount(tokens), spend.Runs)
+	}
 	if strings.TrimSpace(g.Prompt) != "" {
 		fmt.Fprintf(&sb, "\n## Objective\n%s\n", strings.TrimSpace(g.Prompt))
 	}

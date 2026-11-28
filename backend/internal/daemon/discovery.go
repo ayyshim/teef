@@ -45,6 +45,19 @@ var claudeIsolationArgs = []string{
 
 const claudeRefuseInbound = `{"crossSessionInbound":"refuse"}`
 
+// claudePodEnv trims what every Claude Code pod pays for:
+//   - 5-minute prompt cache: a pod's turns are seconds apart, so the default 1-hour writes
+//     (2x input instead of 1.25x) buy nothing.
+//   - no auto-memory: pods follow Teef's Shared Team Memory, not the Operator's own notes,
+//     and must not write into them.
+//   - compact at 300k: 1M-context models otherwise wait until ~967k, re-reading the whole
+//     history on every turn.
+var claudePodEnv = []string{
+	"FORCE_PROMPT_CACHING_5M=1",
+	"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+	"CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000",
+}
+
 func adapterBinaryName(a CLIAdapter) string {
 	ga, ok := a.(*genericCLIAdapter)
 	if !ok {
@@ -132,6 +145,8 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 			"--include-partial-messages",
 			"--strict-mcp-config",
 			"--no-chrome",
+			// Pods follow Teef's skill checklists; Claude Code's skill listing is dead weight.
+			"--disable-slash-commands",
 		)
 		args = append(args, claudeIsolationArgs...)
 		if job.Model != "" {
@@ -150,7 +165,14 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 		}
 		if sid := strings.TrimSpace(job.SessionID); sid != "" {
 			args = append(args, "--resume", sid)
-		} else if sysPrompt := AssembleSystemPrompt(job); sysPrompt != "" {
+		}
+		// Resumed sessions keep the same system prompt: it carries the persona and rules, and
+		// an unchanged prompt lets the cached transcript be reused instead of written again.
+		sysPrompt := job.PinnedSystemPrompt
+		if sysPrompt == "" {
+			sysPrompt = AssembleSystemPrompt(job)
+		}
+		if sysPrompt != "" {
 			args = append(args, "--append-system-prompt", sysPrompt)
 		}
 		stdinPrompt = AssembleTaskPrompt(job)
@@ -215,6 +237,9 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 		"TEEF_AGENT_NAME="+job.AgentName,
 		"TEEF_AUTONOMY="+job.Autonomy,
 	)
+	if binName == "claude" {
+		cmd.Env = append(cmd.Env, claudePodEnv...)
+	}
 	return cmd, nil
 }
 
