@@ -112,6 +112,7 @@ const DEFAULT_NODE_SIZES: Record<NodeType, NodeSize> = {
   memory: { width: 356, height: 248 },
   sticky: { width: 240, height: 132 },
   attachment: { width: 248, height: 136 },
+  image: { width: 360, height: 280 },
 };
 
 const MIN_NODE_SIZES: Record<NodeType, NodeSize> = {
@@ -122,6 +123,7 @@ const MIN_NODE_SIZES: Record<NodeType, NodeSize> = {
   memory: { width: 260, height: 180 },
   sticky: { width: 160, height: 100 },
   attachment: { width: 180, height: 100 },
+  image: { width: 160, height: 120 },
 };
 
 type AgentWithOptionalDeps = AgentNode & { dependsOn?: readonly string[] };

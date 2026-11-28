@@ -1,6 +1,6 @@
 export type ToolMode = 'select' | 'hand' | 'sticky' | 'frame' | 'memory';
 
-export type NodeType = 'frame' | 'goal' | 'agent' | 'diff' | 'memory' | 'sticky' | 'attachment';
+export type NodeType = 'frame' | 'goal' | 'agent' | 'diff' | 'memory' | 'sticky' | 'attachment' | 'image';
 
 export type StickyColor = 'butter' | 'mint' | 'sky' | 'blush' | 'sand';
 
@@ -306,6 +306,16 @@ export interface AttachmentNode extends BaseNode {
   author?: string;
 }
 
+/** Reference to an image file in a device's shared folder; the hub streams it on demand. */
+export interface ImageNode extends BaseNode {
+  type: 'image';
+  deviceId: string;
+  filePath: string;
+  /** Optional caption; the UI falls back to the file's base name. */
+  title?: string;
+  createdBy?: 'operator' | 'orchestrator';
+}
+
 export type CanvasNode =
   | FrameNode
   | GoalNode
@@ -313,7 +323,8 @@ export type CanvasNode =
   | DiffNode
   | MemoryNode
   | StickyNode
-  | AttachmentNode;
+  | AttachmentNode
+  | ImageNode;
 
 export type EdgeKind = 'dependency' | 'produces' | 'context';
 
