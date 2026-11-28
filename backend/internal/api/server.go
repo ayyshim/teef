@@ -1653,7 +1653,7 @@ func (s *Server) handleApproveGoalPlan(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, orchestrator.ErrGoalNotInPlan) {
+		if errors.Is(err, orchestrator.ErrGoalNotInPlan) || errors.Is(err, orchestrator.ErrWorkstreamBusy) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return
 		}
