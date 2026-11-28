@@ -241,7 +241,13 @@ export const hubApi = {
     ),
   getWorkspace: (id: string) =>
     request<Board>(`/api/workspaces/${encodeURIComponent(id)}`),
-  resetPresets: () => request<WorkspaceSnapshot>('/api/reset-presets', { method: 'POST' }),
+  resetPresets: (workspaceId?: string) =>
+    request<WorkspaceSnapshot>(
+      workspaceId
+        ? `/api/workspaces/${encodeURIComponent(workspaceId)}/reset-presets`
+        : '/api/reset-presets',
+      { method: 'POST' }
+    ),
   createWorkspace: (name: string, starterTeamId?: string) =>
     request<Board>('/api/workspaces', {
       method: 'POST',

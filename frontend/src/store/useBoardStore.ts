@@ -651,11 +651,17 @@ export function useBoardStore() {
 
   const resetPresets = useCallback(() => {
     if (hubConnected) {
-      void hubApi.resetPresets().then((snap) => {
+      // Outside sim mode the button reads "Reset workspace", so only the active workspace is reset.
+      const scopedId = authStatus.simMode ? undefined : activeBoardIdRef.current;
+      void hubApi.resetPresets(scopedId).then((snap) => {
         resetWorkspaceTransientState();
         setLocalThinkingByBoard({});
         applySnapshot(snap, true);
-        pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
+        if (scopedId) {
+          pushToast('Workspace reset', 'Other workspaces are untouched');
+        } else {
+          pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
+        }
       });
       return;
     }
@@ -668,7 +674,7 @@ export function useBoardStore() {
     setLocalThinkingByBoard({});
     switchToBoard(presets[0].id);
     pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
-  }, [applySnapshot, hubConnected, pushToast, resetWorkspaceTransientState, switchToBoard]);
+  }, [applySnapshot, authStatus.simMode, hubConnected, pushToast, resetWorkspaceTransientState, switchToBoard]);
 
   const updateWorkspaceSettings = useCallback(
     (
