@@ -78,7 +78,7 @@ export const MinimapControls: React.FC<MinimapControlsProps> = ({
 
     for (const node of nodes) {
       if (node.type === 'agent') {
-        if (node.status === 'needs_you') {
+        if ((node.status === 'needs_you' || node.status === 'waiting_human')) {
           items.push({
             nodeId: node.id,
             label: node.persona,
@@ -325,7 +325,7 @@ export const MinimapControls: React.FC<MinimapControlsProps> = ({
                     ? '#DC2626'
                     : node.type === 'agent' && node.status === 'stuck'
                       ? '#EA580C'
-                      : node.type === 'agent' && node.status === 'needs_you'
+                      : node.type === 'agent' && (node.status === 'needs_you' || node.status === 'waiting_human')
                         ? '#EF4444'
                         : node.type === 'agent' && node.status === 'revising'
                           ? '#F97316'

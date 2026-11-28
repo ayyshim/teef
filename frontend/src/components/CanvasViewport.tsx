@@ -603,7 +603,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             tier: 'bottleneck',
             reason: node.waitingOn || 'Agent appears stuck (no output)',
           });
-        } else if (node.status === 'needs_you') {
+        } else if ((node.status === 'needs_you' || node.status === 'waiting_human')) {
           points.push({
             nodeId: node.id,
             label: node.persona,
@@ -880,20 +880,20 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 (src.type === 'agent' &&
                   (src.status === 'error' ||
                     src.status === 'stuck' ||
-                    src.status === 'needs_you' ||
+                    (src.status === 'needs_you' || src.status === 'waiting_human') ||
                     src.status === 'revising' ||
                     src.status === 'running')) ||
                 (dst.type === 'agent' &&
                   (dst.status === 'error' ||
                     dst.status === 'stuck' ||
-                    dst.status === 'needs_you' ||
+                    (dst.status === 'needs_you' || dst.status === 'waiting_human') ||
                     dst.status === 'running'));
               if (!isHotEdge) return null;
               const isBottleneckEdge =
                 (src.type === 'agent' &&
-                  (src.status === 'error' || src.status === 'stuck' || src.status === 'needs_you')) ||
+                  (src.status === 'error' || src.status === 'stuck' || (src.status === 'needs_you' || src.status === 'waiting_human'))) ||
                 (dst.type === 'agent' &&
-                  (dst.status === 'error' || dst.status === 'stuck' || dst.status === 'needs_you'));
+                  (dst.status === 'error' || dst.status === 'stuck' || (dst.status === 'needs_you' || dst.status === 'waiting_human')));
               return (
                 <path
                   key={`heat-edge-${edge.id}`}
@@ -950,7 +950,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             const isBlockedEdge =
               edge.kind === 'dependency' &&
               ((src.type === 'agent' &&
-                (src.status === 'error' || src.status === 'stuck' || src.status === 'needs_you')) ||
+                (src.status === 'error' || src.status === 'stuck' || (src.status === 'needs_you' || src.status === 'waiting_human'))) ||
                 (dst.type === 'agent' &&
                   (dst.status === 'queued' || dst.status === 'error' || dst.status === 'stuck')));
             const isFlowActive =
@@ -1095,7 +1095,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
               {node.type === 'agent' && (() => {
                 let waitingSummary = node.waitingOn;
-                if (!waitingSummary && node.status === 'needs_you') {
+                if (!waitingSummary && (node.status === 'needs_you' || node.status === 'waiting_human')) {
                   const openGate = board.inboxItems.find(
                     (i) => i.status === 'open' && i.nodeId === node.id
                   );
@@ -1121,6 +1121,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 return (
                   <AgentNodeView
                     node={node}
+                    workspaceId={board.id}
                     skills={skills}
                     waitingSummary={waitingSummary}
                     selected={isSelected}
