@@ -319,7 +319,7 @@ func (s *Server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 					cp := domain.CloneTeam(t)
 					cp.ID = uid("team")
 					cp.ShortID = ""
-					cp.WorkspaceID = board.ID
+					cp.AllowedWorkspaceIDs = []string{board.ID}
 					for i := range cp.Members {
 						cp.Members[i].ID = uid("mem")
 					}
@@ -393,27 +393,11 @@ func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 						b.ArchivedGoals[gi].Attachments[ai].WorkspaceID = id
 					}
 				}
-				if b.ActiveTeamID != "" {
-					owned := false
-					for _, t := range snap.TeamsForWorkspace(id) {
-						if t.ID == b.ActiveTeamID {
-							owned = true
-							break
-						}
-					}
-					if !owned {
-						prevOwned := false
-						for _, t := range snap.TeamsForWorkspace(id) {
-							if t.ID == prevActiveTeamID {
-								prevOwned = true
-								break
-							}
-						}
-						if prevOwned {
-							b.ActiveTeamID = prevActiveTeamID
-						} else {
-							b.ActiveTeamID = ""
-						}
+				if b.ActiveTeamID != "" && !teamAllowed(snap, b.ActiveTeamID, id) {
+					if teamAllowed(snap, prevActiveTeamID, id) {
+						b.ActiveTeamID = prevActiveTeamID
+					} else {
+						b.ActiveTeamID = ""
 					}
 				}
 			}
@@ -495,13 +479,7 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 			return &apiError{status: http.StatusNotFound, msg: "workspace not found"}
 		}
 		snap.Boards = next
-		nextTeams := make([]domain.AgentTeam, 0, len(snap.Teams))
-		for _, t := range snap.Teams {
-			if t.WorkspaceID != id {
-				nextTeams = append(nextTeams, t)
-			}
-		}
-		snap.Teams = nextTeams
+		snap.RemoveWorkspaceFromTeams(id)
 		nextPersonas := make([]domain.PersonaProfile, 0, len(snap.Personas))
 		for _, p := range snap.Personas {
 			if p.WorkspaceID != id {
@@ -966,7 +944,8 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 			oldID := t.ID
 			cp.ID = uid("team")
 			cp.ShortID = ""
-			cp.WorkspaceID = imported.ID
+			cp.WorkspaceID = ""
+			cp.AllowedWorkspaceIDs = []string{imported.ID}
 			if oldID != "" {
 				idMap[oldID] = cp.ID
 			}
@@ -2241,12 +2220,19 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.msg }
 
-func boardExists(snap *domain.WorkspaceSnapshot, wsID string) bool {
-	if wsID == "" {
-		return false
+// teamAllowed reports whether teamID exists and is allowed in workspace wsID.
+func teamAllowed(snap *domain.WorkspaceSnapshot, teamID, wsID string) bool {
+	for _, t := range snap.Teams {
+		if t.ID == teamID {
+			return t.AllowedIn(wsID)
+		}
 	}
-	for _, b := range snap.Boards {
-		if b.ID == wsID {
+	return false
+}
+
+func teamExists(snap *domain.WorkspaceSnapshot, teamID string) bool {
+	for _, t := range snap.Teams {
+		if t.ID == teamID {
 			return true
 		}
 	}
@@ -2291,22 +2277,23 @@ func (s *Server) handleGetTeam(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
 	pathWS := r.PathValue("id")
 	pathTeamID := r.PathValue("teamId")
+	// Legacy unscoped routes may name the workspace with ?workspaceId=.
+	wsID := pathWS
+	if wsID == "" {
+		wsID = strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+	}
 
 	var team domain.AgentTeam
 	if err := decodeJSON(r, &team); err != nil || strings.TrimSpace(team.Name) == "" {
 		if pathWS != "" {
 			snap := s.store.Snapshot()
-			if !boardExists(&snap, pathWS) {
+			if !snap.HasBoard(pathWS) {
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 				return
 			}
-			if pathTeamID != "" {
-				for _, existing := range snap.Teams {
-					if existing.ID == pathTeamID && existing.WorkspaceID != pathWS {
-						writeJSON(w, http.StatusNotFound, map[string]any{"error": "team not found"})
-						return
-					}
-				}
+			if pathTeamID != "" && !teamAllowed(&snap, pathTeamID, pathWS) && teamExists(&snap, pathTeamID) {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "team not found"})
+				return
 			}
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid team"})
@@ -2341,146 +2328,56 @@ func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	queryWS := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+	var saved domain.AgentTeam
 	err := s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
-		if pathWS != "" {
-			if !boardExists(snap, pathWS) {
-				return &apiError{status: http.StatusNotFound, msg: "workspace not found"}
-			}
-			for i := range snap.Teams {
-				if snap.Teams[i].ID == team.ID {
-					if snap.Teams[i].WorkspaceID != pathWS {
-						return &apiError{status: http.StatusNotFound, msg: "team not found"}
-					}
-					team.WorkspaceID = snap.Teams[i].WorkspaceID
-					snap.Teams[i] = team
-					return nil
-				}
-			}
-			team.WorkspaceID = pathWS
-			snap.Teams = append([]domain.AgentTeam{team}, snap.Teams...)
-			return nil
-		}
-
-		// Legacy unscoped route: resolve ?workspaceId=, then body workspaceId, then default workspace.
-		explicitWS := queryWS
-		if explicitWS == "" {
-			explicitWS = strings.TrimSpace(team.WorkspaceID)
-		}
-		if explicitWS != "" && !boardExists(snap, explicitWS) {
-			return &apiError{status: http.StatusBadRequest, msg: "workspace not found"}
-		}
-		for i := range snap.Teams {
-			if snap.Teams[i].ID == team.ID {
-				// Existing team always keeps its owning workspace.
-				if snap.Teams[i].WorkspaceID != "" {
-					team.WorkspaceID = snap.Teams[i].WorkspaceID
-				} else if explicitWS != "" {
-					team.WorkspaceID = explicitWS
-				} else {
-					team.WorkspaceID = snap.DefaultWorkspaceID()
-				}
-				snap.Teams[i] = team
-				return nil
-			}
-		}
-		targetWS := explicitWS
-		if targetWS == "" {
-			targetWS = snap.DefaultWorkspaceID()
-		}
-		if targetWS == "" {
-			return &apiError{status: http.StatusBadRequest, msg: "workspace not found"}
-		}
-		team.WorkspaceID = targetWS
-		snap.Teams = append([]domain.AgentTeam{team}, snap.Teams...)
-		return nil
+		var uerr error
+		saved, uerr = snap.UpsertTeam(wsID, team)
+		return uerr
 	})
 	if err != nil {
-		var ae *apiError
-		if errors.As(err, &ae) {
-			writeJSON(w, ae.status, map[string]any{"error": ae.msg})
-			return
+		var uw *domain.UnknownWorkspaceError
+		switch {
+		case errors.Is(err, domain.ErrWorkspaceNotFound), errors.Is(err, domain.ErrTeamNotFound):
+			status := http.StatusNotFound
+			if pathWS == "" && errors.Is(err, domain.ErrWorkspaceNotFound) {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+		case errors.As(err, &uw):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": uw.Error()})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if saved, ok := s.store.GetTeamForWorkspace(team.WorkspaceID, team.ID); ok {
-		team = saved
-	}
-	s.broadcastScopedSnapshot(team.WorkspaceID)
-	writeJSON(w, http.StatusOK, team)
+	s.broadcastAllScoped(protocol.EventSnapshot)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	pathWS := r.PathValue("id")
 	tid := r.PathValue("teamId")
-	queryWS := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
-	ownerWS := pathWS
+	wsID := pathWS
+	if wsID == "" {
+		wsID = strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+	}
 
 	err := s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
-		if pathWS != "" {
-			if !boardExists(snap, pathWS) {
-				return &apiError{status: http.StatusNotFound, msg: "workspace not found"}
-			}
-			found := false
-			next := make([]domain.AgentTeam, 0, len(snap.Teams))
-			for _, t := range snap.Teams {
-				if t.ID == tid {
-					if t.WorkspaceID != pathWS {
-						return &apiError{status: http.StatusNotFound, msg: "team not found"}
-					}
-					found = true
-					continue
-				}
-				next = append(next, t)
-			}
-			if !found {
-				return &apiError{status: http.StatusNotFound, msg: "team not found"}
-			}
-			snap.Teams = next
-			for i := range snap.Boards {
-				if snap.Boards[i].ID == pathWS && snap.Boards[i].ActiveTeamID == tid {
-					snap.Boards[i].ActiveTeamID = ""
-				}
-			}
-			return nil
-		}
-
-		// Legacy unscoped route.
-		if queryWS != "" && !boardExists(snap, queryWS) {
-			return &apiError{status: http.StatusBadRequest, msg: "workspace not found"}
-		}
-		next := make([]domain.AgentTeam, 0, len(snap.Teams))
-		for _, t := range snap.Teams {
-			if t.ID == tid {
-				if queryWS != "" && t.WorkspaceID != queryWS {
-					return &apiError{status: http.StatusNotFound, msg: "team not found"}
-				}
-				ownerWS = t.WorkspaceID
-				continue
-			}
-			next = append(next, t)
-		}
-		snap.Teams = next
-		for i := range snap.Boards {
-			if snap.Boards[i].ActiveTeamID == tid {
-				snap.Boards[i].ActiveTeamID = ""
-			}
-		}
-		return nil
+		return snap.DeleteTeam(wsID, tid)
 	})
 	if err != nil {
-		var ae *apiError
-		if errors.As(err, &ae) {
-			writeJSON(w, ae.status, map[string]any{"error": ae.msg})
-			return
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, domain.ErrTeamNotFound), errors.Is(err, domain.ErrWorkspaceNotFound):
+			status = http.StatusNotFound
+			if pathWS == "" && errors.Is(err, domain.ErrWorkspaceNotFound) {
+				status = http.StatusBadRequest
+			}
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	if ownerWS != "" {
-		s.broadcastScopedSnapshot(ownerWS)
-	}
+	s.broadcastAllScoped(protocol.EventSnapshot)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": tid})
 }
 
