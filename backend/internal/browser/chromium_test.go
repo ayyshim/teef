@@ -47,7 +47,7 @@ func buildZip(t *testing.T, entries map[string]string) []byte {
 func fakeCfT(t *testing.T, archive []byte, downloads *atomic.Int32) *httptest.Server {
 	t.Helper()
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/manifest.json":
 			fmt.Fprintf(w, `{"channels":{"Stable":{"version":"1.2.3.4","downloads":{"chrome-headless-shell":[{"platform":"linux64","url":%q},{"platform":"mac-arm64","url":%q}]}}}}`,
@@ -155,6 +155,39 @@ func TestInstallerRejectsZipSlipAndMissingPlatform(t *testing.T) {
 	inst.Platform = "win64"
 	if _, err := inst.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "win64") {
 		t.Fatalf("want missing platform error, got %v", err)
+	}
+}
+
+func TestInstallerRejectsUnsafeManifest(t *testing.T) {
+	archive := buildZip(t, map[string]string{"chrome-headless-shell-linux64/" + binName(): "bin"})
+	cases := []struct{ name, version, url, wantErr string }{
+		{"version escapes cache", "../escape", "", "invalid version"},
+		{"plain http download", "1.2.3.4", "http://127.0.0.1:1/hs.zip", "non-https"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/hs.zip" {
+					_, _ = w.Write(archive)
+					return
+				}
+				u := tc.url
+				if u == "" {
+					u = srv.URL + "/hs.zip"
+				}
+				fmt.Fprintf(w, `{"channels":{"Stable":{"version":%q,"downloads":{"chrome-headless-shell":[{"platform":"linux64","url":%q}]}}}}`, tc.version, u)
+			}))
+			defer srv.Close()
+			root := t.TempDir()
+			_, err := newTestInstaller(filepath.Join(root, "cache"), srv).Ensure(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			if _, err := os.Stat(filepath.Join(root, "escape-linux64")); err == nil {
+				t.Fatal("install escaped the cache dir")
+			}
+		})
 	}
 }
 

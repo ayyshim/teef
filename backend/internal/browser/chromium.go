@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -25,6 +26,8 @@ const (
 	headlessShellKey = "chrome-headless-shell"
 	maxArchiveBytes  = 1 << 30 // 1 GiB
 )
+
+var versionRE = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
 
 // CurrentPlatform maps GOOS/GOARCH to a Chrome for Testing platform id.
 func CurrentPlatform() (string, error) {
@@ -217,10 +220,19 @@ func (i *Installer) resolve(ctx context.Context, platform string) (version, url 
 	if !ok {
 		return "", "", errors.New("chrome-for-testing manifest has no Stable channel")
 	}
+	// The version names the install dir, so it must not be able to escape Dir.
+	if !versionRE.MatchString(stable.Version) {
+		return "", "", fmt.Errorf("chrome-for-testing manifest has invalid version %q", stable.Version)
+	}
 	for _, d := range stable.Downloads[headlessShellKey] {
-		if d.Platform == platform {
-			return stable.Version, d.URL, nil
+		if d.Platform != platform {
+			continue
 		}
+		// No checksum is published, so TLS is the only integrity check.
+		if !strings.HasPrefix(d.URL, "https://") {
+			return "", "", fmt.Errorf("refusing non-https chromium download %q", d.URL)
+		}
+		return stable.Version, d.URL, nil
 	}
 	return "", "", fmt.Errorf("no %s download for platform %s", headlessShellKey, platform)
 }

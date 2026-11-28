@@ -14,7 +14,7 @@ import (
 func flakyCfT(t *testing.T, archive []byte, manifestStatus int, fail *atomic.Bool) *httptest.Server {
 	t.Helper()
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/manifest.json":
 			if manifestStatus != http.StatusOK {
