@@ -1087,9 +1087,11 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 			if replyTo != "" {
 				opCat = "inquiry"
 			}
+			// File the message under a goal only when the Operator sent it from that goal
+			// (thread or filter), never under whichever goal is first on the board.
 			var ctxGoalID, ctxGoalTitle string
 			for _, n := range b.Nodes {
-				if n.Type == "goal" && (goalID == "" || n.ID == goalID) {
+				if goalID != "" && n.Type == "goal" && n.ID == goalID {
 					ctxGoalID = n.ID
 					ctxGoalTitle = n.Title
 					if opCat != "inquiry" {
@@ -1109,8 +1111,8 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 				ParentMessageID: replyTo,
 				AttachmentIDs:   attIDs,
 			}
-			// Link (and steer) only for an explicit goal_id. Otherwise ctxGoalID is just the first goal
-			// on the board; the orchestrator links the files when it creates the goal the message asks for.
+			// Link (and steer) only for an explicit goal_id; otherwise the orchestrator links
+			// the files when it creates the goal the message asks for.
 			if len(attIDs) > 0 && goalID != "" {
 				// Only attachments not already linked to a goal are new context for its running pods.
 				fresh := make(map[string]bool, len(attIDs))
@@ -1412,6 +1414,7 @@ func (s *Server) applyOrchestratorSideEffects(id string, updated domain.Board, r
 	for _, pod := range result.DisbandPods {
 		s.scheduler.CancelPod(id, pod, "Operator disbanded mid-flight")
 	}
+	s.cancelClosedGoalPods(id, result.ArchivedGoal)
 	var undispatched []string
 	for _, pod := range result.SpawnedPods {
 		if ok := s.scheduler.DispatchPod(id, pod); !ok && !s.cfg.SimMode {
@@ -1652,7 +1655,7 @@ func (s *Server) handleApproveGoalPlan(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, orchestrator.ErrGoalNotInPlan) {
+		if errors.Is(err, orchestrator.ErrGoalNotInPlan) || errors.Is(err, orchestrator.ErrWorkstreamBusy) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1731,6 +1734,7 @@ func (s *Server) handleApproveCloseGoal(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
+	s.cancelClosedGoalPods(id, archived)
 	s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
 	writeJSON(w, http.StatusOK, map[string]any{"board": updated, "archived": archived})
 }
@@ -1818,6 +1822,7 @@ func (s *Server) handleCloseGoal(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.cancelClosedGoalPods(id, archived)
 	s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
 	writeJSON(w, http.StatusOK, map[string]any{"board": updated, "archived": archived})
 }
@@ -1904,6 +1909,40 @@ func (s *Server) handleReopenArchive(w http.ResponseWriter, r *http.Request) {
 
 // --- Inbox Gates & Output Diffs ---
 
+// gateApproved reports whether an inbox answer approves a plan or close gate. Only
+// an explicit approval counts: the UI sends option labels such as "Reject plan" or
+// "Request follow-up" as action "answer", and those must hold the gate.
+func gateApproved(action, resolution string) bool {
+	switch action {
+	case "approve":
+		return true
+	case "deny":
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(resolution)), "approve")
+}
+
+// gateNote returns operator feedback for a held gate, dropping bare option labels.
+func gateNote(item domain.InboxItem, resolution string) string {
+	for _, opt := range item.Options {
+		if strings.EqualFold(strings.TrimSpace(resolution), opt) {
+			return ""
+		}
+	}
+	return resolution
+}
+
+// cancelClosedGoalPods stops the device jobs of pods archived with a closed goal,
+// so no CLI session keeps editing the worktree after its pod leaves the canvas.
+func (s *Server) cancelClosedGoalPods(id string, arch *domain.ArchivedGoal) {
+	if arch == nil {
+		return
+	}
+	for _, pod := range orchestrator.ActivePods(arch.Tasks) {
+		s.scheduler.CancelPod(id, pod, "Goal closed")
+	}
+}
+
 func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 	id, itemID := r.PathValue("id"), r.PathValue("itemId")
 	var body struct {
@@ -1920,6 +1959,7 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 	var resolvedItem *domain.InboxItem
 	var planApproveResult *orchestrator.Result
 	var closeApproved bool
+	var closedGoal *domain.ArchivedGoal
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
 		for i := range b.InboxItems {
 			if b.InboxItems[i].ID == itemID {
@@ -1934,21 +1974,33 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 			return store.ErrNotFound
 		}
 		if resolvedItem.Kind == "plan_approval" {
-			if body.Action == "deny" {
-				if next, rErr := orchestrator.RejectGoalPlan(*b, resolvedItem.NodeID, body.Resolution, false); rErr == nil {
+			if !gateApproved(body.Action, body.Resolution) {
+				if next, rErr := orchestrator.RejectGoalPlan(*b, resolvedItem.NodeID, gateNote(*resolvedItem, body.Resolution), false); rErr == nil {
 					*b = next
 				}
-			} else {
-				if res, aErr := orchestrator.ApproveGoalPlan(*b, resolvedItem.NodeID, nil, snap.TeamsForWorkspace(id), snap.PersonasForWorkspace(id), snap.SkillsForWorkspace(id), snap.Devices, s.cfg.SimMode); aErr == nil {
-					*b = res.Board
-					planApproveResult = &res
+				return nil
+			}
+			res, aErr := orchestrator.ApproveGoalPlan(*b, resolvedItem.NodeID, nil, snap.TeamsForWorkspace(id), snap.PersonasForWorkspace(id), snap.SkillsForWorkspace(id), snap.Devices, s.cfg.SimMode)
+			if errors.Is(aErr, orchestrator.ErrWorkstreamBusy) {
+				for i := range b.InboxItems {
+					if b.InboxItems[i].ID == itemID {
+						b.InboxItems[i].Status = "open"
+						b.InboxItems[i].Resolution = ""
+					}
 				}
+				b.ChatMessages = append(b.ChatMessages, domain.ChatMessage{
+					ID: uid("chat"), Sender: "orchestrator", Category: "goal", GoalID: resolvedItem.NodeID,
+					IntentTag: "Plan", Timestamp: "Just now", Text: "Plan not started: " + aErr.Error() + ".",
+				})
+			} else if aErr == nil {
+				*b = res.Board
+				planApproveResult = &res
 			}
 			return nil
 		}
 		if resolvedItem.Kind == "close_review" {
-			if body.Action == "deny" {
-				if next, rErr := orchestrator.RequestCloseChanges(*b, resolvedItem.NodeID, body.Resolution); rErr == nil {
+			if !gateApproved(body.Action, body.Resolution) {
+				if next, rErr := orchestrator.RequestCloseChanges(*b, resolvedItem.NodeID, gateNote(*resolvedItem, body.Resolution)); rErr == nil {
 					*b = next
 				}
 			} else {
@@ -1959,9 +2011,10 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 						break
 					}
 				}
-				if next, _, aErr := orchestrator.ApproveCloseReview(*b, resolvedItem.NodeID, teamName); aErr == nil {
+				if next, arch, aErr := orchestrator.ApproveCloseReview(*b, resolvedItem.NodeID, teamName); aErr == nil {
 					*b = next
 					closeApproved = true
+					closedGoal = arch
 				}
 			}
 			return nil
@@ -2024,6 +2077,7 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 		updated = s.applyOrchestratorSideEffects(id, updated, *planApproveResult)
 	}
 	if closeApproved {
+		s.cancelClosedGoalPods(id, closedGoal)
 		s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
 		writeJSON(w, http.StatusOK, updated)
 		return

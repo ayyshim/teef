@@ -14,7 +14,53 @@ var (
 	ErrGoalNotFound      = errors.New("goal not found")
 	ErrGoalNotInPlan     = errors.New("goal is not awaiting plan approval")
 	ErrCloseNotApproved  = errors.New("close review requires operator approval")
+	ErrWorkstreamBusy    = errors.New("another goal is still running on this workstream")
 )
+
+// ActivePods returns the agent nodes that may still have a live job on a device.
+func ActivePods(nodes []domain.CanvasNode) []domain.CanvasNode {
+	var out []domain.CanvasNode
+	for _, n := range nodes {
+		if n.Type == "agent" && isActivePod(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func isActivePod(n domain.CanvasNode) bool {
+	switch n.Status {
+	case "done", "approved", "error":
+		return false
+	}
+	return true
+}
+
+// busyWorkstreamGoal returns another goal on the same workstream that still has
+// live pods. Two such goals would edit the same branch and worktree in parallel.
+func busyWorkstreamGoal(b *domain.Board, goal domain.CanvasNode) *domain.CanvasNode {
+	if goal.TargetBranch == "" {
+		return nil
+	}
+	pods := make(map[string]domain.CanvasNode)
+	for _, n := range b.Nodes {
+		if n.Type == "agent" {
+			pods[n.ID] = n
+		}
+	}
+	for i := range b.Nodes {
+		g := b.Nodes[i]
+		if g.Type != "goal" || g.ID == goal.ID || g.TargetBranch != goal.TargetBranch {
+			continue
+		}
+		for _, id := range g.SpawnedTaskIDs {
+			if p, ok := pods[id]; ok && isActivePod(p) {
+				return &b.Nodes[i]
+			}
+		}
+	}
+	return nil
+}
 
 func findGoalIndex(b *domain.Board, goalID string) int {
 	q := strings.ToLower(strings.TrimSpace(goalID))
@@ -48,6 +94,9 @@ func ApproveGoalPlan(
 	goal := board.Nodes[idx]
 	if goal.Status != "plan" {
 		return Result{Board: board}, ErrGoalNotInPlan
+	}
+	if other := busyWorkstreamGoal(&board, goal); other != nil {
+		return Result{Board: board}, fmt.Errorf("%w: %q (%s) still has live pods; close or disband it first", ErrWorkstreamBusy, other.Title, goal.TargetBranch)
 	}
 
 	var tasks []domain.PlannedTask

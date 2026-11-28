@@ -29,18 +29,7 @@ func ApplyAIDecision(
 			activeGoals = append(activeGoals, n)
 		}
 	}
-	var contextGoal *domain.CanvasNode
-	if opts.GoalID != "" {
-		for i := range activeGoals {
-			if activeGoals[i].ID == opts.GoalID {
-				contextGoal = &activeGoals[i]
-				break
-			}
-		}
-	}
-	if contextGoal == nil && len(activeGoals) > 0 {
-		contextGoal = &activeGoals[0]
-	}
+	contextGoal := goalByRef(activeGoals, opts.GoalID)
 
 	action := normalizeAIAction(decision.Action)
 	intentTag := decision.IntentTag
@@ -110,7 +99,7 @@ func ApplyAIDecision(
 		return Result{Board: board}
 
 	case "dispatch_goal":
-		return applyAIDispatchGoal(board, opMsg, replyMsg, text, decision.Goal, activeTeam, personas, skills, devices, opts)
+		return applyAIDispatchGoal(board, opMsg, replyMsg, text, decision.Goal, decision.TargetID, activeTeam, personas, skills, devices, opts)
 
 	case "dispatch_task":
 		return applyAIDispatchTask(board, opMsg, replyMsg, text, decision.Task, activeTeam, personas, skills, devices, opts)
@@ -283,7 +272,10 @@ func ApplyAIDecision(
 		}
 
 	case "close_goal":
-		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
+		goalID := resolveGoalID(activeGoals, decision.TargetID, targetGoal(board, activeGoals, contextGoal, text))
+		if goalID == "" {
+			replyMsg.Text = whichGoalReply(activeGoals, "close")
+		}
 		if goalID != "" {
 			idx := findGoalIndex(&board, goalID)
 			if idx != -1 {
@@ -318,12 +310,13 @@ func ApplyAIDecision(
 		return Result{Board: board}
 
 	case "disband_goal":
-		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
+		goalID := resolveGoalID(activeGoals, decision.TargetID, targetGoal(board, activeGoals, contextGoal, text))
 		if goalID != "" {
 			nextBoard, gTitle, disbandedPods, _, _ := DisbandGoal(board, goalID)
 			appendPair(&nextBoard, replyMsg)
 			return Result{Board: nextBoard, DisbandPods: disbandedPods, ToastTitle: "Goal disbanded", ToastDetail: gTitle, ToastTone: "warning"}
 		}
+		replyMsg.Text = whichGoalReply(activeGoals, "disband")
 		appendPair(&board, replyMsg)
 		return Result{Board: board}
 
@@ -474,17 +467,58 @@ func ApplyAIDecision(
 	}
 }
 
-func resolveGoalID(goals []domain.CanvasNode, targetID string, contextGoal *domain.CanvasNode) string {
+// pendingPlanGoalIndex returns the first referenced goal (id, short id or exact title)
+// that is still awaiting plan approval, or -1.
+func pendingPlanGoalIndex(b *domain.Board, refs ...string) int {
+	for _, ref := range refs {
+		ref = strings.TrimPrefix(strings.TrimSpace(ref), "@g:")
+		if ref == "" {
+			continue
+		}
+		idx := findGoalIndex(b, ref)
+		if idx == -1 {
+			for i := range b.Nodes {
+				if b.Nodes[i].Type == "goal" && strings.EqualFold(b.Nodes[i].Title, ref) {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx != -1 && b.Nodes[idx].Status == "plan" {
+			return idx
+		}
+	}
+	return -1
+}
+
+// resolveGoalID maps the AI's targetId (id, short id, "@g:" ref or title) to a goal.
+// Without a targetId it uses fallback. A targetId that matches no goal, or a title
+// fragment that matches several, resolves to "" rather than to some other goal.
+func resolveGoalID(goals []domain.CanvasNode, targetID string, fallback *domain.CanvasNode) string {
 	want := strings.ToLower(strings.TrimSpace(targetID))
-	if want != "" {
+	if want == "" {
+		if fallback != nil {
+			return fallback.ID
+		}
+		return ""
+	}
+	// The context lists goals as "@g:<short> / <id>"; accept either half.
+	for _, ref := range strings.Split(want, " / ") {
+		ref = strings.TrimPrefix(strings.TrimSpace(ref), "@g:")
 		for _, g := range goals {
-			if strings.ToLower(g.ID) == want || strings.ToLower(g.Title) == want || strings.Contains(strings.ToLower(g.Title), want) {
+			if strings.ToLower(g.ID) == ref || (g.ShortID != "" && strings.ToLower(g.ShortID) == ref) || strings.ToLower(g.Title) == ref {
 				return g.ID
 			}
 		}
 	}
-	if contextGoal != nil {
-		return contextGoal.ID
+	var partial []string
+	for _, g := range goals {
+		if strings.Contains(strings.ToLower(g.Title), want) {
+			partial = append(partial, g.ID)
+		}
+	}
+	if len(partial) == 1 {
+		return partial[0]
 	}
 	return ""
 }
@@ -565,6 +599,7 @@ func applyAIDispatchGoal(
 	opMsg, replyMsg domain.ChatMessage,
 	rawText string,
 	plan *AIGoalPlan,
+	targetID string,
 	team *domain.AgentTeam,
 	personas []domain.PersonaProfile,
 	skills []domain.Skill,
@@ -616,7 +651,13 @@ func applyAIDispatchGoal(
 	if len(board.Nodes) > 2 {
 		goalY = maxBottom + 76
 	}
+	// Revise a goal still awaiting plan approval instead of minting a second goal for the
+	// same request: once both are approved they run in parallel against one worktree.
+	reviseIdx := pendingPlanGoalIndex(&board, targetID, opts.GoalID)
 	goalID := uid("goal")
+	if reviseIdx != -1 {
+		goalID = board.Nodes[reviseIdx].ID
+	}
 
 	mentions := ExtractDevicePathMentions(rawText, devices)
 	plannedTasks := make([]domain.PlannedTask, 0, len(taskPlans))
@@ -710,19 +751,26 @@ func applyAIDispatchGoal(
 		goalEst = maxParallelEst + depEst
 	}
 
-	goalNode := domain.CanvasNode{
-		ID: goalID, Type: "goal", Title: title, Prompt: rawText, Status: "plan",
-		EstimatedSeconds: goalEst,
-		SpawnedTaskIDs:   []string{},
-		TargetBranch:     "workstream/" + slugify(title, 26),
-		Plan: &domain.GoalPlan{
-			Tasks:            plannedTasks,
+	verb := "created"
+	newPlan := &domain.GoalPlan{Tasks: plannedTasks, EstimatedSeconds: goalEst}
+	if reviseIdx != -1 {
+		verb = "revised"
+		g := &board.Nodes[reviseIdx]
+		g.Title = title
+		g.Prompt = strings.TrimSpace(g.Prompt + "\n\n" + rawText)
+		g.EstimatedSeconds = goalEst
+		g.Plan = newPlan
+	} else {
+		board.Nodes = append(board.Nodes, domain.CanvasNode{
+			ID: goalID, Type: "goal", Title: title, Prompt: rawText, Status: "plan",
 			EstimatedSeconds: goalEst,
-		},
-		X: 96, Y: goalY, Width: 356, Height: 245, ZIndex: 12,
+			SpawnedTaskIDs:   []string{},
+			TargetBranch:     "workstream/" + slugify(title, 26),
+			Plan:             newPlan,
+			X:                96, Y: goalY, Width: 356, Height: 245, ZIndex: 12,
+		})
 	}
-	board.Nodes = append(board.Nodes, goalNode)
-	board.InboxItems = append([]domain.InboxItem{{
+	approval := domain.InboxItem{
 		ID:        uid("inbox"),
 		NodeID:    goalID,
 		AgentName: "Orchestrator",
@@ -732,7 +780,18 @@ func applyAIDispatchGoal(
 		Options:   []string{"Approve & start pods", "Reject plan"},
 		Status:    "open",
 		CreatedAt: "Just now",
-	}}, board.InboxItems...)
+	}
+	reused := false
+	for i := range board.InboxItems {
+		it := &board.InboxItems[i]
+		if it.NodeID == goalID && it.Kind == "plan_approval" && it.Status == "open" {
+			it.Title, it.Detail = approval.Title, approval.Detail
+			reused = true
+		}
+	}
+	if !reused {
+		board.InboxItems = append([]domain.InboxItem{approval}, board.InboxItems...)
+	}
 
 	opMsg.Category = "goal"
 	opMsg.GoalID = goalID
@@ -755,13 +814,13 @@ func applyAIDispatchGoal(
 		planTrace = append(planTrace, line)
 	}
 	if strings.TrimSpace(replyMsg.Text) == "" {
-		replyMsg.Text = fmt.Sprintf("Created plan for **%q** (%d task(s), ETA ~%s). No pods have started yet — review and approve the plan to begin execution.", title, len(plannedTasks), formatSecs(goalEst))
+		replyMsg.Text = fmt.Sprintf("Plan %s for **%q** (%d task(s), ETA ~%s). No pods have started yet — review and approve the plan to begin execution.", verb, title, len(plannedTasks), formatSecs(goalEst))
 	}
 	replyMsg.Actions = actions
 	replyMsg.ThinkingSteps = planTrace
 	appendAIMessages(&board, opMsg, replyMsg, opts)
 	board.Activities = append([]domain.ActivityItem{{
-		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("created plan for %q", title),
+		ID: uid("act"), Actor: "Orchestrator", Action: fmt.Sprintf("%s plan for %q", verb, title),
 		Detail: fmt.Sprintf("%d planned task(s), ETA %s (awaiting Operator approval)", len(plannedTasks), formatSecs(goalEst)), NodeID: goalID, Timestamp: "Just now", Kind: "gate",
 	}}, board.Activities...)
 	board.UpdatedAt = "Just now"
