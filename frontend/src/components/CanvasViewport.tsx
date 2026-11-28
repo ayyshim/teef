@@ -948,13 +948,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           return (
             <div
               key={node.id}
+              data-node-id={node.id}
               onPointerDown={(e) => handleNodePointerDown(e, node)}
               style={{
                 position: 'absolute',
                 left: node.x,
                 top: node.y,
                 width: node.width,
-                height: node.height,
+                ...(node.type === 'agent'
+                  ? { minHeight: node.height }
+                  : { height: node.height }),
                 zIndex: node.type === 'frame' ? 1 : node.zIndex,
               }}
               className={`rounded-xl ${isFocused ? 'node-focus-ring' : ''}`}

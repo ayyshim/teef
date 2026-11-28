@@ -130,9 +130,25 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
     .map((id) => skills.find((s) => s.id === id)?.name)
     .filter(Boolean)[0];
 
+  const latestTerminal =
+    node.terminalLines && node.terminalLines.length > 0
+      ? node.terminalLines[node.terminalLines.length - 1]
+      : undefined;
+  const latestLog =
+    node.logs && node.logs.length > 0 ? node.logs[node.logs.length - 1] : '';
+  const isFinished = node.status === 'done' || node.status === 'approved';
+  const isActive = node.status === 'running' || node.status === 'revising';
+  const latestResponseText =
+    (isFinished && node.resultSummary?.trim()) ||
+    latestTerminal?.text?.trim() ||
+    latestLog.trim() ||
+    node.resultSummary?.trim() ||
+    '';
+  const latestResponseTime = latestTerminal?.time || node.lastActivityAt;
+
   return (
     <div
-      className={`h-full w-full rounded-xl bg-white dark:bg-[#171B24] border flex flex-col justify-between p-4 shadow-[0_2px_10px_rgba(15,18,24,0.05)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] transition-colors duration-150 ${selected
+      className={`min-h-full w-full rounded-xl bg-white dark:bg-[#171B24] border flex flex-col justify-between p-4 shadow-[0_2px_10px_rgba(15,18,24,0.05)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] transition-colors duration-150 ${selected
         ? 'border-[#E05A47] ring-2 ring-[#E05A47]/20'
         : node.status === 'error'
           ? 'border-[#DC2626]/80 dark:border-[#EF4444]/75 ring-1 ring-[#DC2626]/15'
@@ -236,9 +252,9 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
           </div>
         ) : null}
 
-        {/* Progress Bar & Step Checklist */}
-        {!isCompact && (
-          <div className="space-y-1.5 flex-1 min-h-0 overflow-hidden">
+        {/* Progress Bar & Full Step Checklist */}
+        {(!isCompact || totalSteps > 0) && (
+          <div className="space-y-1.5 flex-1">
             <div className="flex items-center justify-between text-[11px] text-[#5B6270] dark:text-[#94A0B8] font-mono-tabular">
               <span>
                 Steps {doneCount}/{totalSteps} · {formatDuration(node.elapsedSeconds, node.status)}
@@ -254,7 +270,7 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
                     ? 'bg-[#EA580C]'
                     : node.status === 'needs_you'
                       ? 'bg-[#D97706]'
-                      : node.status === 'done'
+                      : node.status === 'done' || node.status === 'approved'
                         ? 'bg-[#16A34A]'
                         : 'bg-[#2563EB]'
                   }`}
@@ -262,38 +278,73 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
               />
             </div>
 
-            <ul className="space-y-1 pt-0.5 overflow-hidden">
-              {node.steps.slice(0, 3).map((step) => (
-                <li key={step.id} className="flex items-center gap-2 text-xs">
-                  <span
-                    className={`w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 ${step.done
-                      ? 'bg-[#16A34A] border-[#16A34A] text-white'
-                      : 'border-[#CBC7BC] dark:border-[#394256]'
-                      }`}
-                  >
-                    {step.done && (
-                      <svg width="9" height="9" viewBox="0 0 12 12" fill="none">
-                        <path
-                          d="M2.5 6.5L5 9L9.5 3.5"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    )}
-                  </span>
-                  <span
-                    className={`truncate ${step.done
-                      ? 'line-through text-[#8D93A0] dark:text-[#636F85]'
-                      : 'text-[#2D3340] dark:text-[#D5DCE8]'
-                      }`}
-                  >
-                    {step.label}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {node.steps.length > 0 && (
+              <ul className="space-y-1 pt-0.5">
+                {node.steps.map((step) => (
+                  <li key={step.id} className="flex items-start gap-2 text-xs">
+                    <span
+                      className={`mt-0.5 w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 ${step.done
+                        ? 'bg-[#16A34A] border-[#16A34A] text-white'
+                        : 'border-[#CBC7BC] dark:border-[#394256]'
+                        }`}
+                    >
+                      {step.done && (
+                        <svg width="9" height="9" viewBox="0 0 12 12" fill="none">
+                          <path
+                            d="M2.5 6.5L5 9L9.5 3.5"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      )}
+                    </span>
+                    <span
+                      className={`leading-snug break-words ${step.done
+                        ? 'line-through text-[#8D93A0] dark:text-[#636F85]'
+                        : 'text-[#2D3340] dark:text-[#D5DCE8]'
+                        }`}
+                    >
+                      {step.label}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Live Latest Agent Response */}
+        {(latestResponseText || isActive) && (
+          <div
+            title={latestResponseText}
+            className="rounded-lg bg-[#FAF9F6] dark:bg-[#10141C] border border-[#ECEAE3] dark:border-[#232A38] px-2.5 py-2 space-y-1"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-[#6E7583] dark:text-[#8692AA]">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    node.status === 'error'
+                      ? 'bg-[#DC2626]'
+                      : isActive
+                        ? 'bg-[#2563EB] animate-pulse'
+                        : isFinished
+                          ? 'bg-[#16A34A]'
+                          : 'bg-[#8D93A0]'
+                  }`}
+                />
+                <span>{isFinished ? 'Latest summary' : 'Latest response'}</span>
+              </span>
+              {latestResponseTime && (
+                <span className="font-mono-tabular opacity-80 shrink-0">
+                  {latestResponseTime}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] leading-snug text-[#2D3340] dark:text-[#CBD5E1] font-mono break-words line-clamp-3 whitespace-pre-wrap">
+              {latestResponseText || 'Waiting for agent response…'}
+            </p>
           </div>
         )}
       </div>
