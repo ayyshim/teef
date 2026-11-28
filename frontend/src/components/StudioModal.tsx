@@ -212,7 +212,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       setTeamCollab('parallel');
       setTeamGuardrails('');
       setTeamMembers([]);
-      setTeamAllowedIds([]);
+      setTeamAllowedIds([workspaceId]);
       return;
     }
     setEditingTeamId(team.id);
