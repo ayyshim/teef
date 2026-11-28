@@ -913,7 +913,7 @@ func (s *Server) runDetachedOrchestratorTurn(
 	boardSnap domain.Board,
 	fullSnap domain.WorkspaceSnapshot,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
 
 	var trace []string

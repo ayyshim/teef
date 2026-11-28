@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -30,7 +31,7 @@ func RunOrchestratorPrompt(ctx context.Context, adapters []CLIAdapter, req proto
 	}
 
 	var errs []string
-	for _, cand := range candidates {
+	for idx, cand := range candidates {
 		model := strings.TrimSpace(req.Model)
 		if req.CliRuntime != "" && !strings.EqualFold(req.CliRuntime, "auto") && !strings.EqualFold(req.CliRuntime, cand.displayName) {
 			// When failing over to a secondary CLI, drop the primary CLI's model override
@@ -42,10 +43,18 @@ func RunOrchestratorPrompt(ctx context.Context, adapters []CLIAdapter, req proto
 			effort = "low"
 		}
 
-		callCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
-		out, usedModel, err := execOrchestratorCLI(callCtx, cand, model, effort, req.SystemPrompt, req.UserPrompt)
+		// Give primary candidate a bounded timeout when failover candidates exist so failover never starves the Hub deadline.
+		perCandTimeout := 110 * time.Second
+		if idx == 0 && len(candidates) > 1 {
+			perCandTimeout = 65 * time.Second
+		}
+		startedAt := time.Now()
+		callCtx, cancel := context.WithTimeout(ctx, perCandTimeout)
+		out, usedModel, err := execOrchestratorCLI(callCtx, cand, model, effort, req.SystemPrompt, req.UserPrompt, perCandTimeout)
 		cancel()
+		elapsed := time.Since(startedAt).Round(100 * time.Millisecond)
 		if err == nil && strings.TrimSpace(out) != "" {
+			log.Printf("[teefd] orchestrator %s (%s, effort=%s) succeeded in %s", cand.displayName, usedModel, effort, elapsed)
 			return protocol.OrchestratorAskResPayload{
 				Response:   strings.TrimSpace(out),
 				CliRuntime: cand.displayName,
@@ -53,8 +62,10 @@ func RunOrchestratorPrompt(ctx context.Context, adapters []CLIAdapter, req proto
 			}
 		}
 		if err != nil {
+			log.Printf("[teefd] orchestrator %s failed after %s (%v) — trying next candidate", cand.displayName, elapsed, err)
 			errs = append(errs, fmt.Sprintf("%s: %v", cand.displayName, err))
 		} else {
+			log.Printf("[teefd] orchestrator %s returned empty response after %s — trying next candidate", cand.displayName, elapsed)
 			errs = append(errs, fmt.Sprintf("%s: empty response", cand.displayName))
 		}
 	}
@@ -104,6 +115,7 @@ func execOrchestratorCLI(
 	ctx context.Context,
 	cand orchestratorCLICandidate,
 	model, effort, systemPrompt, userPrompt string,
+	timeout time.Duration,
 ) (string, string, error) {
 	var args []string
 	var stdinData string
@@ -143,10 +155,18 @@ func execOrchestratorCLI(
 		if usedModel == "" {
 			usedModel = "gemini-4-neon-high"
 		}
+		// Explicitly prevent agy from invoking interactive tools (which block in request-review mode) during pure JSON orchestration.
+		agyPrompt := "CRITICAL: You are running in pure JSON reasoning mode with NO interactive approvals available. Do NOT invoke any tools, file readers, web searches, or shell commands — all workspace state and referenced files are already included below. Output ONLY the single valid JSON decision object immediately.\n\n" + combinedPrompt
+		printTimeout := timeout - 5*time.Second
+		if printTimeout < 20*time.Second {
+			printTimeout = 20 * time.Second
+		}
 		args = append(args,
-			"-p", combinedPrompt,
+			"-p", agyPrompt,
 			"--output-format", "text",
 			"--disable-slash-commands",
+			"--sandbox",
+			"--print-timeout", fmt.Sprintf("%ds", int(printTimeout.Seconds())),
 			"--model", usedModel,
 		)
 		if effort != "" {
@@ -178,6 +198,7 @@ func execOrchestratorCLI(
 	}
 
 	cmd := exec.CommandContext(ctx, cand.binPath, args...)
+	configureProcessGroup(cmd)
 	cmd.Dir = os.TempDir()
 	if stdinData != "" {
 		cmd.Stdin = strings.NewReader(stdinData)
@@ -185,7 +206,25 @@ func execOrchestratorCLI(
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return "", usedModel, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		closedDone := make(chan struct{})
+		go func() {
+			<-done
+			close(closedDone)
+		}()
+		terminateProcessGroup(cmd, closedDone)
+		runErr = ctx.Err()
+	}
+	if runErr != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(stdout.String())
@@ -194,9 +233,9 @@ func execOrchestratorCLI(
 			errMsg = errMsg[:280] + "..."
 		}
 		if errMsg != "" {
-			return "", usedModel, fmt.Errorf("%v (%s)", err, errMsg)
+			return "", usedModel, fmt.Errorf("%v (%s)", runErr, errMsg)
 		}
-		return "", usedModel, err
+		return "", usedModel, runErr
 	}
 	return cleanCLIOutput(stdout.String()), usedModel, nil
 }
