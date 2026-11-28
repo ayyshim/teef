@@ -139,6 +139,18 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     origY: number;
   } | null>(null);
 
+  const pendingPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const panRafRef = useRef<number | null>(null);
+
+  const cancelWheelPan = useCallback(() => {
+    pendingPanRef.current.x = 0;
+    pendingPanRef.current.y = 0;
+    if (panRafRef.current !== null) {
+      window.cancelAnimationFrame(panRafRef.current);
+      panRafRef.current = null;
+    }
+  }, []);
+
   const dragNodeRef = useRef<{
     ids: string[];
     startClientX: number;
@@ -212,46 +224,137 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     [board.viewport]
   );
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
-      const target = e.target as HTMLElement | null;
-      if (target) {
-        const scrollable = target.closest('.overflow-y-auto');
-        if (
-          scrollable &&
-          scrollable.scrollHeight > scrollable.clientHeight &&
-          !e.ctrlKey &&
-          !e.metaKey
-        ) {
-          return;
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const findScrollableAncestor = (
+      target: HTMLElement | null,
+      dx: number,
+      dy: number
+    ): HTMLElement | null => {
+      let cur: HTMLElement | null = target;
+      while (cur && cur !== el) {
+        const style = window.getComputedStyle(cur);
+        const canScrollY =
+          (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+          cur.scrollHeight > cur.clientHeight + 1;
+        if (canScrollY && dy !== 0) {
+          const atTop = cur.scrollTop <= 1;
+          const atBottom = cur.scrollTop + cur.clientHeight >= cur.scrollHeight - 1;
+          if ((dy < 0 && !atTop) || (dy > 0 && !atBottom)) return cur;
         }
+        const canScrollX =
+          (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+          cur.scrollWidth > cur.clientWidth + 1;
+        if (canScrollX && dx !== 0) {
+          const atLeft = cur.scrollLeft <= 1;
+          const atRight = cur.scrollLeft + cur.clientWidth >= cur.scrollWidth - 1;
+          if ((dx < 0 && !atLeft) || (dx > 0 && !atRight)) return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+
+    const schedulePanFlush = () => {
+      if (panRafRef.current !== null) return;
+      const step = () => {
+        const pending = pendingPanRef.current;
+        const doneX = Math.abs(pending.x) < 0.4;
+        const doneY = Math.abs(pending.y) < 0.4;
+        const stepX = doneX ? pending.x : pending.x * 0.42;
+        const stepY = doneY ? pending.y : pending.y * 0.42;
+        pending.x -= stepX;
+        pending.y -= stepY;
+
+        if (stepX !== 0 || stepY !== 0) {
+          onSetViewport((vp) => ({
+            ...vp,
+            x: vp.x + stepX,
+            y: vp.y + stepY,
+          }));
+        }
+
+        if (Math.abs(pending.x) >= 0.4 || Math.abs(pending.y) >= 0.4) {
+          panRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          pending.x = 0;
+          pending.y = 0;
+          panRafRef.current = null;
+        }
+      };
+      panRafRef.current = window.requestAnimationFrame(step);
+    };
+
+    const handleNativeWheel = (e: WheelEvent) => {
+      let deltaX = e.deltaX;
+      let deltaY = e.deltaY;
+      if (e.deltaMode === 1) {
+        deltaX *= 20;
+        deltaY *= 20;
+      } else if (e.deltaMode === 2) {
+        deltaX *= el.clientHeight;
+        deltaY *= el.clientHeight;
+      }
+
+      if (!e.ctrlKey && !e.metaKey) {
+        const scrollable = findScrollableAncestor(e.target as HTMLElement | null, deltaX, deltaY);
+        if (scrollable) return;
       }
 
       e.preventDefault();
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const pointerX = e.clientX - rect.left;
-      const pointerY = e.clientY - rect.top;
-      const deltaY = e.deltaY;
 
-      onSetViewport((vp) => {
-        const factor = deltaY < 0 ? 1.09 : 0.92;
-        const nextZoom = Math.min(1.85, Math.max(0.32, vp.zoom * factor));
-        const worldX = (pointerX - vp.x) / vp.zoom;
-        const worldY = (pointerY - vp.y) / vp.zoom;
-        return {
-          zoom: nextZoom,
-          x: pointerX - worldX * nextZoom,
-          y: pointerY - worldY * nextZoom,
-        };
-      });
-    },
-    [onSetViewport]
-  );
+      if (e.ctrlKey || e.metaKey) {
+        cancelWheelPan();
+        const rect = el.getBoundingClientRect();
+        const pointerX = e.clientX - rect.left;
+        const pointerY = e.clientY - rect.top;
+        const clamped = Math.max(-140, Math.min(140, deltaY));
+        const sensitivity = e.ctrlKey && Math.abs(deltaY) < 40 ? 0.01 : 0.0025;
+        const factor = Math.exp(-clamped * sensitivity);
+
+        onSetViewport((vp) => {
+          const nextZoom = Math.min(2.2, Math.max(0.32, vp.zoom * factor));
+          const worldX = (pointerX - vp.x) / vp.zoom;
+          const worldY = (pointerY - vp.y) / vp.zoom;
+          return {
+            zoom: nextZoom,
+            x: pointerX - worldX * nextZoom,
+            y: pointerY - worldY * nextZoom,
+          };
+        });
+        return;
+      }
+
+      const panDx = e.shiftKey && deltaX === 0 ? -deltaY : -deltaX;
+      const panDy = e.shiftKey && deltaX === 0 ? 0 : -deltaY;
+
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        onSetViewport((vp) => ({
+          ...vp,
+          x: vp.x + panDx,
+          y: vp.y + panDy,
+        }));
+        return;
+      }
+
+      pendingPanRef.current.x += panDx;
+      pendingPanRef.current.y += panDy;
+      schedulePanFlush();
+    };
+
+    el.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleNativeWheel);
+      cancelWheelPan();
+    };
+  }, [cancelWheelPan, onSetViewport]);
 
   const isPanMode = activeTool === 'hand' || spacePressed;
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    cancelWheelPan();
     if (e.button === 1 || isPanMode) {
       e.preventDefault();
       panStateRef.current = {
@@ -610,7 +713,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   return (
     <div
       ref={containerRef}
-      onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handleCanvasPointerMove}
       onPointerUp={handleCanvasPointerUp}

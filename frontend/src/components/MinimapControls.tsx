@@ -180,8 +180,10 @@ export const MinimapControls: React.FC<MinimapControlsProps> = ({
             <span className="font-mono-tabular text-[#14171F] dark:text-[#F1F4F9]">N / F / M</span>
             <span>Ask Orchestrator</span>
             <span className="font-mono-tabular text-[#14171F] dark:text-[#F1F4F9]">O</span>
-            <span>Pan while selecting</span>
-            <span className="font-mono-tabular text-[#14171F] dark:text-[#F1F4F9]">Space + Drag</span>
+            <span>Pan canvas</span>
+            <span className="font-mono-tabular text-[#14171F] dark:text-[#F1F4F9]">Scroll / Space+Drag</span>
+            <span>Zoom canvas</span>
+            <span className="font-mono-tabular text-[#14171F] dark:text-[#F1F4F9]">Pinch / Cmd+Scroll</span>
             <span>Fit entire board</span>
             <span className="font-mono-tabular text-[#14171F] dark:text-[#F1F4F9]">0</span>
             <span>Undo / Redo</span>
