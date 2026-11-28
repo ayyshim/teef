@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ALL_CLIS, CLI_MODEL_PRESETS, DOMAIN_TAGS, EFFORT_LEVELS } from '../data/ideCatalog';
 import { hubApi } from '../lib/api';
+import { personaRuntimeDefaults } from '../lib/personaDefaults';
 import { MemberAvatar } from './MemberAvatar';
 import {
   AgentTeam,
@@ -244,7 +245,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setSkillAttachSearch('');
     if (!member) {
       const domainPersona = personas.find((p) => p.domain === teamDomain) ?? personas[0];
-      const defaultCli: RuntimeEngine = 'Claude Code';
+      const defaults = personaRuntimeDefaults(domainPersona, devices, 'Claude Code');
+      const defaultCli = defaults.cliRuntime;
       const { models } = getAvailableModels(defaultCli);
       setEditingMemberId('new');
       setMemName('');
@@ -255,9 +257,9 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       setMemCustomNote('');
       setMemSkillIds(domainPersona?.recommendedSkillIds ?? []);
       setMemCli(defaultCli);
-      setMemModel(models[0] ?? '');
+      setMemModel(defaults.model ?? models[0] ?? '');
       setCustomModelMode(false);
-      setMemEffort(domainPersona?.defaultEffort ?? 'high');
+      setMemEffort(defaults.effortLevel ?? 'high');
       setMemAutonomy('ask_risky');
       setMemDeviceId('');
       return;
@@ -856,8 +858,12 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             <div className="flex flex-wrap gap-2">
                               {suggested.map((p, idx) => {
                                 const suggestedName = names[(teamMembers.length + idx) % names.length];
-                                const preferredCli: RuntimeEngine =
-                                  p.defaultEffort === 'max' ? 'Claude Code' : 'Gemini CLI';
+                                const defaults = personaRuntimeDefaults(
+                                  p,
+                                  devices,
+                                  p.defaultEffort === 'max' ? 'Claude Code' : 'Gemini CLI'
+                                );
+                                const preferredCli = defaults.cliRuntime;
                                 return (
                                   <button
                                     key={p.id}
@@ -874,7 +880,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                           personaId: p.id,
                                           skillIds: p.recommendedSkillIds,
                                           cliRuntime: preferredCli,
-                                          model: CLI_MODEL_PRESETS[preferredCli][0] || undefined,
+                                          model: defaults.model ?? (CLI_MODEL_PRESETS[preferredCli][0] || undefined),
                                           effortLevel: p.defaultEffort,
                                           autonomy: 'ask_risky',
                                         },
@@ -1079,13 +1085,22 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                       onClick={() => {
                                         const p = personas.find((x) => x.id === memPersonaId);
                                         if (p) {
+                                          const d = personaRuntimeDefaults(p, devices, memCli);
                                           setMemSkillIds(Array.from(new Set([...memSkillIds, ...p.recommendedSkillIds])));
                                           setMemEffort(p.defaultEffort);
+                                          if (d.cliRuntime !== memCli) {
+                                            setMemModel(d.model ?? getAvailableModels(d.cliRuntime).models[0] ?? '');
+                                            setCustomModelMode(false);
+                                          } else if (d.model) {
+                                            setMemModel(d.model);
+                                            setCustomModelMode(false);
+                                          }
+                                          setMemCli(d.cliRuntime);
                                         }
                                       }}
                                       className="text-[11px] text-[#E05A47] hover:underline cursor-pointer"
                                     >
-                                      Apply recommended skills &amp; effort
+                                      Apply persona defaults
                                     </button>
                                     <button
                                       type="button"
