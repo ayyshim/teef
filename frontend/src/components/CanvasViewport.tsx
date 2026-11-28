@@ -722,7 +722,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         backgroundSize: `${dotStep}px ${dotStep}px`,
         backgroundPosition: `${snappedX}px ${snappedY}px`,
       }}
-      className={`relative flex-1 h-full overflow-hidden bg-[#F7F6F3] dark:bg-[#0F1218] select-none touch-none ${cursorClass}`}
+      className={`relative isolate flex-1 min-w-0 h-full overflow-hidden bg-[#F7F6F3] dark:bg-[#0F1218] select-none touch-none ${cursorClass}`}
     >
       {/* Floating Hub Context Strip (Active Squad + Mounted Client Directories) */}
       <div

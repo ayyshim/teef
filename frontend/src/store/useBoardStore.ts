@@ -556,8 +556,13 @@ export function useBoardStore() {
     (boardId: string) => {
       if (hubConnected) {
         // Scrub prior workspace data from memory immediately so nothing from the old workspace can render or leak.
+        // The target board also restarts from its saved camera so the previous workspace's pan/zoom never carries over.
         setBoards((prev) =>
-          prev.map((b) => (b.id === boardId ? b : stripBoardToSummary(b)))
+          prev.map((b) => {
+            if (b.id !== boardId) return stripBoardToSummary(b);
+            const saved = loadSavedViewport(b.id);
+            return saved ? { ...b, viewport: saved } : b;
+          })
         );
         setTeams((prev) => prev.filter((t) => t.workspaceId === boardId));
       }
