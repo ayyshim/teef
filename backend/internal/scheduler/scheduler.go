@@ -69,9 +69,38 @@ func uid(prefix string) string {
 	return prefix + "-" + uuid.NewString()[:8]
 }
 
+func (s *Scheduler) broadcastDeviceStatusScoped() {
+	s.hub.BroadcastScoped(protocol.EventDeviceStatus, func(wsID string) (any, bool) {
+		snap, err := s.store.SnapshotForWorkspace(wsID)
+		if err != nil {
+			return nil, false
+		}
+		return snap, true
+	})
+}
+
+func hasPodOnBoard(b *domain.Board, nodeID string) bool {
+	if nodeID == "" {
+		return false
+	}
+	for _, n := range b.Nodes {
+		if n.ID == nodeID && n.Type == "agent" {
+			return true
+		}
+	}
+	return false
+}
+
 // buildDispatchPayload assembles the full structured task brief (goal, guardrails, steps, siblings, handoffs, session).
 func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNode) protocol.DispatchJobPayload {
-	snap := s.store.Snapshot()
+	snap, err := s.store.SnapshotForWorkspace(workspaceID)
+	if err != nil {
+		return protocol.DispatchJobPayload{
+			JobID:       "job-" + pod.ID,
+			WorkspaceID: workspaceID,
+			NodeID:      pod.ID,
+		}
+	}
 	var board domain.Board
 	for _, b := range snap.Boards {
 		if b.ID == workspaceID {
@@ -235,6 +264,9 @@ func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNo
 	var attachments []protocol.AttachmentContext
 	seenAtt := make(map[string]bool)
 	for _, a := range board.Attachments {
+		if a.WorkspaceID != "" && a.WorkspaceID != workspaceID {
+			continue
+		}
 		if seenAtt[a.ID] {
 			continue
 		}
@@ -434,16 +466,22 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			}
 			return nil
 		})
-		s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+		s.broadcastDeviceStatusScoped()
 		for _, r := range resumedPods {
 			s.DispatchPod(r.wsID, r.pod)
 		}
 
 	case protocol.FrameJobStarted:
+		if frame.WorkspaceID == "" || frame.NodeID == "" {
+			return
+		}
 		var p protocol.JobStatusPayload
 		_ = json.Unmarshal(frame.Payload, &p)
 		s.touchPod(frame.NodeID)
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			if !hasPodOnBoard(b, frame.NodeID) {
+				return store.ErrNotFound
+			}
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					if b.Nodes[i].Status != "revising" {
@@ -474,12 +512,18 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameTerminalLine:
+		if frame.WorkspaceID == "" || frame.NodeID == "" {
+			return
+		}
 		var p protocol.TerminalLinePayload
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return
 		}
 		s.touchPod(frame.NodeID)
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			if !hasPodOnBoard(b, frame.NodeID) {
+				return store.ErrNotFound
+			}
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					if b.Nodes[i].Status == "stuck" {
@@ -506,12 +550,18 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameStepProgress:
+		if frame.WorkspaceID == "" || frame.NodeID == "" {
+			return
+		}
 		var p protocol.StepProgressPayload
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return
 		}
 		s.touchPod(frame.NodeID)
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			if !hasPodOnBoard(b, frame.NodeID) {
+				return store.ErrNotFound
+			}
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					if b.Nodes[i].Status == "stuck" {
@@ -533,6 +583,9 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameGateRequested:
+		if frame.WorkspaceID == "" || frame.NodeID == "" {
+			return
+		}
 		var p protocol.GateRequestedPayload
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return
@@ -542,6 +595,9 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			p.GateID = uid("inbox")
 		}
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			if !hasPodOnBoard(b, frame.NodeID) {
+				return store.ErrNotFound
+			}
 			agentName := p.AgentName
 			var targetPod *domain.CanvasNode
 			for i := range b.Nodes {
@@ -579,11 +635,17 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameDiffProduced:
+		if frame.WorkspaceID == "" || frame.NodeID == "" {
+			return
+		}
 		var p protocol.DiffProducedPayload
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return
 		}
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
+			if !hasPodOnBoard(b, frame.NodeID) {
+				return store.ErrNotFound
+			}
 			var srcAgent *domain.CanvasNode
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
@@ -661,11 +723,17 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameJobCompleted:
+		if frame.WorkspaceID == "" || frame.NodeID == "" {
+			return
+		}
 		s.clearPodActivity(frame.NodeID)
 		var p protocol.JobStatusPayload
 		_ = json.Unmarshal(frame.Payload, &p)
 		var spawned []domain.CanvasNode
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			if !hasPodOnBoard(b, frame.NodeID) {
+				return store.ErrNotFound
+			}
 			wasOrchestrating := make(map[string]bool)
 			for _, n := range b.Nodes {
 				if n.Type == "goal" && n.Status == "orchestrating" {
@@ -732,6 +800,9 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		}
 
 	case protocol.FrameJobFailed:
+		if frame.WorkspaceID == "" || frame.NodeID == "" {
+			return
+		}
 		s.clearPodActivity(frame.NodeID)
 		var p protocol.JobStatusPayload
 		_ = json.Unmarshal(frame.Payload, &p)
@@ -740,6 +811,9 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			errText = "Agent CLI exited with an error"
 		}
 		updated, err := s.store.MutateBoard(frame.WorkspaceID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			if !hasPodOnBoard(b, frame.NodeID) {
+				return store.ErrNotFound
+			}
 			for i := range b.Nodes {
 				if b.Nodes[i].ID == frame.NodeID && b.Nodes[i].Type == "agent" {
 					gateID := uid("inbox")
@@ -821,7 +895,7 @@ func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
 		}
 		return nil
 	})
-	s.hub.BroadcastAll(protocol.EventDeviceStatus, s.store.Snapshot())
+	s.broadcastDeviceStatusScoped()
 	st := s.store.GetSettings()
 	notify.PostDiscordAsync(st.Discord, notify.DiscordNotice{
 		EventKind:     "device",
