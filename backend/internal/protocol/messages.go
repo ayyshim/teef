@@ -19,9 +19,10 @@ const (
 	EventChatMessage    = "CHAT_MESSAGE"
 	EventActivityAppend = "ACTIVITY_APPEND"
 	EventDeviceStatus   = "DEVICE_STATUS"
-	EventGoalArchived   = "GOAL_ARCHIVED"
-	EventGoalDisbanded  = "GOAL_DISBANDED"
-	EventHeatmapTick    = "HEATMAP_TICK"
+	EventGoalArchived    = "GOAL_ARCHIVED"
+	EventGoalDisbanded   = "GOAL_DISBANDED"
+	EventHeatmapTick     = "HEATMAP_TICK"
+	EventAttachmentAdded = "ATTACHMENT_ADDED"
 )
 
 // Device Daemon WebSocket frame types.
@@ -98,32 +99,43 @@ type DeviceHelloPayload struct {
 	Directories     []domain.DeviceDirectory `json:"directories"`
 }
 
+type AttachmentContext struct {
+	ID            string `json:"id"`
+	ShortID       string `json:"shortId,omitempty"`
+	FileName      string `json:"fileName"`
+	MimeType      string `json:"mimeType"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	FilePath      string `json:"filePath,omitempty"`
+	ExtractedText string `json:"extractedText,omitempty"`
+}
+
 type DispatchJobPayload struct {
-	JobID               string   `json:"jobId"`
-	WorkspaceID         string   `json:"workspaceId"`
-	NodeID              string   `json:"nodeId"`
-	AgentName           string   `json:"agentName"`
-	Role                string   `json:"role"`
-	CliRuntime          string   `json:"cliRuntime"`
-	Model               string   `json:"model,omitempty"`
-	EffortLevel         string   `json:"effortLevel"`
-	Autonomy            string   `json:"autonomy"`
-	WorkingDir          string   `json:"workingDir"`
-	Title               string   `json:"title"`
-	Prompt              string   `json:"prompt"`
-	GoalTitle           string   `json:"goalTitle,omitempty"`
-	GoalPrompt          string   `json:"goalPrompt,omitempty"`
-	TargetBranch        string   `json:"targetBranch,omitempty"`
-	PersonaInstructions string   `json:"personaInstructions"`
-	TeamGuardrails      []string `json:"teamGuardrails,omitempty"`
-	SkillChecklists     []string `json:"skillChecklists"`
-	AllowedTools        []string `json:"allowedTools"`
-	SharedMemory        []string `json:"sharedMemory"`
-	Steps               []string `json:"steps,omitempty"`
-	OwnedPaths          []string `json:"ownedPaths,omitempty"`
-	SiblingTasks        []string `json:"siblingTasks,omitempty"`
-	UpstreamHandoffs    []string `json:"upstreamHandoffs,omitempty"`
-	SessionID           string   `json:"sessionId,omitempty"`
+	JobID               string              `json:"jobId"`
+	WorkspaceID         string              `json:"workspaceId"`
+	NodeID              string              `json:"nodeId"`
+	AgentName           string              `json:"agentName"`
+	Role                string              `json:"role"`
+	CliRuntime          string              `json:"cliRuntime"`
+	Model               string              `json:"model,omitempty"`
+	EffortLevel         string              `json:"effortLevel"`
+	Autonomy            string              `json:"autonomy"`
+	WorkingDir          string              `json:"workingDir"`
+	Title               string              `json:"title"`
+	Prompt              string              `json:"prompt"`
+	GoalTitle           string              `json:"goalTitle,omitempty"`
+	GoalPrompt          string              `json:"goalPrompt,omitempty"`
+	TargetBranch        string              `json:"targetBranch,omitempty"`
+	PersonaInstructions string              `json:"personaInstructions"`
+	TeamGuardrails      []string            `json:"teamGuardrails,omitempty"`
+	SkillChecklists     []string            `json:"skillChecklists"`
+	AllowedTools        []string            `json:"allowedTools"`
+	SharedMemory        []string            `json:"sharedMemory"`
+	Steps               []string            `json:"steps,omitempty"`
+	OwnedPaths          []string            `json:"ownedPaths,omitempty"`
+	SiblingTasks        []string            `json:"siblingTasks,omitempty"`
+	UpstreamHandoffs    []string            `json:"upstreamHandoffs,omitempty"`
+	Attachments         []AttachmentContext `json:"attachments,omitempty"`
+	SessionID           string              `json:"sessionId,omitempty"`
 }
 
 type SteerPodPayload struct {

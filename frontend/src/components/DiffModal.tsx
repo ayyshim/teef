@@ -1,9 +1,13 @@
 import React, { useState } from 'react';
 import { Check, CheckCircle2, FileCode2, RotateCcw, Send, X } from 'lucide-react';
-import { DiffNode } from '../types/board';
+import { CanvasNode, DiffNode } from '../types/board';
+import { outputKind, prefersDiff } from '../lib/output/registry';
+import { OutputPreview } from './output';
 
 interface DiffModalProps {
   diff: DiffNode | null;
+  /** Board nodes; an HTML prototype preview pulls its sibling CSS/JS outputs from them. */
+  nodes?: CanvasNode[];
   onClose: () => void;
   onApprove: (diffId: string) => void;
   onRequestChanges: (diffId: string, note?: string) => void;
@@ -13,6 +17,7 @@ interface DiffModalProps {
 
 export const DiffModal: React.FC<DiffModalProps> = ({
   diff,
+  nodes,
   onClose,
   onApprove,
   onRequestChanges,
@@ -22,8 +27,17 @@ export const DiffModal: React.FC<DiffModalProps> = ({
   const [selectedLine, setSelectedLine] = useState<number | null>(null);
   const [draftComment, setDraftComment] = useState('');
   const [revisionNote, setRevisionNote] = useState('');
+  const [viewFor, setViewFor] = useState<{ id: string; mode: 'preview' | 'diff' } | null>(null);
 
   if (!diff) return null;
+
+  // Each output opens rendered by file type; only real code changes open on the diff.
+  const mode =
+    viewFor?.id === diff.id
+      ? viewFor.mode
+      : prefersDiff(outputKind(diff.filePath), diff.lines)
+        ? 'diff'
+        : 'preview';
 
   const additions = diff.lines.filter((l) => l.type === 'add').length;
   const removals = diff.lines.filter((l) => l.type === 'remove').length;
@@ -63,8 +77,12 @@ export const DiffModal: React.FC<DiffModalProps> = ({
               <span className="font-mono-tabular text-[#DC2626] dark:text-[#F87171]">
                 -{removals}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>Click any line to leave an inline review note</span>
+              {mode === 'diff' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Click any line to leave an inline review note</span>
+                </>
+              )}
             </div>
           </div>
 
@@ -80,9 +98,34 @@ export const DiffModal: React.FC<DiffModalProps> = ({
 
         {/* Body Split: Code Diff + Review Thread */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] divide-y lg:divide-y-0 lg:divide-x divide-[#ECEAE3] dark:divide-[#232A38]">
-          {/* Code View */}
+          {/* Output View: rendered preview or line diff */}
           <div className="overflow-y-auto p-5 bg-[#FAF9F7] dark:bg-[#0F1218]">
-            <p className="text-xs text-[#5B6270] dark:text-[#94A0B8] mb-3">{diff.summary}</p>
+            <div className="flex items-start justify-between gap-3 mb-3">
+              <p className="text-xs text-[#5B6270] dark:text-[#94A0B8]">{diff.summary}</p>
+              {diff.lines.length > 0 && (
+                <div className="inline-flex shrink-0 rounded-lg p-0.5 bg-[#ECEAE3] dark:bg-[#1E2430]">
+                  {(['preview', 'diff'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setViewFor({ id: diff.id, mode: m })}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                        mode === m
+                          ? 'bg-white dark:bg-[#141821] text-[#14171F] dark:text-[#F1F4F9]'
+                          : 'text-[#5B6270] dark:text-[#94A0B8]'
+                      }`}
+                    >
+                      {m === 'preview' ? 'Preview' : 'Changes'}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {mode === 'preview' ? (
+              <div className="rounded-xl border border-[#E5E2D9] dark:border-[#242C3B] bg-white dark:bg-[#141821] p-5">
+                <OutputPreview output={diff} siblings={nodes} />
+              </div>
+            ) : (
             <div className="rounded-xl border border-[#E5E2D9] dark:border-[#242C3B] bg-white dark:bg-[#141821] overflow-hidden font-mono text-xs leading-6">
               {diff.lines.map((line) => {
                 const isSelected = selectedLine === line.lineNumber;
@@ -116,6 +159,7 @@ export const DiffModal: React.FC<DiffModalProps> = ({
                 );
               })}
             </div>
+            )}
           </div>
 
           {/* Review Comments & Gate Controls */}

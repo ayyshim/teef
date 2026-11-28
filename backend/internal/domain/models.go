@@ -147,22 +147,81 @@ type DiffComment struct {
 
 type MemoryEntry struct {
 	ID        string `json:"id"`
+	ShortID   string `json:"shortId,omitempty"`
 	Text      string `json:"text"`
 	Source    string `json:"source"`
 	Category  string `json:"category"`
 	UpdatedAt string `json:"updatedAt"`
 }
 
-// CanvasNode represents any spatial node on a board (frame, goal, agent, diff, memory, sticky).
+type PlannedTask struct {
+	ID               string   `json:"id"`
+	Title            string   `json:"title"`
+	Prompt           string   `json:"prompt"`
+	OwnerMemberID    string   `json:"ownerMemberId,omitempty"`
+	OwnerName        string   `json:"ownerName"`
+	OwnerRole        string   `json:"ownerRole,omitempty"`
+	CliRuntime       string   `json:"cliRuntime,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	EffortLevel      string   `json:"effortLevel,omitempty"`
+	DeviceID         string   `json:"deviceId,omitempty"`
+	DeviceName       string   `json:"deviceName,omitempty"`
+	WorkingDir       string   `json:"workingDir,omitempty"`
+	Steps            []string `json:"steps,omitempty"`
+	OwnedPaths       []string `json:"ownedPaths,omitempty"`
+	DependsOn        []string `json:"dependsOn,omitempty"`
+	EstimatedSeconds int      `json:"estimatedSeconds,omitempty"`
+}
+
+type GoalPlan struct {
+	Tasks            []PlannedTask `json:"tasks"`
+	EstimatedSeconds int           `json:"estimatedSeconds,omitempty"`
+	ApprovedAt       string        `json:"approvedAt,omitempty"`
+	ApprovedBy       string        `json:"approvedBy,omitempty"`
+	RejectedAt       string        `json:"rejectedAt,omitempty"`
+	RejectionNote    string        `json:"rejectionNote,omitempty"`
+}
+
+type CloseReview struct {
+	Status        string `json:"status"` // "pending_approval" | "approved" | "changes_requested"
+	SummaryDocID  string `json:"summaryDocId,omitempty"`
+	FilePath      string `json:"filePath,omitempty"`
+	Summary       string `json:"summary"`
+	GeneratedAt   string `json:"generatedAt"`
+	ApprovedAt    string `json:"approvedAt,omitempty"`
+	RejectionNote string `json:"rejectionNote,omitempty"`
+}
+
+type Attachment struct {
+	ID            string `json:"id"`
+	ShortID       string `json:"shortId,omitempty"`
+	WorkspaceID   string `json:"workspaceId"`
+	GoalID        string `json:"goalId,omitempty"`
+	PodID         string `json:"podId,omitempty"`
+	MessageID     string `json:"messageId,omitempty"`
+	Source        string `json:"source"` // "orchestrator_chat" | "agent_chat" | "canvas"
+	FileName      string `json:"fileName"`
+	MimeType      string `json:"mimeType"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	StoragePath   string `json:"storagePath,omitempty"`
+	DownloadURL   string `json:"downloadUrl"`
+	ExtractedText string `json:"extractedText,omitempty"`
+	TextTruncated bool   `json:"textTruncated,omitempty"`
+	UploadedBy    string `json:"uploadedBy,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+}
+
+// CanvasNode represents any spatial node on a board (frame, goal, agent, diff, memory, sticky, attachment).
 // Using a single flat struct keeps JSON encoding identical to the frontend discriminated union.
 type CanvasNode struct {
-	ID     string  `json:"id"`
-	Type   string  `json:"type"`
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-	ZIndex int     `json:"zIndex"`
+	ID      string  `json:"id"`
+	ShortID string  `json:"shortId,omitempty"`
+	Type    string  `json:"type"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	Width   float64 `json:"width"`
+	Height  float64 `json:"height"`
+	ZIndex  int     `json:"zIndex"`
 
 	// Frame fields
 	Title      string `json:"title,omitempty"`
@@ -171,10 +230,12 @@ type CanvasNode struct {
 	CreatedBy  string `json:"createdBy,omitempty"`
 
 	// Goal fields
-	Prompt         string   `json:"prompt,omitempty"`
-	Status         string   `json:"status,omitempty"`
-	SpawnedTaskIDs []string `json:"spawnedTaskIds,omitempty"`
-	TargetBranch   string   `json:"targetBranch,omitempty"`
+	Prompt         string       `json:"prompt,omitempty"`
+	Status         string       `json:"status,omitempty"`
+	SpawnedTaskIDs []string     `json:"spawnedTaskIds,omitempty"`
+	TargetBranch   string       `json:"targetBranch,omitempty"`
+	Plan           *GoalPlan    `json:"plan,omitempty"`
+	CloseReview    *CloseReview `json:"closeReview,omitempty"`
 
 	// Agent fields
 	MemberID         string         `json:"memberId,omitempty"`
@@ -224,6 +285,14 @@ type CanvasNode struct {
 	Text   string `json:"text,omitempty"`
 	Color  string `json:"color,omitempty"`
 	Author string `json:"author,omitempty"`
+
+	// Attachment fields
+	AttachmentID string `json:"attachmentId,omitempty"`
+	MimeType     string `json:"mimeType,omitempty"`
+	SizeBytes    int64  `json:"sizeBytes,omitempty"`
+	DownloadURL  string `json:"downloadUrl,omitempty"`
+	GoalID       string `json:"goalId,omitempty"`
+	PodID        string `json:"podId,omitempty"`
 }
 
 type CanvasEdge struct {
@@ -275,6 +344,7 @@ type ChatMessage struct {
 	IntentTag       string          `json:"intentTag,omitempty"`
 	Actions         []ChatActionRef `json:"actions,omitempty"`
 	ThinkingSteps   []string        `json:"thinkingSteps,omitempty"`
+	AttachmentIDs   []string        `json:"attachmentIds,omitempty"`
 }
 
 type ArchivedGoal struct {
@@ -285,6 +355,7 @@ type ArchivedGoal struct {
 	SummaryNote string         `json:"summaryNote"`
 	Tasks       []CanvasNode   `json:"tasks"`
 	Outputs     []CanvasNode   `json:"outputs"`
+	Attachments []Attachment   `json:"attachments,omitempty"`
 	Edges       []CanvasEdge   `json:"edges"`
 	Frame       *CanvasNode    `json:"frame,omitempty"`
 	Frames      []CanvasNode   `json:"frames,omitempty"`
@@ -311,8 +382,9 @@ type Board struct {
 	Edges              []CanvasEdge       `json:"edges"`
 	InboxItems         []InboxItem        `json:"inboxItems"`
 	Activities         []ActivityItem     `json:"activities"`
-	ChatMessages         []ChatMessage      `json:"chatMessages"`
-	ArchivedGoals             []ArchivedGoal     `json:"archivedGoals,omitempty"`
+	ChatMessages       []ChatMessage      `json:"chatMessages"`
+	Attachments        []Attachment       `json:"attachments,omitempty"`
+	ArchivedGoals      []ArchivedGoal     `json:"archivedGoals,omitempty"`
 	OrchestratorThinking      bool               `json:"orchestratorThinking,omitempty"`
 	OrchestratorThinkingSteps []string           `json:"orchestratorThinkingSteps,omitempty"`
 	SimulationRunning         bool               `json:"simulationRunning"`
@@ -333,10 +405,13 @@ type SuggestedAgentProfile struct {
 }
 
 type ContextActionSuggestion struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Prompt string `json:"prompt"`
-	Kind   string `json:"kind"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Prompt     string `json:"prompt"`
+	Kind       string `json:"kind"`                 // approval | decision | followup | inquiry | steer | unblock | close | disband
+	ActionType string `json:"actionType,omitempty"` // chat | approve_plan | approve_close | resolve_gate
+	TargetID   string `json:"targetId,omitempty"`
+	Priority   int    `json:"priority,omitempty"`
 }
 
 type SuggestionsResponse struct {

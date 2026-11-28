@@ -104,6 +104,9 @@ func (b *Board) Normalize() {
 	if b.ChatMessages == nil {
 		b.ChatMessages = []ChatMessage{}
 	}
+	if b.Attachments == nil {
+		b.Attachments = []Attachment{}
+	}
 	if b.ArchivedGoals == nil {
 		b.ArchivedGoals = []ArchivedGoal{}
 	}
@@ -122,6 +125,9 @@ func (b *Board) Normalize() {
 		for j := range ag.Outputs {
 			ag.Outputs[j].Normalize()
 		}
+		if ag.Attachments == nil {
+			ag.Attachments = []Attachment{}
+		}
 		if ag.Edges == nil {
 			ag.Edges = []CanvasEdge{}
 		}
@@ -138,6 +144,7 @@ func (b *Board) Normalize() {
 	if b.Viewport.Zoom <= 0 {
 		b.Viewport.Zoom = 0.85
 	}
+	b.AssignShortIDs()
 }
 
 func (n *CanvasNode) Normalize() {
@@ -145,6 +152,9 @@ func (n *CanvasNode) Normalize() {
 	case "goal":
 		if n.SpawnedTaskIDs == nil {
 			n.SpawnedTaskIDs = []string{}
+		}
+		if n.Plan != nil && n.Plan.Tasks == nil {
+			n.Plan.Tasks = []PlannedTask{}
 		}
 	case "agent":
 		if n.Steps == nil {

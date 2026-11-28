@@ -555,7 +555,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 	}
 
 	// Active Team & Roster
-	activeTeam := findTeam(in.Teams, in.Board.ActiveTeamID)
+	scopedTeams := filterTeamsForBoard(in.Teams, in.Board.ID)
+	activeTeam := findTeam(scopedTeams, in.Board.ActiveTeamID)
 	if activeTeam != nil {
 		fmt.Fprintf(&user, "\nACTIVE TEAM: %s (%s) — Mission: %s\n", activeTeam.Name, activeTeam.Domain, activeTeam.Mission)
 		if len(activeTeam.Guardrails) > 0 {
@@ -579,9 +580,9 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		user.WriteString("\nACTIVE TEAM: (none configured yet)\n")
 	}
 
-	if len(in.Teams) > 1 {
+	if len(scopedTeams) > 1 {
 		var tNames []string
-		for _, t := range in.Teams {
+		for _, t := range scopedTeams {
 			tNames = append(tNames, fmt.Sprintf("%s (%s, %d members)", t.Name, t.Domain, len(t.Members)))
 		}
 		fmt.Fprintf(&user, "WORKSPACE TEAMS: %s\n", strings.Join(tNames, "; "))
@@ -612,8 +613,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		}
 	}
 
-	// Active Canvas State (Goals, Pods, Diffs, Inbox, Memory)
-	var goals, agents, diffs, memories []domain.CanvasNode
+	// Active Canvas State (Goals, Pods, Diffs, Notes, Attachments, Inbox, Memory)
+	var goals, agents, diffs, memories, stickies []domain.CanvasNode
 	for _, n := range in.Board.Nodes {
 		switch n.Type {
 		case "goal":
@@ -624,10 +625,12 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 			diffs = append(diffs, n)
 		case "memory":
 			memories = append(memories, n)
+		case "sticky":
+			stickies = append(stickies, n)
 		}
 	}
 	user.WriteString("\nCANVAS STATE (CURRENT TIME: " + clockTime() + "):\n")
-	if len(goals) == 0 && len(agents) == 0 && len(diffs) == 0 {
+	if len(goals) == 0 && len(agents) == 0 && len(diffs) == 0 && len(stickies) == 0 && len(in.Board.Attachments) == 0 {
 		user.WriteString("- Canvas is currently clean (no active goals, agent pods, or diffs).\n")
 	}
 	for _, g := range goals {
@@ -635,7 +638,20 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		if g.EstimatedSeconds > 0 {
 			estPart = fmt.Sprintf(", initialEst=%s", formatSecs(g.EstimatedSeconds))
 		}
-		fmt.Fprintf(&user, "- Goal [%s]: %s (status=%s, pods=%d%s)\n", g.ID, g.Title, g.Status, len(g.SpawnedTaskIDs), estPart)
+		tag := g.ID
+		if g.ShortID != "" {
+			tag = "@g:" + g.ShortID + " / " + g.ID
+		}
+		fmt.Fprintf(&user, "- Goal [%s]: %s (status=%s, pods=%d%s)\n", tag, g.Title, g.Status, len(g.SpawnedTaskIDs), estPart)
+		if g.Status == "plan" && g.Plan != nil {
+			fmt.Fprintf(&user, "    Pending plan approval (%d planned tasks, ETA %s):\n", len(g.Plan.Tasks), formatSecs(g.Plan.EstimatedSeconds))
+			for i, pt := range g.Plan.Tasks {
+				fmt.Fprintf(&user, "      %d. %s — Owner: %s (%s), ETA %s\n", i+1, pt.Title, pt.OwnerName, pt.OwnerRole, formatSecs(pt.EstimatedSeconds))
+			}
+		}
+		if g.CloseReview != nil {
+			fmt.Fprintf(&user, "    Close review: status=%s, summaryDoc=%s (%s)\n", g.CloseReview.Status, g.CloseReview.SummaryDocID, g.CloseReview.FilePath)
+		}
 	}
 
 	var completedDurations []int
@@ -664,8 +680,12 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		if len(a.Steps) > 0 {
 			pct = (doneSteps * 100) / len(a.Steps)
 		}
+		podTag := a.ID
+		if a.ShortID != "" {
+			podTag = "@t:" + a.ShortID + " / " + a.ID
+		}
 		fmt.Fprintf(&user, "- Agent Pod [%s]: %s (%s) — %q | status=%s | elapsed=%s | est=%s | steps=%d/%d (%d%%) | filesTouched=%d | cli=%s/%s/%s | device=%s dir=%s",
-			a.ID, a.Persona, a.RoleLabel, a.Title, a.Status,
+			podTag, a.Persona, a.RoleLabel, a.Title, a.Status,
 			formatSecs(a.ElapsedSeconds), estStr, doneSteps, len(a.Steps), pct,
 			a.FilesTouched, a.CliRuntime, a.Model, a.EffortLevel, a.DeviceName, a.WorkingDir)
 		if a.LastActivityAt != "" {
@@ -733,7 +753,45 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 			len(completedDurations), formatSecs(avg), formatSecs(minD), formatSecs(maxD))
 	}
 	for _, d := range diffs {
-		fmt.Fprintf(&user, "- Diff [%s]: %s by %s (status=%s) — %s\n", d.ID, d.FilePath, d.AuthorAgent, d.ReviewStatus, d.Summary)
+		dTag := d.ID
+		if d.ShortID != "" {
+			dTag = "@o:" + d.ShortID + " / " + d.ID
+		}
+		fmt.Fprintf(&user, "- Output [%s]: %s by %s (status=%s) — %s\n", dTag, d.FilePath, d.AuthorAgent, d.ReviewStatus, d.Summary)
+	}
+	for _, st := range stickies {
+		nTag := st.ID
+		if st.ShortID != "" {
+			nTag = "@n:" + st.ShortID + " / " + st.ID
+		}
+		txt := strings.ReplaceAll(strings.TrimSpace(st.Text), "\n", " ")
+		if len(txt) > 160 {
+			txt = txt[:160] + "…"
+		}
+		fmt.Fprintf(&user, "- Sticky Note [%s]: %s\n", nTag, txt)
+	}
+	for _, att := range in.Board.Attachments {
+		aTag := att.ID
+		if att.ShortID != "" {
+			aTag = "@a:" + att.ShortID + " / " + att.ID
+		}
+		extra := ""
+		if att.StoragePath != "" {
+			extra = " | path=" + att.StoragePath
+		}
+		if att.GoalID != "" {
+			extra += " | goal=" + att.GoalID
+		}
+		if att.PodID != "" {
+			extra += " | pod=" + att.PodID
+		}
+		fmt.Fprintf(&user, "- Attachment [%s]: %s (%s, %d bytes%s)\n", aTag, att.FileName, att.MimeType, att.SizeBytes, extra)
+		if txt := strings.TrimSpace(att.ExtractedText); txt != "" {
+			if len(txt) > 600 {
+				txt = txt[:600] + "…"
+			}
+			fmt.Fprintf(&user, "    Excerpt: %s\n", strings.ReplaceAll(txt, "\n", " "))
+		}
 	}
 	for _, item := range in.Board.InboxItems {
 		if item.Status == "open" {
@@ -782,6 +840,34 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 				user.WriteString("[... truncated ...]\n")
 			}
 		}
+	}
+
+	// Attachments sent directly with this Operator message
+	if len(in.Options.AttachmentIDs) > 0 {
+		attSet := make(map[string]bool, len(in.Options.AttachmentIDs))
+		for _, id := range in.Options.AttachmentIDs {
+			attSet[id] = true
+		}
+		var attached []domain.Attachment
+		for _, a := range in.Board.Attachments {
+			if attSet[a.ID] || (a.ShortID != "" && attSet[a.ShortID]) {
+				attached = append(attached, a)
+			}
+		}
+		if len(attached) > 0 {
+			user.WriteString("\nATTACHED FILES IN THIS MESSAGE:\n")
+			for _, a := range attached {
+				em := populateAttachmentMention(EntityMention{Raw: "@a:" + a.ShortID, Prefix: "a", Kind: "attachment"}, a, in.Board.Nodes)
+				fmt.Fprintf(&user, "=== @a:%s (%s) ===\n%s\n", a.ShortID, a.FileName, em.Content)
+			}
+		}
+	}
+
+	// Referenced @t:ID / @n:ID / @o:ID / @a:ID / @g:ID canvas entities
+	if entityMentions := ExtractEntityMentions(in.UserText, in.Board); len(entityMentions) > 0 {
+		user.WriteString("\nREFERENCED CANVAS ENTITIES (from Operator @mentions):\n")
+		user.WriteString(FormatEntityMentionsContext(entityMentions))
+		user.WriteString("\n")
 	}
 
 	// Recent Conversation History (last 12 messages)

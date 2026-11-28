@@ -11,6 +11,7 @@ import (
 
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/notify"
+	"github.com/ayyshim/teef/backend/internal/orchestrator"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/ayyshim/teef/backend/internal/store"
 	"github.com/ayyshim/teef/backend/internal/ws"
@@ -231,6 +232,29 @@ func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNo
 		}
 	}
 
+	var attachments []protocol.AttachmentContext
+	seenAtt := make(map[string]bool)
+	for _, a := range board.Attachments {
+		if seenAtt[a.ID] {
+			continue
+		}
+		linked := (a.PodID != "" && a.PodID == pod.ID) ||
+			(parentGoal != nil && a.GoalID != "" && a.GoalID == parentGoal.ID)
+		if !linked {
+			continue
+		}
+		seenAtt[a.ID] = true
+		attachments = append(attachments, protocol.AttachmentContext{
+			ID:            a.ID,
+			ShortID:       a.ShortID,
+			FileName:      a.FileName,
+			MimeType:      a.MimeType,
+			SizeBytes:     a.SizeBytes,
+			FilePath:      a.StoragePath,
+			ExtractedText: a.ExtractedText,
+		})
+	}
+
 	return protocol.DispatchJobPayload{
 		JobID:               "job-" + pod.ID,
 		WorkspaceID:         workspaceID,
@@ -256,6 +280,7 @@ func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNo
 		OwnedPaths:          append([]string{}, pod.OwnedPaths...),
 		SiblingTasks:        siblingTasks,
 		UpstreamHandoffs:    upstreamHandoffs,
+		Attachments:         attachments,
 		SessionID:           pod.SessionID,
 	}
 }
@@ -690,7 +715,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 			syncWaitingReasons(b)
 			var newlyCompletedGoals []domain.CanvasNode
 			for _, n := range b.Nodes {
-				if n.Type == "goal" && n.Status == "complete" && wasOrchestrating[n.ID] {
+				if n.Type == "goal" && (n.Status == "close_review" || n.Status == "complete") && wasOrchestrating[n.ID] {
 					newlyCompletedGoals = append(newlyCompletedGoals, n)
 				}
 			}
@@ -1006,7 +1031,8 @@ func unblockReadyPods(b *domain.Board) []domain.CanvasNode {
 		}
 	}
 
-	// Mark parent goals complete when all spawned tasks are done
+	// Move parent goals into 'close_review' and generate a 'What Was Done' summary doc when all spawned tasks are done.
+	var readyToReviewGoalIDs []string
 	for i := range b.Nodes {
 		g := &b.Nodes[i]
 		if g.Type != "goal" || g.Status != "orchestrating" || len(g.SpawnedTaskIDs) == 0 {
@@ -1021,8 +1047,11 @@ func unblockReadyPods(b *domain.Board) []domain.CanvasNode {
 			}
 		}
 		if allDone {
-			g.Status = "complete"
+			readyToReviewGoalIDs = append(readyToReviewGoalIDs, g.ID)
 		}
+	}
+	for _, gid := range readyToReviewGoalIDs {
+		orchestrator.BuildCloseReview(b, gid)
 	}
 	return started
 }

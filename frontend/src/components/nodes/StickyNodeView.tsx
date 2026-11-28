@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StickyColor, StickyNode } from '../../types/board';
 
 interface StickyNodeViewProps {
@@ -54,14 +54,46 @@ export const StickyNodeView: React.FC<StickyNodeViewProps> = ({
   onUpdate,
 }) => {
   const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(node.text);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editingRef = useRef(false);
   const swatch = STICKY_SWATCHES[node.color];
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(node.text);
+    }
+  }, [editing, node.text]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [editing]);
+
+  const startEditing = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setDraft(node.text);
+    editingRef.current = true;
+    setEditing(true);
+  };
+
+  const commitEditing = () => {
+    if (!editingRef.current) return;
+    editingRef.current = false;
+    setEditing(false);
+    if (draft !== node.text) {
+      onUpdate({ text: draft });
+    }
+  };
 
   return (
     <div
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        setEditing(true);
-      }}
+      onDoubleClick={startEditing}
+      onPointerDown={editing ? (e) => e.stopPropagation() : undefined}
       className={`h-full w-full rounded-lg border p-3.5 flex flex-col justify-between shadow-[0_3px_12px_rgba(15,18,24,0.08)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.35)] transition-colors duration-150 ${swatch.bg} ${
         selected
           ? 'border-[#E05A47] ring-2 ring-[#E05A47]/25'
@@ -70,15 +102,22 @@ export const StickyNodeView: React.FC<StickyNodeViewProps> = ({
     >
       {editing ? (
         <textarea
-          autoFocus
-          value={node.text}
+          ref={textareaRef}
+          value={draft}
           onPointerDown={(e) => e.stopPropagation()}
-          onChange={(e) => onUpdate({ text: e.target.value })}
-          onBlur={() => setEditing(false)}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitEditing}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') setEditing(false);
+            e.stopPropagation();
+            if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+              e.preventDefault();
+              commitEditing();
+            }
           }}
-          className={`w-full flex-1 resize-none bg-transparent text-xs leading-relaxed outline-none ${swatch.text}`}
+          className={`w-full flex-1 resize-none bg-transparent text-xs leading-relaxed outline-none select-text ${swatch.text}`}
         />
       ) : (
         <p

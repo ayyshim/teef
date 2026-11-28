@@ -67,6 +67,7 @@ func AssembleTaskPrompt(job protocol.DispatchJobPayload) string {
 				fmt.Fprintf(&b, "- %s\n", m)
 			}
 		}
+		appendAttachmentsToPrompt(&b, job.Attachments)
 		b.WriteString("\n\nApply this directive in the current workspace, verify your changes, and end with a concise summary.")
 		return b.String()
 	}
@@ -115,6 +116,7 @@ func AssembleTaskPrompt(job protocol.DispatchJobPayload) string {
 			fmt.Fprintf(&b, "- %s\n", up)
 		}
 	}
+	appendAttachmentsToPrompt(&b, job.Attachments)
 	if len(job.SkillChecklists) > 0 {
 		b.WriteString("\nSkill Checklist:\n")
 		for _, step := range job.SkillChecklists {
@@ -125,6 +127,30 @@ func AssembleTaskPrompt(job protocol.DispatchJobPayload) string {
 		fmt.Fprintf(&b, "\nEquipped Capabilities: %s\n", strings.Join(job.AllowedTools, ", "))
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func appendAttachmentsToPrompt(b *strings.Builder, atts []protocol.AttachmentContext) {
+	if len(atts) == 0 {
+		return
+	}
+	b.WriteString("\nAttachments (use extracted content or inspect file path):\n")
+	for _, a := range atts {
+		ref := a.ID
+		if a.ShortID != "" {
+			ref = "@a:" + a.ShortID
+		}
+		fmt.Fprintf(b, "- [%s] %s (%s, %d bytes)", ref, a.FileName, a.MimeType, a.SizeBytes)
+		if a.FilePath != "" {
+			fmt.Fprintf(b, " | path: %s", a.FilePath)
+		}
+		b.WriteString("\n")
+		if txt := strings.TrimSpace(a.ExtractedText); txt != "" {
+			if len(txt) > 3000 {
+				txt = txt[:3000] + "…"
+			}
+			fmt.Fprintf(b, "  Extracted text:\n  %s\n", strings.ReplaceAll(txt, "\n", "\n  "))
+		}
+	}
 }
 
 // AssemblePrompt combines system and task briefs for CLIs without a dedicated --append-system-prompt flag.

@@ -213,11 +213,12 @@ func cmdStart(args []string) {
 	}
 
 	srv := api.NewServer(api.Config{
-		PublicURL:    *publicURL,
-		AuthRequired: !*noAuth,
-		SimMode:      *simMode,
-		WebFS:        webFS,
-		WebDir:       *webDir,
+		PublicURL:      *publicURL,
+		AuthRequired:   !*noAuth,
+		SimMode:        *simMode,
+		WebFS:          webFS,
+		WebDir:         *webDir,
+		AttachmentsDir: filepath.Join(filepath.Dir(*stateFile), "attachments"),
 	}, st, hub, sched)
 
 	httpServer := &http.Server{

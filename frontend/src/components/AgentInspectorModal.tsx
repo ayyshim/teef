@@ -130,6 +130,18 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
             </div>
           )}
 
+          {/* Pod Description */}
+          {agent.summary && agent.summary.trim() !== '' && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[#5B6270] dark:text-[#94A0B8]">
+                Description
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#FAF9F6] dark:bg-[#10141C] border border-[#E5E2D9] dark:border-[#283040] text-xs text-[#14171F] dark:text-[#E2E8F0] leading-relaxed whitespace-pre-wrap break-words">
+                {agent.summary}
+              </div>
+            </div>
+          )}
+
           {/* Attached Persona & Equipped Skills */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1">

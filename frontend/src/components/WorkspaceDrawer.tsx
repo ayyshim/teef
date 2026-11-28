@@ -224,9 +224,11 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const [liveMonitorOpen, setLiveMonitorOpen] = useState(true);
   const [expandedMonitorPods, setExpandedMonitorPods] = useState<Record<string, boolean>>({});
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const chatContentRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const prevThinkingRef = useRef(false);
+  const chatReadyRef = useRef(false);
 
   const [inboxFilter, setInboxFilter] = useState<'open' | 'resolved'>('open');
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
@@ -275,13 +277,67 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     }
   }, [visibleGroupCount]);
 
+  // Always snap immediately to the bottom when opening chat, switching tabs/boards, or changing filters
+  useLayoutEffect(() => {
+    if (!open || activeTab !== 'orchestrator') {
+      chatReadyRef.current = false;
+      return;
+    }
+    const el = chatScrollRef.current;
+    if (!el) return;
+    isNearBottomRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    chatReadyRef.current = true;
+    const raf = window.requestAnimationFrame(() => {
+      if (chatScrollRef.current && isNearBottomRef.current && !prependAnchorRef.current) {
+        chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, activeTab, board.id, chatFilter, goalFilterId]);
+
+  const lastChatMsg = chatMessages[chatMessages.length - 1];
+  const lastChatSignature = lastChatMsg
+    ? `${lastChatMsg.id}:${lastChatMsg.text.length}`
+    : '';
+
+  // Keep pinned to bottom on new messages or orchestrator progress while user is near bottom
   useEffect(() => {
     const justStartedThinking = orchestratorThinking && !prevThinkingRef.current;
     prevThinkingRef.current = orchestratorThinking;
-    if (activeTab === 'orchestrator' && !replyingToId && (isNearBottomRef.current || justStartedThinking)) {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!open || activeTab !== 'orchestrator' || replyingToId || prependAnchorRef.current) return;
+    if (isNearBottomRef.current || justStartedThinking) {
+      const el = chatScrollRef.current;
+      if (el) {
+        isNearBottomRef.current = true;
+        el.scrollTop = el.scrollHeight;
+      }
     }
-  }, [chatMessages.length, orchestratorThinking, orchestratorThinkingSteps.length, activeTab, replyingToId]);
+  }, [
+    open,
+    activeTab,
+    chatMessages.length,
+    lastChatSignature,
+    orchestratorThinking,
+    orchestratorThinkingSteps.length,
+    replyingToId,
+  ]);
+
+  // Stay pinned to bottom when async content or layout resizes the chat container
+  useEffect(() => {
+    if (!open || activeTab !== 'orchestrator') return;
+    const scrollEl = chatScrollRef.current;
+    const contentEl = chatContentRef.current;
+    if (!scrollEl || !contentEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (isNearBottomRef.current && !prependAnchorRef.current && !replyingToId) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+    });
+    ro.observe(scrollEl);
+    ro.observe(contentEl);
+    return () => ro.disconnect();
+  }, [open, activeTab, board.id, replyingToId]);
 
   const activeMention = useMemo(() => {
     const parsed = parseActiveMention(chatInput, chatCursor);
@@ -472,6 +528,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const handleChatSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!chatInput.trim() || orchestratorThinking) return;
+    isNearBottomRef.current = true;
     onSendOrchestrator(chatInput.trim(), {
       goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
     });
@@ -875,6 +932,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             };
             const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
               const el = e.currentTarget;
+              if (!chatReadyRef.current) return;
               isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
               if (el.scrollTop < 48 && hiddenCount > 0 && !prependAnchorRef.current) {
                 loadOlder();
@@ -884,8 +942,9 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           <div
             ref={chatScrollRef}
             onScroll={handleChatScroll}
-            className="flex-1 overflow-y-auto p-4 space-y-4"
+            className="flex-1 overflow-y-auto p-4"
           >
+            <div ref={chatContentRef} className="space-y-4">
             {hiddenCount > 0 && (
               <div className="flex justify-center">
                 <button
@@ -1161,6 +1220,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               </div>
             )}
             <div ref={chatEndRef} />
+            </div>
           </div>
             );
           })()}
