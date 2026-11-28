@@ -194,6 +194,7 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 	}
 	r.mu.Unlock()
 
+	job.BrowserTools = r.browser != nil && adapterBinaryName(adapter) == "claude" && job.NodeID != ""
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd, err := adapter.BuildCommand(ctx, workDir, job)
 	if err != nil {
