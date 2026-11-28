@@ -8,15 +8,19 @@ import {
   Laptop,
   Pause,
   RefreshCw,
+  ShieldAlert,
   Terminal,
 } from 'lucide-react';
 import { AgentNode, AgentStatus, Skill } from '../../types/board';
 import { formatMentionTag, getShortId } from '../../lib/shortId';
 import { MemberAvatar } from '../MemberAvatar';
 import { ShortIdBadge } from '../ShortIdBadge';
+import { BrowserPane } from '../browser/BrowserPane';
+import { useBrowserSession } from '../../lib/browser/store';
 
 interface AgentNodeViewProps {
   node: AgentNode;
+  workspaceId: string;
   skills: Skill[];
   waitingSummary?: string;
   selected: boolean;
@@ -112,12 +116,15 @@ function getStatusInfo(status: AgentStatus): {
 
 export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
   node,
+  workspaceId,
   skills,
   waitingSummary,
   selected,
   onOpenGate,
   onInspectPod,
 }) => {
+  const { session: browser } = useBrowserSession(node.id);
+  const authWall = browser?.state === 'awaiting_operator';
   const shortTag = formatMentionTag('t', getShortId(node, 'agent'));
   const statusInfo = getStatusInfo(node.status);
   const doneCount = node.steps.filter((s) => s.done).length;
@@ -153,7 +160,9 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
     <div
       className={`min-h-full w-full rounded-xl bg-white dark:bg-[#171B24] border flex flex-col justify-between p-4 shadow-[0_2px_10px_rgba(15,18,24,0.05)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] transition-colors duration-150 ${selected
         ? 'border-[#E05A47] ring-2 ring-[#E05A47]/20'
-        : node.status === 'error'
+        : authWall
+          ? 'border-[#D97706] ring-2 ring-[#D97706]/40 animate-pulse-soft'
+          : node.status === 'error'
           ? 'border-[#DC2626]/80 dark:border-[#EF4444]/75 ring-1 ring-[#DC2626]/15'
           : node.status === 'stuck'
             ? 'border-[#EA580C]/80 dark:border-[#FB923C]/70 ring-1 ring-[#EA580C]/15'
@@ -187,6 +196,12 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {authWall && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#D97706] text-white text-[10px] font-semibold">
+                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                Auth wall
+              </span>
+            )}
             <ShortIdBadge tag={shortTag} />
             <div
               className={`inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap ${statusInfo.colorClass}`}
@@ -257,6 +272,8 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
             <span className="truncate font-medium">{waitText}</span>
           </div>
         ) : null}
+
+        {browser && <BrowserPane workspaceId={workspaceId} podId={node.id} />}
 
         {/* Progress Bar & Full Step Checklist */}
         {(!isCompact || totalSteps > 0) && (
