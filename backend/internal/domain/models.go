@@ -456,9 +456,10 @@ type OrchestratorConfig struct {
 	Provider           string `json:"provider"`                     // "auto" | "device_cli" | "anthropic" | "openai" | "gemini"
 	Model              string `json:"model,omitempty"`              // flagship model override
 	APIKey             string `json:"apiKey,omitempty"`             // direct LLM provider key
+	ClearAPIKey        bool   `json:"clearApiKey,omitempty"`        // transient write-only flag to wipe saved APIKey
 	BaseURL            string `json:"baseUrl,omitempty"`            // optional OpenAI-compatible base URL
 	CliRuntime         string `json:"cliRuntime,omitempty"`         // "auto" | "Claude Code" | "Antigravity CLI" | ...
-	EffortLevel        string `json:"effortLevel,omitempty"`        // "medium" | "high" | "xhigh" | "max"
+	EffortLevel        string `json:"effortLevel,omitempty"`        // "low" | "medium" | "high" | "xhigh" | "max"
 	CustomSystemPrompt string `json:"customSystemPrompt,omitempty"` // optional custom steering rules
 }
 

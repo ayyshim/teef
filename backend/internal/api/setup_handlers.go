@@ -148,18 +148,24 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			if p := strings.TrimSpace(o.Provider); p != "" {
 				cur.Orchestrator.Provider = p
 			}
-			cur.Orchestrator.Model = strings.TrimSpace(o.Model)
+			model := strings.TrimSpace(o.Model)
+			// Guard against browser password-manager autofill injecting an email address into Model Override
+			if strings.Contains(model, "@") && !strings.Contains(model, "/") {
+				model = ""
+			}
+			cur.Orchestrator.Model = model
 			cur.Orchestrator.BaseURL = strings.TrimSpace(o.BaseURL)
 			if cli := strings.TrimSpace(o.CliRuntime); cli != "" {
 				cur.Orchestrator.CliRuntime = cli
 			}
-			if eff := strings.TrimSpace(o.EffortLevel); eff != "" {
-				cur.Orchestrator.EffortLevel = eff
-			}
+			cur.Orchestrator.EffortLevel = strings.TrimSpace(o.EffortLevel)
 			cur.Orchestrator.CustomSystemPrompt = strings.TrimSpace(o.CustomSystemPrompt)
-			if strings.TrimSpace(o.APIKey) != "" {
+			if o.ClearAPIKey {
+				cur.Orchestrator.APIKey = ""
+			} else if strings.TrimSpace(o.APIKey) != "" {
 				cur.Orchestrator.APIKey = strings.TrimSpace(o.APIKey)
 			}
+			cur.Orchestrator.ClearAPIKey = false
 		}
 	})
 	writeJSON(w, http.StatusOK, updated.MaskedCopy())
@@ -174,11 +180,16 @@ func (s *Server) handleTestOrchestrator(w http.ResponseWriter, r *http.Request) 
 	cfg := cur
 	if body.Orchestrator != nil {
 		cfg = *body.Orchestrator
-		if strings.TrimSpace(cfg.APIKey) == "" {
+		if cfg.ClearAPIKey {
+			cfg.APIKey = ""
+		} else if strings.TrimSpace(cfg.APIKey) == "" {
 			cfg.APIKey = cur.APIKey
 		}
+		if strings.Contains(cfg.Model, "@") && !strings.Contains(cfg.Model, "/") {
+			cfg.Model = ""
+		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	reply, meta, err := orchestrator.TestBrain(ctx, cfg, s.buildDeviceOrchestratorAsker(s.store.Snapshot().Devices))
 	if err != nil {

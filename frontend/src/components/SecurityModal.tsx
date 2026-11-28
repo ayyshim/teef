@@ -94,9 +94,10 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
     provider: 'auto',
     model: '',
     apiKey: '',
+    clearApiKey: false,
     baseUrl: '',
     cliRuntime: 'auto',
-    effortLevel: 'high',
+    effortLevel: 'low',
     customSystemPrompt: '',
   });
 
@@ -143,9 +144,10 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
             provider: s.orchestrator.provider || 'auto',
             model: s.orchestrator.model || '',
             apiKey: '',
+            clearApiKey: false,
             baseUrl: s.orchestrator.baseUrl || '',
             cliRuntime: s.orchestrator.cliRuntime || 'auto',
-            effortLevel: s.orchestrator.effortLevel || 'high',
+            effortLevel: s.orchestrator.effortLevel || 'low',
             customSystemPrompt: s.orchestrator.customSystemPrompt || '',
           });
         }
@@ -225,7 +227,7 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
         orchestrator: orchestratorCfg,
       });
       setLoadedSettings(updated);
-      setOrchestratorCfg((prev) => ({ ...prev, apiKey: '' }));
+      setOrchestratorCfg((prev) => ({ ...prev, apiKey: '', clearApiKey: false }));
       setNotice('Hub settings saved.');
       onAuthChanged();
     } catch (err) {
@@ -370,7 +372,7 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
           )}
 
           {tab === 'orchestrator' && (
-            <form onSubmit={handleSaveHubSettings} className="space-y-4">
+            <form onSubmit={handleSaveHubSettings} autoComplete="off" className="space-y-4">
               <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#10141D] border border-[#E5E2D9] dark:border-[#232A38] space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[#14171F] dark:text-[#F1F4F9]">
@@ -418,6 +420,11 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
                       Model Override (leave blank for flagship default)
                     </label>
                     <input
+                      type="text"
+                      name="teef-orchestrator-model"
+                      autoComplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
                       value={orchestratorCfg.model || ''}
                       onChange={(e) => setOrchestratorCfg((c) => ({ ...c, model: e.target.value }))}
                       placeholder={
@@ -461,38 +468,83 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
                         Reasoning Effort
                       </label>
                       <select
-                        value={orchestratorCfg.effortLevel || 'high'}
+                        value={orchestratorCfg.effortLevel || 'low'}
                         onChange={(e) =>
                           setOrchestratorCfg((c) => ({ ...c, effortLevel: e.target.value }))
                         }
                         className={inputCls}
                       >
+                        <option value="low">Low (Fastest — Recommended)</option>
                         <option value="medium">Medium</option>
-                        <option value="high">High (Recommended)</option>
+                        <option value="high">High</option>
                         <option value="xhigh">Extra High</option>
                         <option value="max">Max</option>
                       </select>
                     </div>
                   )}
 
-                  {orchestratorCfg.provider !== 'device_cli' && (
+                  {(orchestratorCfg.provider === 'anthropic' ||
+                    orchestratorCfg.provider === 'openai' ||
+                    orchestratorCfg.provider === 'gemini') && (
                     <div className={orchestratorCfg.provider === 'openai' ? '' : 'sm:col-span-2'}>
-                      <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8] mb-1">
-                        API Key {orchestratorCfg.provider === 'auto' ? '(optional — overrides Device CLI)' : ''}
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
+                          API Key
+                        </label>
+                        {loadedSettings?.orchestrator?.hasApiKey && !orchestratorCfg.clearApiKey && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOrchestratorCfg((c) => ({ ...c, apiKey: '', clearApiKey: true }))
+                            }
+                            className="text-[10.5px] text-[#DC2626] hover:underline cursor-pointer"
+                          >
+                            Clear saved key
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="password"
+                        name="teef-orchestrator-apikey"
+                        autoComplete="new-password"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
                         value={orchestratorCfg.apiKey || ''}
-                        onChange={(e) => setOrchestratorCfg((c) => ({ ...c, apiKey: e.target.value }))}
+                        onChange={(e) =>
+                          setOrchestratorCfg((c) => ({
+                            ...c,
+                            apiKey: e.target.value,
+                            clearApiKey: false,
+                          }))
+                        }
                         placeholder={
-                          loadedSettings?.orchestrator?.hasApiKey
-                            ? '•••••••• (saved — leave blank to keep)'
-                            : 'Paste provider API key (or set env var)'
+                          orchestratorCfg.clearApiKey
+                            ? 'Saved key will be cleared on Save'
+                            : loadedSettings?.orchestrator?.hasApiKey
+                              ? '•••••••• (saved — leave blank to keep)'
+                              : 'Paste provider API key (or set env var)'
                         }
                         className={`${inputCls} font-mono`}
                       />
                     </div>
                   )}
+
+                  {(orchestratorCfg.provider === 'auto' || orchestratorCfg.provider === 'device_cli') &&
+                    loadedSettings?.orchestrator?.hasApiKey &&
+                    !orchestratorCfg.clearApiKey && (
+                      <div className="sm:col-span-2 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FFFBEB] dark:bg-[#261E11] border border-[#D97706]/30 text-[11px] text-[#B45309] dark:text-[#FCD34D]">
+                        <span>A direct API key is currently saved and overrides Device CLI in Auto mode.</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOrchestratorCfg((c) => ({ ...c, apiKey: '', clearApiKey: true }))
+                          }
+                          className="font-semibold underline shrink-0 cursor-pointer"
+                        >
+                          Clear API key
+                        </button>
+                      </div>
+                    )}
 
                   {orchestratorCfg.provider === 'openai' && (
                     <div>
@@ -500,6 +552,9 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
                         Base URL (optional — OpenRouter / Ollama)
                       </label>
                       <input
+                        type="text"
+                        name="teef-orchestrator-baseurl"
+                        autoComplete="off"
                         value={orchestratorCfg.baseUrl || ''}
                         onChange={(e) => setOrchestratorCfg((c) => ({ ...c, baseUrl: e.target.value }))}
                         placeholder="https://api.openai.com/v1"

@@ -37,6 +37,7 @@ export interface OrchestratorConfigInput {
   provider: OrchestratorProvider;
   model?: string;
   apiKey?: string;
+  clearApiKey?: boolean;
   baseUrl?: string;
   cliRuntime?: string;
   effortLevel?: string;
