@@ -135,3 +135,49 @@ func TestGoalSteerTargetsAndDirective(t *testing.T) {
 		}
 	}
 }
+
+// Files sent without goal_id must not be linked to whichever goal is first on the board (or steer
+// its pods); the orchestrator links them to the goal it creates. With goal_id they link to that goal.
+func TestOrchestratorMessageLinksAttachmentsOnlyToExplicitGoal(t *testing.T) {
+	st, err := store.New(context.Background(), nil, false)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	// Keep the detached orchestrator turn offline (no devices, no API provider).
+	st.UpdateSettings(func(cur *domain.HubSettings) { cur.Orchestrator.Provider = "device_cli" })
+	hub := ws.NewHub()
+	h := NewServer(Config{PublicURL: "http://localhost:8080", AttachmentsDir: t.TempDir()}, st, hub, scheduler.New(st, hub, false)).Handler()
+	wsID := createWorkspace(t, h, "Live WS")
+	goalID, _ := seedGoalAndPod(t, st, wsID)
+
+	send := func(fileName string, body map[string]any) domain.Attachment {
+		t.Helper()
+		var up struct {
+			Attachment domain.Attachment `json:"attachment"`
+		}
+		_ = json.Unmarshal(uploadMultipart(t, h, "/api/workspaces/"+wsID+"/attachments", fileName, []byte("spec"), nil).Body.Bytes(), &up)
+		body["attachmentIds"] = []string{up.Attachment.ID}
+		rr := doReq(h, http.MethodPost, "/api/workspaces/"+wsID+"/orchestrator/messages", body)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("message: %d %s", rr.Code, rr.Body.String())
+		}
+		var out struct {
+			Board domain.Board `json:"board"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		for _, a := range out.Board.Attachments {
+			if a.ID == up.Attachment.ID {
+				return a
+			}
+		}
+		t.Fatalf("attachment %q missing from board", up.Attachment.ID)
+		return domain.Attachment{}
+	}
+
+	if a := send("brief.txt", map[string]any{"text": "New goal: build the landing page"}); a.GoalID != "" {
+		t.Fatalf("message without goal_id linked attachment to %q", a.GoalID)
+	}
+	if a := send("mid.txt", map[string]any{"text": "use this", "goal_id": goalID}); a.GoalID != goalID {
+		t.Fatalf("goal_id message linked attachment to %q, want %q", a.GoalID, goalID)
+	}
+}

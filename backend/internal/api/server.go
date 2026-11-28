@@ -1130,7 +1130,9 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 				ParentMessageID: replyTo,
 				AttachmentIDs:   attIDs,
 			}
-			if len(attIDs) > 0 && ctxGoalID != "" {
+			// Link (and steer) only for an explicit goal_id. Otherwise ctxGoalID is just the first goal
+			// on the board; the orchestrator links the files when it creates the goal the message asks for.
+			if len(attIDs) > 0 && goalID != "" {
 				// Only attachments not already linked to a goal are new context for its running pods.
 				fresh := make(map[string]bool, len(attIDs))
 				for _, a := range b.Attachments {
@@ -1138,13 +1140,13 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 						fresh[a.ID] = true
 					}
 				}
-				orchestrator.LinkAttachmentsToGoal(b, attIDs, ctxGoalID, opMsgID)
+				orchestrator.LinkAttachmentsToGoal(b, attIDs, goalID, opMsgID)
 				for _, a := range b.Attachments {
-					if fresh[a.ID] && a.GoalID == ctxGoalID {
+					if fresh[a.ID] && a.GoalID == goalID {
 						steerAtts = append(steerAtts, a)
 					}
 				}
-				steerPods = activePodsForGoal(b, ctxGoalID)
+				steerPods = activePodsForGoal(b, goalID)
 			}
 			b.ChatMessages = append(b.ChatMessages, opMsg)
 			b.OrchestratorThinking = true
