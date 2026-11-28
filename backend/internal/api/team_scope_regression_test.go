@@ -122,7 +122,7 @@ func TestWorkspaceTeamScopingRegression(t *testing.T) {
 			{ID: "ws-2", Name: "Two", ActiveTeamID: "t-1"}, // cross-workspace reference!
 		}
 		s.Teams = []domain.AgentTeam{
-			{ID: "t-1", WorkspaceID: "ws-1", Name: "Shared Leak", Members: []domain.TeamMember{{ID: "m1", Name: "Ada"}}},
+			{ID: "t-1", AllowedWorkspaceIDs: []string{"ws-1"}, Name: "Shared Leak", Members: []domain.TeamMember{{ID: "m1", Name: "Ada"}}},
 		}
 		return nil
 	})
@@ -131,13 +131,17 @@ func TestWorkspaceTeamScopingRegression(t *testing.T) {
 		t.Fatalf("reload store: %v", err)
 	}
 	rSnap := reloaded.Snapshot()
-	t1 := rSnap.TeamsForWorkspace("ws-1")
-	t2 := rSnap.TeamsForWorkspace("ws-2")
-	if len(t1) != 1 || len(t2) != 1 || t1[0].ID == t2[0].ID {
-		t.Fatalf("expected cross-workspace activeTeamId repaired into distinct teams: ws-1=%+v ws-2=%+v", t1, t2)
+	if t1 := rSnap.TeamsForWorkspace("ws-1"); len(t1) != 1 || t1[0].ID != "t-1" {
+		t.Fatalf("ws-1 should see its team: %+v", t1)
+	}
+	if t2 := rSnap.TeamsForWorkspace("ws-2"); len(t2) != 0 {
+		t.Fatalf("ws-2 must not see ws-1's team: %+v", t2)
 	}
 	b2, _ := reloaded.GetBoard("ws-2")
-	if b2.ActiveTeamID != t2[0].ID {
-		t.Fatalf("expected ws-2 ActiveTeamID=%q, got %q", t2[0].ID, b2.ActiveTeamID)
+	if b2.ActiveTeamID != "" {
+		t.Fatalf("expected ws-2 foreign ActiveTeamID cleared, got %q", b2.ActiveTeamID)
+	}
+	if b2s := rSnap.Boards[1]; b2s.ActiveTeamID != "" {
+		t.Fatalf("expected persisted ws-2 ActiveTeamID cleared, got %q", b2s.ActiveTeamID)
 	}
 }
