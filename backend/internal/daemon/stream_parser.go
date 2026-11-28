@@ -65,7 +65,7 @@ func AssembleTaskPrompt(job protocol.DispatchJobPayload) string {
 		b.WriteString("Operator Follow-Up / Steering Directive:\n")
 		b.WriteString(strings.TrimSpace(job.Prompt))
 		if len(job.SharedMemory) > 0 {
-			b.WriteString("\n\nCurrent Shared Team Memory:\n")
+			b.WriteString("\n\nNew Shared Team Memory (MUST honor):\n")
 			for _, m := range job.SharedMemory {
 				fmt.Fprintf(&b, "- %s\n", m)
 			}

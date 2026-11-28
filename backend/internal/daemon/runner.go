@@ -63,6 +63,7 @@ type Runner struct {
 	lastJobs   map[string]protocol.DispatchJobPayload // jobID -> most recent payload (for resume/steer)
 	sessions   map[string]string                      // jobID -> captured CLI session/conversation ID
 	pinned     map[string]string                      // jobID -> system prompt of the session's first run
+	seen       map[string]seenContext                 // jobID -> memory and attachments the session already has
 	fileOwners map[string]fileOwnerEntry              // absPath -> most recent editing job
 	diffDedup  map[string]string                      // absPath -> last emitted diff fingerprint
 }
@@ -77,6 +78,7 @@ func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(pr
 		lastJobs:   make(map[string]protocol.DispatchJobPayload),
 		sessions:   make(map[string]string),
 		pinned:     make(map[string]string),
+		seen:       make(map[string]seenContext),
 		fileOwners: make(map[string]fileOwnerEntry),
 		diffDedup:  make(map[string]string),
 	}
@@ -208,17 +210,46 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 	return r.launchCmd(ctx, cancel, cmd, adapter, workDir, job)
 }
 
-// pinContext keeps a resumed session on the system prompt of its first run: it carries the
-// persona and rules, and an unchanged prompt lets the cached transcript be reused. A fresh
-// session, or a resume this daemon has no record of (it restarted), pins a new prompt.
-// Callers hold r.mu.
+// seenContext is what a CLI session has already been given.
+type seenContext struct {
+	memory      map[string]bool // trimmed Shared Team Memory entries
+	attachments map[string]bool // attachment IDs
+}
+
+// pinContext keeps a resumed session on the system prompt of its first run and drops the
+// memory entries and attachments it already has, so a follow-up does not re-send them and
+// the cached transcript stays reusable. A fresh session, or a resume this daemon has no
+// record of (it restarted), starts a new record. Callers hold r.mu.
 func (r *Runner) pinContext(job *protocol.DispatchJobPayload) {
-	if pin, ok := r.pinned[job.JobID]; ok && job.SessionID != "" {
-		job.PinnedSystemPrompt = pin
-		return
+	seen, known := r.seen[job.JobID]
+	if job.SessionID != "" && known {
+		job.PinnedSystemPrompt = r.pinned[job.JobID]
+		var memory []string
+		for _, m := range job.SharedMemory {
+			if !seen.memory[strings.TrimSpace(m)] {
+				memory = append(memory, m)
+			}
+		}
+		job.SharedMemory = memory
+		var atts []protocol.AttachmentContext
+		for _, a := range job.Attachments {
+			if !seen.attachments[a.ID] {
+				atts = append(atts, a)
+			}
+		}
+		job.Attachments = atts
+	} else {
+		seen = seenContext{memory: map[string]bool{}, attachments: map[string]bool{}}
+		r.seen[job.JobID] = seen
+		r.pinned[job.JobID] = AssembleSystemPrompt(*job)
+		job.PinnedSystemPrompt = r.pinned[job.JobID]
 	}
-	r.pinned[job.JobID] = AssembleSystemPrompt(*job)
-	job.PinnedSystemPrompt = r.pinned[job.JobID]
+	for _, m := range job.SharedMemory {
+		seen.memory[strings.TrimSpace(m)] = true
+	}
+	for _, a := range job.Attachments {
+		seen.attachments[a.ID] = true
+	}
 }
 
 func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, adapter CLIAdapter, workDir string, job protocol.DispatchJobPayload) error {

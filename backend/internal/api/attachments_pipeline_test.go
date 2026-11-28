@@ -129,10 +129,13 @@ func TestGoalSteerTargetsAndDirective(t *testing.T) {
 	}
 
 	d := attachmentDirective([]domain.Attachment{{ShortID: "ab12", FileName: "a.txt", MimeType: "text/plain", StoragePath: "/x/a.txt", ExtractedText: "hello"}})
-	for _, want := range []string{"@a:ab12", "/x/a.txt", "hello"} {
+	for _, want := range []string{"@a:ab12", "/x/a.txt"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("directive missing %q: %s", want, d)
 		}
+	}
+	if strings.Contains(d, "hello") {
+		t.Errorf("directive repeats the extracted text the resumed job already carries: %s", d)
 	}
 }
 

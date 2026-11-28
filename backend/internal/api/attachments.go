@@ -268,19 +268,12 @@ func findParentGoalIDForPod(b *domain.Board, podID string) string {
 	return ""
 }
 
-// attachmentDirective renders attachment references (path + extracted text) for a steering message.
+// attachmentDirective renders attachment references for a steering message. The extracted
+// text is not repeated here: the resumed job already lists linked attachments with it.
 func attachmentDirective(atts []domain.Attachment) string {
 	var parts []string
 	for _, a := range atts {
-		part := fmt.Sprintf("Operator attached file @a:%s (%s, %s, path: %s).", a.ShortID, a.FileName, a.MimeType, a.StoragePath)
-		if a.ExtractedText != "" {
-			ex := a.ExtractedText
-			if len(ex) > 2000 {
-				ex = ex[:2000] + "…"
-			}
-			part += "\nExtracted content:\n" + ex
-		}
-		parts = append(parts, part)
+		parts = append(parts, fmt.Sprintf("Operator attached file @a:%s (%s, %s, path: %s).", a.ShortID, a.FileName, a.MimeType, a.StoragePath))
 	}
 	return strings.Join(parts, "\n\n")
 }
