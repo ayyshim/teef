@@ -11,7 +11,7 @@ import (
 func TestBatchNodesClearsTitleOnlyWhenSent(t *testing.T) {
 	st, h, wsID := newAttachmentServer(t)
 	if _, err := st.MutateBoard(wsID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
-		b.Nodes = append(b.Nodes, domain.CanvasNode{ID: "img-1", Type: "image", Title: "Login page", X: 10, Y: 10, Width: 360, Height: 280})
+		b.Nodes = append(b.Nodes, domain.CanvasNode{ID: "img-1", Type: "media", MediaKind: "image", Title: "Login page", X: 10, Y: 10, Width: 360, Height: 280})
 		return nil
 	}); err != nil {
 		t.Fatal(err)

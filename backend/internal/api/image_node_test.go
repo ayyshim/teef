@@ -30,8 +30,11 @@ func TestOperatorImageNodeLifecycle(t *testing.T) {
 
 	bad := []map[string]any{
 		{"type": "image", "deviceId": dev.ID},                                 // no path
-		{"type": "image", "deviceId": dev.ID, "filePath": "/a/b.svg"},         // not allowlisted
+		{"type": "image", "deviceId": dev.ID, "filePath": "/a/b.svg"},         // image compat path stays image-only
 		{"type": "image", "deviceId": dev.ID, "filePath": "/a/b.txt"},         // not an image
+		{"type": "media", "deviceId": dev.ID},                                 // no path
+		{"type": "media", "deviceId": "nope", "filePath": "/a/b.mp4"},         // unknown device
+		{"type": "media", "deviceId": dev.ID, "filePath": "/a/b.mp4\x00.txt"}, // NUL
 		{"type": "image", "deviceId": "nope", "filePath": "/a/b.png"},         // unknown device
 		{"type": "image", "deviceId": dev.ID, "filePath": "/a/b.png\x00.txt"}, // NUL
 	}
@@ -52,7 +55,7 @@ func TestOperatorImageNodeLifecycle(t *testing.T) {
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 	n := resp.Node
-	if n.Type != "image" || n.DeviceID != dev.ID || n.FilePath != "/shared/Shot.PNG" || n.Title != "login" ||
+	if n.Type != "media" || n.MediaKind != "image" || n.DeviceID != dev.ID || n.FilePath != "/shared/Shot.PNG" || n.Title != "login" ||
 		n.CreatedBy != "operator" || n.X != 80 || n.Y != 90 || n.Width != 360 || n.Height != 280 || n.ZIndex < 11 {
 		t.Fatalf("unexpected node: %+v", n)
 	}

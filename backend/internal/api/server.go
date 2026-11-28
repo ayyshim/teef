@@ -620,12 +620,12 @@ func (s *Server) handleCreateOperatorNode(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
 		return
 	}
-	if body.Type != "sticky" && body.Type != "frame" && body.Type != "memory" && body.Type != "image" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "operators can only create sticky, frame, memory, or image nodes"})
+	if body.Type != "sticky" && body.Type != "frame" && body.Type != "memory" && body.Type != "image" && body.Type != "media" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "operators can only create sticky, frame, memory, media, or image nodes"})
 		return
 	}
-	if body.Type == "image" {
-		if msg := s.validateImageNode(body.DeviceID, body.FilePath); msg != "" {
+	if body.Type == "image" || body.Type == "media" {
+		if msg := s.validateMediaNode(body.DeviceID, body.FilePath, body.Type == "image"); msg != "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 			return
 		}
@@ -647,13 +647,14 @@ func (s *Server) handleCreateOperatorNode(w http.ResponseWriter, r *http.Request
 				PhaseLabel: fmt.Sprintf("%02d", frames+1), Tone: "neutral", CreatedBy: "operator",
 				X: body.X, Y: body.Y, Width: 440, Height: 480, ZIndex: 1,
 			}
-		case "image":
+		case "image", "media":
 			iw, ih := body.Width, body.Height
 			if iw <= 0 || ih <= 0 {
-				iw, ih = domain.ImageNodeWidth, domain.ImageNodeHeight
+				iw, ih = domain.MediaNodeWidth, domain.MediaNodeHeight
 			}
 			created = domain.CanvasNode{
-				ID: uid("image"), Type: "image", Title: strings.TrimSpace(body.Title), CreatedBy: "operator",
+				ID: uid("media"), Type: "media", MediaKind: domain.MediaTypeForPath(body.FilePath).Kind,
+				Title: strings.TrimSpace(body.Title), CreatedBy: "operator",
 				DeviceID: body.DeviceID, FilePath: body.FilePath,
 				X: body.X, Y: body.Y, Width: iw, Height: ih, ZIndex: maxZ + 1,
 			}
@@ -670,7 +671,7 @@ func (s *Server) handleCreateOperatorNode(w http.ResponseWriter, r *http.Request
 			created = domain.CanvasNode{
 				ID: uid("sticky"), Type: "sticky", Color: "butter", Author: "Operator", CreatedBy: "operator",
 				Text: "Double-click to leave a spatial note for your workspace…",
-				X: body.X, Y: body.Y, Width: 220, Height: 132, ZIndex: maxZ + 2,
+				X:    body.X, Y: body.Y, Width: 220, Height: 132, ZIndex: maxZ + 2,
 			}
 		}
 		b.Nodes = append(b.Nodes, created)
@@ -707,7 +708,7 @@ func (s *Server) handleDeleteOperatorNodes(w http.ResponseWriter, r *http.Reques
 		next := make([]domain.CanvasNode, 0, len(b.Nodes))
 		removed := make(map[string]bool)
 		for _, n := range b.Nodes {
-			if del[n.ID] && (n.Type == "sticky" || n.Type == "frame" || n.Type == "memory" || n.Type == "image") {
+			if del[n.ID] && (n.Type == "sticky" || n.Type == "frame" || n.Type == "memory" || n.Type == "image" || n.Type == "media") {
 				removed[n.ID] = true
 				continue
 			}
