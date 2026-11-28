@@ -826,7 +826,7 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 	if len(in.Personas) > 0 {
 		var pNames []string
 		for i, p := range in.Personas {
-			if i >= 24 {
+			if i >= 64 {
 				break
 			}
 			pNames = append(pNames, p.Name)

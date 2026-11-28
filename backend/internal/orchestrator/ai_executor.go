@@ -1036,7 +1036,7 @@ func applyAIAddMember(
 		appendAIMessages(&board, opMsg, replyMsg, opts)
 		return Result{Board: board, ToastTitle: "Create a team first", ToastDetail: "Open Studio → Teams", ToastTone: "warning"}
 	}
-	p := AIAddMemberPlan{Name: "Taylor", Role: "Specialist Engineer", EffortLevel: "high"}
+	p := AIAddMemberPlan{Name: "Taylor", Role: "Specialist Engineer"}
 	if plan != nil {
 		if strings.TrimSpace(plan.Name) != "" {
 			p.Name = strings.TrimSpace(plan.Name)
@@ -1051,18 +1051,6 @@ func applyAIAddMember(
 			p.EffortLevel = strings.TrimSpace(plan.EffortLevel)
 		}
 	}
-	if p.CliRuntime == "" {
-		for _, d := range devices {
-			if d.Status != "offline" && len(d.InstalledClis) > 0 {
-				p.CliRuntime = d.InstalledClis[0]
-				break
-			}
-		}
-		if p.CliRuntime == "" {
-			p.CliRuntime = "Claude Code"
-		}
-	}
-
 	var matchedPersona *domain.PersonaProfile
 	wantP := strings.ToLower(p.PersonaName)
 	wantRole := strings.ToLower(p.Role)
@@ -1079,11 +1067,15 @@ func applyAIAddMember(
 		personaID = matchedPersona.ID
 		fallbackSkills = matchedPersona.RecommendedSkillIDs
 	}
-	matchedSk := matchSkills(p.Role+" "+p.PersonaName, skills, fallbackSkills)
-	skIDs := make([]string, 0, len(matchedSk))
-	for _, sk := range matchedSk {
-		skIDs = append(skIDs, sk.ID)
+	skIDs := personaSkillIDs(matchedPersona, skills)
+	if skIDs == nil {
+		matchedSk := matchSkills(p.Role+" "+p.PersonaName, skills, fallbackSkills)
+		skIDs = make([]string, 0, len(matchedSk))
+		for _, sk := range matchedSk {
+			skIDs = append(skIDs, sk.ID)
+		}
 	}
+	p.CliRuntime, p.Model, p.EffortLevel = personaRuntimeDefaults(matchedPersona, p.CliRuntime, p.Model, p.EffortLevel, devices)
 
 	palette := []string{"#E05A47", "#2563EB", "#0D9488", "#7C3AED", "#16A34A", "#D97706"}
 	monogram := strings.ToUpper(p.Name)

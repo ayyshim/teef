@@ -201,3 +201,13 @@ func TestOrchestratorSendsBrowserWorkToManagedBrowser(t *testing.T) {
 		}
 	}
 }
+
+func TestOrchestratorPromptListsAllPresetPersonas(t *testing.T) {
+	_, user := BuildOrchestratorPrompts(domain.OrchestratorConfig{}, ThinkInput{
+		Board:    store.CreateBlankBoard("Main Workspace", ""),
+		Personas: store.DefaultPersonas(),
+	})
+	if !strings.Contains(user, "Brand Voice Strategist") {
+		t.Fatalf("LIBRARY PERSONAS is missing the last preset persona:\n%s", user)
+	}
+}

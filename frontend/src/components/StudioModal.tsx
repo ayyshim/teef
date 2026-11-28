@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ALL_CLIS, CLI_MODEL_PRESETS, DOMAIN_TAGS, EFFORT_LEVELS } from '../data/ideCatalog';
 import { hubApi } from '../lib/api';
+import { personaRuntimeDefaults } from '../lib/personaDefaults';
 import { MemberAvatar } from './MemberAvatar';
 import {
   AgentTeam,
@@ -82,6 +83,7 @@ const SKILL_CATEGORIES: SkillCategory[] = [
   'Design',
   'Security',
   'Operations',
+  'Content & Marketing',
 ];
 
 function uid(prefix: string) {
@@ -168,6 +170,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const [perInstructions, setPerInstructions] = useState('');
   const [perDefaultEffort, setPerDefaultEffort] = useState<EffortLevel>('high');
   const [perRecSkills, setPerRecSkills] = useState<string[]>([]);
+  const [perDefaultCli, setPerDefaultCli] = useState<RuntimeEngine | ''>('');
+  const [perDefaultModel, setPerDefaultModel] = useState('');
 
   // --- LIBRARY SKILL STATE ---
   const [editingSkillId, setEditingSkillId] = useState<string | 'new' | null>(null);
@@ -241,7 +245,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setSkillAttachSearch('');
     if (!member) {
       const domainPersona = personas.find((p) => p.domain === teamDomain) ?? personas[0];
-      const defaultCli: RuntimeEngine = 'Claude Code';
+      const defaults = personaRuntimeDefaults(domainPersona, devices, 'Claude Code');
+      const defaultCli = defaults.cliRuntime;
       const { models } = getAvailableModels(defaultCli);
       setEditingMemberId('new');
       setMemName('');
@@ -252,9 +257,9 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       setMemCustomNote('');
       setMemSkillIds(domainPersona?.recommendedSkillIds ?? []);
       setMemCli(defaultCli);
-      setMemModel(models[0] ?? '');
+      setMemModel(defaults.model ?? models[0] ?? '');
       setCustomModelMode(false);
-      setMemEffort(domainPersona?.defaultEffort ?? 'high');
+      setMemEffort(defaults.effortLevel ?? 'high');
       setMemAutonomy('ask_risky');
       setMemDeviceId('');
       return;
@@ -339,6 +344,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       setPerInstructions('');
       setPerDefaultEffort('high');
       setPerRecSkills([]);
+      setPerDefaultCli('');
+      setPerDefaultModel('');
       return;
     }
     setEditingPersonaId(p.id);
@@ -349,6 +356,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setPerInstructions(p.instructions);
     setPerDefaultEffort(p.defaultEffort);
     setPerRecSkills(p.recommendedSkillIds);
+    setPerDefaultCli(p.defaultCliRuntime ?? '');
+    setPerDefaultModel(p.defaultModel ?? '');
   };
 
   const handlePersonaSubmit = (e: React.FormEvent) => {
@@ -363,6 +372,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       instructions: perInstructions.trim() || 'Honor Shared Team Memory and ask when uncertain.',
       defaultEffort: perDefaultEffort,
       recommendedSkillIds: perRecSkills,
+      defaultCliRuntime: perDefaultCli || undefined,
+      defaultModel: perDefaultCli ? perDefaultModel || undefined : undefined,
       isPreset: false,
     });
     setEditingPersonaId(null);
@@ -443,6 +454,11 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setDevHost('');
     setPairingOpen(false);
   };
+
+  const skillNames = (p: PersonaProfile) =>
+    p.recommendedSkillIds.flatMap((id) => skills.find((s) => s.id === id)?.name ?? []);
+  const usedBy = (sk: Skill) =>
+    personas.filter((p) => p.recommendedSkillIds.includes(sk.id)).map((p) => p.name);
 
   const libQuery = librarySearch.trim().toLowerCase();
   const visiblePersonas = personas.filter((p) => {
@@ -842,8 +858,12 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             <div className="flex flex-wrap gap-2">
                               {suggested.map((p, idx) => {
                                 const suggestedName = names[(teamMembers.length + idx) % names.length];
-                                const preferredCli: RuntimeEngine =
-                                  p.defaultEffort === 'max' ? 'Claude Code' : 'Gemini CLI';
+                                const defaults = personaRuntimeDefaults(
+                                  p,
+                                  devices,
+                                  p.defaultEffort === 'max' ? 'Claude Code' : 'Gemini CLI'
+                                );
+                                const preferredCli = defaults.cliRuntime;
                                 return (
                                   <button
                                     key={p.id}
@@ -860,7 +880,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                           personaId: p.id,
                                           skillIds: p.recommendedSkillIds,
                                           cliRuntime: preferredCli,
-                                          model: CLI_MODEL_PRESETS[preferredCli][0] || undefined,
+                                          model: defaults.model ?? (CLI_MODEL_PRESETS[preferredCli][0] || undefined),
                                           effortLevel: p.defaultEffort,
                                           autonomy: 'ask_risky',
                                         },
@@ -1065,13 +1085,22 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                                       onClick={() => {
                                         const p = personas.find((x) => x.id === memPersonaId);
                                         if (p) {
+                                          const d = personaRuntimeDefaults(p, devices, memCli);
                                           setMemSkillIds(Array.from(new Set([...memSkillIds, ...p.recommendedSkillIds])));
                                           setMemEffort(p.defaultEffort);
+                                          if (d.cliRuntime !== memCli) {
+                                            setMemModel(d.model ?? getAvailableModels(d.cliRuntime).models[0] ?? '');
+                                            setCustomModelMode(false);
+                                          } else if (d.model) {
+                                            setMemModel(d.model);
+                                            setCustomModelMode(false);
+                                          }
+                                          setMemCli(d.cliRuntime);
                                         }
                                       }}
                                       className="text-[11px] text-[#E05A47] hover:underline cursor-pointer"
                                     >
-                                      Apply recommended skills &amp; effort
+                                      Apply persona defaults
                                     </button>
                                     <button
                                       type="button"
@@ -1522,8 +1551,8 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
                   <div className="flex flex-wrap items-center gap-1 text-xs">
                     {(librarySubTab === 'personas'
-                      ? ['All', 'Engineering', 'Product', 'Legal', 'Film & Media', 'Research']
-                      : ['All', 'Engineering', 'Design', 'Security', 'Operations', 'Writing', 'Legal', 'Film & Media', 'Research']
+                      ? ['All', ...DOMAIN_TAGS]
+                      : ['All', ...SKILL_CATEGORIES]
                     ).map((cat) => (
                       <button
                         key={cat}
@@ -1627,6 +1656,38 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                           ))}
                         </select>
                       </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <select
+                          value={perDefaultCli}
+                          onChange={(e) => {
+                            setPerDefaultCli(e.target.value as RuntimeEngine | '');
+                            setPerDefaultModel('');
+                          }}
+                          aria-label="Default CLI"
+                          className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none"
+                        >
+                          <option value="">Default CLI: No default</option>
+                          {ALL_CLIS.map((c) => (
+                            <option key={c} value={c}>
+                              Default CLI: {c}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={perDefaultModel}
+                          onChange={(e) => setPerDefaultModel(e.target.value)}
+                          disabled={!perDefaultCli}
+                          aria-label="Default model"
+                          className="text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] outline-none disabled:opacity-50"
+                        >
+                          <option value="">Default model: No default</option>
+                          {(perDefaultCli ? CLI_MODEL_PRESETS[perDefaultCli] : []).map((m) => (
+                            <option key={m} value={m}>
+                              Default model: {m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <textarea
                         rows={2}
                         value={perInstructions}
@@ -1663,6 +1724,13 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                               </div>
                             </div>
                             <span className="font-mono text-[11px] text-[#5B6270] dark:text-[#94A0B8] uppercase">
+                              {p.defaultCliRuntime && (
+                                <>
+                                  {p.defaultCliRuntime}
+                                  {p.defaultModel && ` · ${p.defaultModel}`}
+                                  {' · '}
+                                </>
+                              )}
                               {p.defaultEffort} effort
                             </span>
                           </div>
@@ -1672,6 +1740,11 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                           <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] mt-2">
                             Tone: {p.tone}
                           </div>
+                          {skillNames(p).length > 0 && (
+                            <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] mt-1">
+                              Skills: {skillNames(p).join(', ')}
+                            </div>
+                          )}
                         </div>
 
                         <div className="pt-2.5 border-t border-[#ECEAE3] dark:border-[#232A38] flex items-center justify-between text-xs">
@@ -1814,6 +1887,11 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                           <p className="text-xs text-[#2D3340] dark:text-[#CBD5E1] mt-2">
                             {sk.description}
                           </p>
+                          {usedBy(sk).length > 0 && (
+                            <div className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] mt-2">
+                              Used by: {usedBy(sk).join(', ')}
+                            </div>
+                          )}
                           <ul className="mt-2 space-y-0.5 text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
                             {sk.checklistSteps.slice(0, 3).map((step, idx) => (
                               <li key={idx} className="truncate">

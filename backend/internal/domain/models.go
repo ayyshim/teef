@@ -89,6 +89,8 @@ type PersonaProfile struct {
 	RecommendedSkillIDs []string `json:"recommendedSkillIds"`
 	DefaultEffort       string   `json:"defaultEffort"`
 	IsPreset            bool     `json:"isPreset,omitempty"`
+	DefaultCliRuntime   string   `json:"defaultCliRuntime,omitempty"` // e.g. "Claude Code"; empty = no preference
+	DefaultModel        string   `json:"defaultModel,omitempty"`      // model alias for DefaultCliRuntime only
 }
 
 type TeamMember struct {

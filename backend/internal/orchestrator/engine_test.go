@@ -218,3 +218,135 @@ func TestDevicePathMentionRoutingAndPrompt(t *testing.T) {
 		t.Fatalf("expected pod prompt to include referenced file path, got %q", pod.Summary)
 	}
 }
+
+// addMemberFixture is a board whose active team has the given domain, with the full preset library.
+func addMemberFixture(domainName string) (domain.Board, []domain.AgentTeam, domain.AgentTeam) {
+	board := store.DefaultBoards()[0]
+	team := domain.AgentTeam{
+		ID: "team-fixture", Name: "Fixture Team", Domain: domainName,
+		AllowedWorkspaceIDs: []string{board.ID},
+	}
+	board.ActiveTeamID = team.ID
+	return board, []domain.AgentTeam{team}, team
+}
+
+func newestMember(t *testing.T, teams []domain.AgentTeam) domain.TeamMember {
+	t.Helper()
+	if len(teams) != 1 || len(teams[0].Members) == 0 {
+		t.Fatalf("expected a new member on the team, got %+v", teams)
+	}
+	return teams[0].Members[len(teams[0].Members)-1]
+}
+
+func onlineDevice(clis ...string) []domain.ClientDevice {
+	return []domain.ClientDevice{{ID: "dev-1", Name: "Dev", Status: "online", InstalledClis: clis}}
+}
+
+func chatAdd(t *testing.T, domainName, cmd string, devices []domain.ClientDevice) domain.TeamMember {
+	t.Helper()
+	board, teams, _ := addMemberFixture(domainName)
+	res := ProcessMessage(board, cmd, teams, store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	return newestMember(t, res.UpdatedTeams)
+}
+
+func TestChatAddMemberTokensMatchWordStarts(t *testing.T) {
+	cases := []struct{ domain, cmd, want string }{
+		{"Legal", "Add team member named Maya as research assistant", "persona-socratic-legal"},
+		{"Content & Marketing", "Add team member named Kai as copywriter", "persona-marketing-copywriter"},
+		{"Content & Marketing", "Add team member named Noa as blog writer", "persona-blog-writer-editor"},
+		{"Engineering", "Add team member named Bo as go developer", "persona-go-backend"},
+		{"Engineering", "Add team member named Zed as QA engineer", "persona-ts-backend"},
+	}
+	for _, c := range cases {
+		m := chatAdd(t, c.domain, c.cmd, nil)
+		if m.PersonaID != c.want {
+			t.Errorf("%s: %q got persona %q, want %q", c.domain, c.cmd, m.PersonaID, c.want)
+		}
+	}
+}
+
+func TestTokenInWords(t *testing.T) {
+	words := []string{"add", "research", "engineers"}
+	for tok, want := range map[string]bool{
+		"ad": false, "add": true, "search": false, "research": true,
+		"engineer": true, "engine": true, "go": false, "rese": true,
+	} {
+		if got := tokenInWords(tok, words); got != want {
+			t.Errorf("tokenInWords(%q) = %v, want %v", tok, got, want)
+		}
+	}
+}
+
+func adScriptSkillIDs(t *testing.T) []string {
+	t.Helper()
+	for _, p := range store.DefaultPersonas() {
+		if p.ID == "persona-ad-script-writer" {
+			return p.RecommendedSkillIDs
+		}
+	}
+	t.Fatal("persona-ad-script-writer missing")
+	return nil
+}
+
+func assertAdScriptWriter(t *testing.T, label string, m domain.TeamMember) {
+	t.Helper()
+	if m.PersonaID != "persona-ad-script-writer" {
+		t.Errorf("%s: persona %q", label, m.PersonaID)
+	}
+	want := adScriptSkillIDs(t)
+	if strings.Join(m.SkillIDs, ",") != strings.Join(want, ",") {
+		t.Errorf("%s: skills %v, want %v", label, m.SkillIDs, want)
+	}
+	if m.CliRuntime != "Claude Code" || m.Model != "opus" || m.EffortLevel != "high" {
+		t.Errorf("%s: cli/model/effort = %q/%q/%q", label, m.CliRuntime, m.Model, m.EffortLevel)
+	}
+}
+
+func TestAddMemberUsesPersonaSkillsAndDefaults(t *testing.T) {
+	devices := onlineDevice("Claude Code")
+	chat := chatAdd(t, "Content & Marketing", "Add team member named Lena as Ad Script Writer", devices)
+	assertAdScriptWriter(t, "chat", chat)
+
+	board, teams, team := addMemberFixture("Content & Marketing")
+	plan := &AIAddMemberPlan{Name: "Lena", Role: "Ad Script Writer", PersonaName: "Ad Script Writer"}
+	res := applyAIAddMember(board, domain.ChatMessage{}, domain.ChatMessage{}, plan, &team, teams,
+		store.DefaultPersonas(), store.DefaultSkills(), devices, Options{})
+	assertAdScriptWriter(t, "ai", newestMember(t, res.UpdatedTeams))
+}
+
+func TestAddMemberExplicitValuesWin(t *testing.T) {
+	board, teams, team := addMemberFixture("Content & Marketing")
+	plan := &AIAddMemberPlan{Name: "Lena", Role: "Ad Script Writer", PersonaName: "Ad Script Writer", CliRuntime: "Codex CLI", EffortLevel: "low"}
+	res := applyAIAddMember(board, domain.ChatMessage{}, domain.ChatMessage{}, plan, &team, teams,
+		store.DefaultPersonas(), store.DefaultSkills(), onlineDevice("Claude Code", "Codex CLI"), Options{})
+	m := newestMember(t, res.UpdatedTeams)
+	if m.CliRuntime != "Codex CLI" || m.EffortLevel != "low" || m.Model != "" {
+		t.Fatalf("cli/model/effort = %q/%q/%q, want Codex CLI//low", m.CliRuntime, m.Model, m.EffortLevel)
+	}
+}
+
+func TestPersonaDefaultCLIFallsBackWhenNotInstalled(t *testing.T) {
+	const cmd = "Add team member named Lena as Ad Script Writer"
+	m := chatAdd(t, "Content & Marketing", cmd, onlineDevice("Gemini CLI"))
+	if m.CliRuntime != "Gemini CLI" || m.Model != "" || m.EffortLevel != "high" {
+		t.Fatalf("online Gemini only: cli/model/effort = %q/%q/%q", m.CliRuntime, m.Model, m.EffortLevel)
+	}
+	m = chatAdd(t, "Content & Marketing", cmd, nil)
+	if m.CliRuntime != "Claude Code" || m.Model != "opus" {
+		t.Fatalf("no devices: cli/model = %q/%q", m.CliRuntime, m.Model)
+	}
+}
+
+func TestPersonaSkillIDsSkipsDisabledAndUnknown(t *testing.T) {
+	skills := []domain.Skill{{ID: "a", Enabled: true}, {ID: "b"}}
+	p := &domain.PersonaProfile{RecommendedSkillIDs: []string{"b", "missing", "a"}}
+	if got := personaSkillIDs(p, skills); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("got %v, want [a]", got)
+	}
+	if got := personaSkillIDs(&domain.PersonaProfile{RecommendedSkillIDs: []string{"b"}}, skills); got != nil {
+		t.Fatalf("got %v, want nil", got)
+	}
+	if got := personaSkillIDs(nil, skills); got != nil {
+		t.Fatalf("got %v, want nil", got)
+	}
+}

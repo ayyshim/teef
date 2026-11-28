@@ -30,6 +30,8 @@ type persistedState struct {
 	DeviceTokens  map[string]string                    `json:"deviceTokens"` // tokenHash -> deviceID
 	Settings      domain.HubSettings                   `json:"settings"`
 	Snapshot      domain.WorkspaceSnapshot             `json:"snapshot"`
+	// PresetVersion is the preset set the snapshot has been backfilled to (see backfillPresets).
+	PresetVersion int `json:"presetVersion,omitempty"`
 }
 
 // Persistence handles durable saving/loading of Hub state (file or PostgreSQL).
@@ -48,6 +50,7 @@ type Store struct {
 	deviceTokens  map[string]string // tokenHash -> deviceID
 	settings      domain.HubSettings
 	snapshot      domain.WorkspaceSnapshot
+	presetVersion int
 	persist       Persistence
 }
 
@@ -116,6 +119,11 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			if loaded.Settings.InstanceTitle != "" || loaded.Settings.Initialized {
 				s.settings = loaded.Settings
 			}
+			addedPresets := 0
+			if loaded.PresetVersion < PresetVersion {
+				addedPresets = backfillPresets(&loaded.Snapshot, loaded.PresetVersion)
+			}
+			s.presetVersion = max(loaded.PresetVersion, PresetVersion)
 			backfilledShortIDs := loaded.Snapshot.BackfillShortIDs()
 			loaded.Snapshot.Normalize()
 			migratedTeams := migrateTeamsToAllowedWorkspaces(&loaded.Snapshot)
@@ -133,7 +141,7 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				}
 			}
 			s.snapshot = loaded.Snapshot
-			if migratedTeams > 0 || backfilledShortIDs > 0 || migratedMedia > 0 {
+			if migratedTeams > 0 || backfilledShortIDs > 0 || migratedMedia > 0 || loaded.PresetVersion < PresetVersion {
 				if err := s.flushLocked(); err != nil {
 					log.Printf("[store] warning: failed to save migrated workspace state: %v", err)
 				}
@@ -145,6 +153,9 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				}
 				if backfilledShortIDs > 0 {
 					log.Printf("[store] backfilled %d short IDs", backfilledShortIDs)
+				}
+				if addedPresets > 0 {
+					log.Printf("[store] added %d preset personas/skills (preset version %d)", addedPresets, PresetVersion)
 				}
 			}
 			return s, nil
@@ -174,6 +185,7 @@ func ensureTeamAvatars(teams []domain.AgentTeam) {
 }
 
 func (s *Store) seedDefaults(simMode bool) {
+	s.presetVersion = PresetVersion
 	if simMode {
 		s.snapshot = domain.WorkspaceSnapshot{
 			Boards:   DefaultBoards(),
@@ -221,6 +233,7 @@ func (s *Store) flushLocked() error {
 		DeviceTokens:  s.deviceTokens,
 		Settings:      s.settings,
 		Snapshot:      s.snapshot,
+		PresetVersion: s.presetVersion,
 	}
 	return s.persist.Save(context.Background(), st)
 }

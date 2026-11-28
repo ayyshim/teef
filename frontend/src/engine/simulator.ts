@@ -22,6 +22,7 @@ import {
   TeamMember,
   TerminalLine,
 } from '../types/board';
+import { personaRuntimeDefaults } from '../lib/personaDefaults';
 
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
@@ -1060,7 +1061,7 @@ export function computeContextAwareSuggestions(
       const onlineClis = devices
         .filter((d) => d.status !== 'offline')
         .flatMap((d) => d.installedClis);
-      const preferredCli: RuntimeEngine =
+      const effortCli: RuntimeEngine =
         p.defaultEffort === 'max'
           ? onlineClis.includes('Claude Code')
             ? 'Claude Code'
@@ -1068,6 +1069,7 @@ export function computeContextAwareSuggestions(
           : onlineClis.includes('Gemini CLI')
             ? 'Gemini CLI'
             : onlineClis[0] ?? 'Claude Code';
+      const preferredCli = personaRuntimeDefaults(p, devices, effortCli).cliRuntime;
 
       return {
         score,
@@ -1567,18 +1569,28 @@ export function processOrchestratorMessage(
       ? nameMatch[1].charAt(0).toUpperCase() + nameMatch[1].slice(1)
       : 'Taylor';
     const newRole = roleMatch?.[1]?.trim() || 'Specialist Contributor';
-    const cli = parseCliFromText(lower) ?? 'Gemini CLI';
-    const effort = parseEffortFromText(lower) ?? 'high';
+    const namedCli = parseCliFromText(lower);
     const matchedPersona =
       personas.find((p) => lower.includes(p.name.toLowerCase())) ??
       personas.find((p) => p.archetype && lower.includes(p.archetype.toLowerCase())) ??
       personas.find((p) => p.domain === activeTeam?.domain) ??
       personas[0];
-    const matchedSkills = matchSkillsForText(
-      `${newRole} ${text}`,
-      skills,
-      matchedPersona?.recommendedSkillIds ?? []
+    const defaults = personaRuntimeDefaults(matchedPersona, devices, 'Gemini CLI');
+    const cli = namedCli ?? defaults.cliRuntime;
+    const model = namedCli
+      ? matchedPersona?.defaultCliRuntime === namedCli
+        ? matchedPersona.defaultModel
+        : undefined
+      : defaults.model;
+    const effort = parseEffortFromText(lower) ?? defaults.effortLevel ?? 'high';
+    // A matched persona's own skills come first, in persona order.
+    const personaSkills = (matchedPersona?.recommendedSkillIds ?? []).flatMap((id) =>
+      skills.filter((s) => s.id === id && s.enabled)
     );
+    const matchedSkills =
+      personaSkills.length > 0
+        ? personaSkills
+        : matchSkillsForText(`${newRole} ${text}`, skills, matchedPersona?.recommendedSkillIds ?? []);
     const palette = ['#E05A47', '#2563EB', '#0D9488', '#7C3AED', '#16A34A', '#D97706'];
     const newMember: TeamMember = {
       id: uid('mem'),
@@ -1589,6 +1601,7 @@ export function processOrchestratorMessage(
       personaId: matchedPersona?.id,
       skillIds: matchedSkills.map((s) => s.id),
       cliRuntime: cli,
+      model: model || undefined,
       effortLevel: effort,
       autonomy: 'ask_risky',
     };
