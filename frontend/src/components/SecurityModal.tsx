@@ -67,6 +67,7 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
   const [instanceTitle, setInstanceTitle] = useState('Teef');
   const [publicUrl, setPublicUrl] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
+  const [allowedDomainsText, setAllowedDomainsText] = useState('');
   const [email, setEmail] = useState<EmailConfigInput>({
     provider: 'none',
     fromEmail: '',
@@ -116,6 +117,7 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
         setInstanceTitle(s.instanceTitle || 'Teef');
         setPublicUrl(s.publicUrl || window.location.origin);
         setAdminEmail(s.adminEmail || authStatus.user?.email || '');
+        setAllowedDomainsText((s.allowedEmailDomains ?? []).join(', '));
         setEmail({
           provider: s.email.provider || 'none',
           fromEmail: s.email.fromEmail || '',
@@ -222,11 +224,16 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
         instanceTitle,
         publicUrl,
         adminEmail,
+        // Only send once settings loaded, so a failed load never clears the list.
+        ...(loadedSettings
+          ? { allowedEmailDomains: allowedDomainsText.split(/[\s,]+/).filter(Boolean) }
+          : {}),
         email,
         discord,
         orchestrator: orchestratorCfg,
       });
       setLoadedSettings(updated);
+      setAllowedDomainsText((updated.allowedEmailDomains ?? []).join(', '));
       setOrchestratorCfg((prev) => ({ ...prev, apiKey: '', clearApiKey: false }));
       setNotice('Hub settings saved.');
       onAuthChanged();
@@ -867,6 +874,27 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
                     )}
                   </div>
                 )}
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#10141D] border border-[#E5E2D9] dark:border-[#232A38] space-y-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#14171F] dark:text-[#F1F4F9]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#E05A47]" />
+                  <span>Allowed Domains</span>
+                </div>
+                <input
+                  type="text"
+                  value={allowedDomainsText}
+                  onChange={(e) => setAllowedDomainsText(e.target.value)}
+                  placeholder="acme.com, partner.io"
+                  aria-label="Allowed domains"
+                  aria-describedby="allowed-domains-help"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={`${inputCls} font-mono`}
+                />
+                <p id="allowed-domains-help" className="text-[11px] text-[#5B6270] dark:text-[#94A0B8] leading-relaxed">
+                  Only emails at these domains can create an account. Existing accounts can still sign in. Leave empty to allow any email.
+                </p>
               </div>
 
               <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#10141D] border border-[#E5E2D9] dark:border-[#232A38] space-y-3">

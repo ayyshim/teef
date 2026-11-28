@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayyshim/teef/backend/internal/auth"
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/notify"
 	"github.com/ayyshim/teef/backend/internal/orchestrator"
@@ -20,6 +21,8 @@ type setupPayload struct {
 	Email         domain.EmailConfig         `json:"email"`
 	Discord       domain.DiscordConfig       `json:"discord"`
 	Orchestrator  *domain.OrchestratorConfig `json:"orchestrator,omitempty"`
+	// AllowedEmailDomains: nil keeps the current list, an array replaces it, [] clears it.
+	AllowedEmailDomains *[]string `json:"allowedEmailDomains,omitempty"`
 }
 
 func (s *Server) handleSetupStatus(w http.ResponseWriter, _ *http.Request) {
@@ -102,6 +105,15 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid settings payload"})
 		return
 	}
+	var allowedDomains []string
+	if body.AllowedEmailDomains != nil {
+		var err error
+		allowedDomains, err = auth.NormalizeEmailDomains(*body.AllowedEmailDomains)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	updated := s.store.UpdateSettings(func(cur *domain.HubSettings) {
 		if t := strings.TrimSpace(body.InstanceTitle); t != "" {
 			cur.InstanceTitle = t
@@ -111,6 +123,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if e := strings.TrimSpace(body.AdminEmail); e != "" {
 			cur.AdminEmail = strings.ToLower(e)
+		}
+		if body.AllowedEmailDomains != nil {
+			cur.AllowedEmailDomains = allowedDomains
 		}
 		if body.Email.Provider != "" {
 			cur.Email.Provider = body.Email.Provider

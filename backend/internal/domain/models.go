@@ -506,13 +506,15 @@ type OrchestratorConfig struct {
 }
 
 type HubSettings struct {
-	Initialized   bool               `json:"initialized"`
-	InstanceTitle string             `json:"instanceTitle"`
-	PublicURL     string             `json:"publicUrl"`
-	AdminEmail    string             `json:"adminEmail"`
-	Email         EmailConfig        `json:"email"`
-	Discord       DiscordConfig      `json:"discord"`
-	Orchestrator  OrchestratorConfig `json:"orchestrator"`
+	Initialized   bool   `json:"initialized"`
+	InstanceTitle string `json:"instanceTitle"`
+	PublicURL     string `json:"publicUrl"`
+	AdminEmail    string `json:"adminEmail"`
+	// AllowedEmailDomains limits who can create an account via magic link. Stored normalized; empty allows any email.
+	AllowedEmailDomains []string           `json:"allowedEmailDomains,omitempty"`
+	Email               EmailConfig        `json:"email"`
+	Discord             DiscordConfig      `json:"discord"`
+	Orchestrator        OrchestratorConfig `json:"orchestrator"`
 }
 
 // MaskedCopy strips raw credentials before returning HubSettings to the browser.
@@ -561,13 +563,16 @@ func (h HubSettings) MaskedCopy() map[string]any {
 		"effortLevel":        orchEffort,
 		"customSystemPrompt": h.Orchestrator.CustomSystemPrompt,
 	}
+	allowed := make([]string, len(h.AllowedEmailDomains)) // never nil, so JSON is [] not null
+	copy(allowed, h.AllowedEmailDomains)
 	return map[string]any{
-		"initialized":   h.Initialized,
-		"instanceTitle": h.InstanceTitle,
-		"publicUrl":     h.PublicURL,
-		"adminEmail":    h.AdminEmail,
-		"email":         emailOut,
-		"discord":       discordOut,
-		"orchestrator":  orchOut,
+		"initialized":         h.Initialized,
+		"instanceTitle":       h.InstanceTitle,
+		"publicUrl":           h.PublicURL,
+		"adminEmail":          h.AdminEmail,
+		"allowedEmailDomains": allowed,
+		"email":               emailOut,
+		"discord":             discordOut,
+		"orchestrator":        orchOut,
 	}
 }

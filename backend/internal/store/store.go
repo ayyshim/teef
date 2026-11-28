@@ -20,6 +20,9 @@ import (
 var (
 	ErrNotFound = errors.New("not found")
 	ErrExpired  = errors.New("token expired or already used")
+
+	// ErrDomainNotAllowed means the email has no account and its domain is not in the allowed list.
+	ErrDomainNotAllowed = errors.New("this email domain is not allowed to sign up")
 )
 
 type persistedState struct {
@@ -331,12 +334,32 @@ func cloneBoard(in domain.Board) domain.Board {
 
 // --- Auth: Magic Link, Sessions & TOTP ---
 
+// userByEmailLocked finds a user by email (case-insensitive). Caller must hold s.mu.
+func (s *Store) userByEmailLocked(email string) (domain.User, bool) {
+	for _, u := range s.users {
+		if strings.EqualFold(u.Email, email) {
+			return u, true
+		}
+	}
+	return domain.User{}, false
+}
+
+// CreateMagicLink issues a sign-in link. Emails without an account are rejected with
+// ErrDomainNotAllowed when the allowed-domains list is set and does not include their domain.
 func (s *Store) CreateMagicLink(email, displayName string, ttl time.Duration) (string, domain.MagicLink, error) {
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.userByEmailLocked(normEmail); !exists && !auth.EmailDomainAllowed(normEmail, s.settings.AllowedEmailDomains) {
+		return "", domain.MagicLink{}, ErrDomainNotAllowed
+	}
+
 	rawToken, err := auth.GenerateToken(32)
 	if err != nil {
 		return "", domain.MagicLink{}, err
 	}
-	normEmail := strings.ToLower(strings.TrimSpace(email))
 	if displayName == "" {
 		displayName = strings.Split(normEmail, "@")[0]
 	}
@@ -347,11 +370,8 @@ func (s *Store) CreateMagicLink(email, displayName string, ttl time.Duration) (s
 		ExpiresAt:   time.Now().UTC().Add(ttl),
 		CreatedAt:   time.Now().UTC(),
 	}
-
-	s.mu.Lock()
 	s.magicLinks[ml.TokenHash] = ml
 	_ = s.flushLocked()
-	s.mu.Unlock()
 	return rawToken, ml, nil
 }
 
@@ -369,16 +389,13 @@ func (s *Store) ConsumeMagicLink(rawToken string) (domain.User, string, domain.U
 	ml.ConsumedAt = &now
 	s.magicLinks[hash] = ml
 
-	var user domain.User
-	found := false
-	for _, u := range s.users {
-		if strings.EqualFold(u.Email, ml.Email) {
-			user = u
-			found = true
-			break
-		}
-	}
+	user, found := s.userByEmailLocked(ml.Email)
 	if !found {
+		// The list may have changed since the link was issued; links are single-use, so it stays consumed.
+		if !auth.EmailDomainAllowed(ml.Email, s.settings.AllowedEmailDomains) {
+			_ = s.flushLocked()
+			return domain.User{}, "", domain.UserSession{}, ErrDomainNotAllowed
+		}
 		user = domain.User{
 			ID:          uuid.NewString(),
 			Email:       ml.Email,
