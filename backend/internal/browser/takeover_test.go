@@ -3,6 +3,8 @@ package browser
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -134,5 +136,41 @@ func TestTakeoverWaitAgentContextCancel(t *testing.T) {
 	defer cancel()
 	if err := tk.WaitAgent(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Racing transitions must not leave a listener on a stale state.
+func TestTakeoverNotifyEndsOnCurrentState(t *testing.T) {
+	var mu sync.Mutex
+	var last string
+	var calls atomic.Int32
+	stalled, release := make(chan struct{}), make(chan struct{})
+	tk := newTakeover(func(state, _ string) {
+		if calls.Add(1) == 1 { // hold the first callback
+			close(stalled)
+			<-release
+		}
+		mu.Lock()
+		last = state
+		mu.Unlock()
+	})
+
+	helpDone := make(chan struct{})
+	go func() { _ = tk.RequestHelp("login"); close(helpDone) }()
+	<-stalled
+	takeDone := make(chan struct{})
+	go func() { _ = tk.Takeover(); close(takeDone) }()
+	select { // give the takeover callback a chance to run first
+	case <-takeDone:
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-helpDone
+	<-takeDone
+
+	mu.Lock()
+	defer mu.Unlock()
+	if st := tk.State(); st != protocol.BrowserStateOperator || last != st {
+		t.Fatalf("listener ended on %s, state is %s", last, st)
 	}
 }

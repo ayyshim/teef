@@ -26,6 +26,7 @@ type takeover struct {
 	state    string
 	reason   string
 	changed  chan struct{} // closed and replaced on every transition
+	notifyMu sync.Mutex    // serializes onChange
 	onChange func(state, reason string)
 }
 
@@ -54,10 +55,19 @@ func (t *takeover) set(state, reason string) func() {
 	t.state, t.reason = state, reason
 	close(t.changed)
 	t.changed = make(chan struct{})
+	return t.notify
+}
+
+// notify reports the current state rather than the one just set, so when
+// transitions race the last callback always carries the final state.
+// onChange must not trigger transitions.
+func (t *takeover) notify() {
 	if t.onChange == nil {
-		return func() {}
+		return
 	}
-	return func() { t.onChange(state, reason) }
+	t.notifyMu.Lock()
+	defer t.notifyMu.Unlock()
+	t.onChange(t.Snapshot())
 }
 
 // RequestHelp moves agent -> awaiting_operator with a human-readable reason.
