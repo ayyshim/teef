@@ -17,6 +17,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 
 	"github.com/ayyshim/teef/backend/internal/protocol"
@@ -48,7 +49,9 @@ type Driver interface {
 	SetViewport(ctx context.Context, width, height int) error
 	Eval(ctx context.Context, script string) (json.RawMessage, error)
 	Input(ctx context.Context, ev protocol.BrowserInput) error
-	StartScreencast(onFrame func(protocol.BrowserFramePayload)) error
+	// StartScreencast streams the active tab. onTabChange runs after a popup opens or closes
+	// and the active tab changed, so the session can report the new page.
+	StartScreencast(onFrame func(protocol.BrowserFramePayload), onTabChange func()) error
 	StopScreencast() error
 	// Alive reports whether the underlying browser process is still usable.
 	Alive() bool
@@ -58,7 +61,10 @@ type Driver interface {
 // DriverFactory starts a fresh browser for a session.
 type DriverFactory func(ctx context.Context, sessionID string) (Driver, error)
 
-var errBrowserGone = errors.New("browser process exited")
+var (
+	errBrowserGone = errors.New("browser process exited")
+	errTabClosed   = errors.New("the popup closed; tools are back on the previous page")
+)
 
 // validateURL only lets the agent open web pages (no file:, chrome:, javascript: ...).
 func validateURL(raw string) (string, error) {
@@ -83,9 +89,41 @@ type chromeDriver struct {
 	profileDir  string
 	dead        atomic.Bool
 
-	castMu     sync.Mutex
-	castCancel context.CancelFunc
-	seq        atomic.Int64
+	// tabs is the stack of live pages, root first. The last one is active: agent tools,
+	// takeover input and the live view follow it, like a normal browser follows a new tab.
+	tabMu   sync.Mutex
+	tabs    []*tab
+	adopted map[target.ID]bool
+
+	castMu      sync.Mutex
+	castCancel  context.CancelFunc
+	castTab     *tab
+	onFrame     func(protocol.BrowserFramePayload)
+	onTabChange func()
+	seq         atomic.Int64
+}
+
+// tab is one page of the browser. Its context is a child of the root tab's context.
+type tab struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	detached <-chan struct{} // nil for the root tab
+}
+
+// closed reports whether a popup tab is gone. The root tab never counts: its death is the
+// browser's death.
+func (t *tab) closed() bool {
+	if t.detached == nil {
+		return false
+	}
+	select {
+	case <-t.detached:
+		return true
+	case <-t.ctx.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // NewChromeDriver launches headless-shell at execPath with an isolated profile dir.
@@ -104,7 +142,8 @@ func NewChromeDriver(ctx context.Context, execPath, profileDir string) (Driver, 
 	}
 	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
 	tabCtx, tabCancel := chromedp.NewContext(allocCtx)
-	d := &chromeDriver{allocCancel: allocCancel, tabCtx: tabCtx, tabCancel: tabCancel, profileDir: profileDir}
+	d := &chromeDriver{allocCancel: allocCancel, tabCtx: tabCtx, tabCancel: tabCancel, profileDir: profileDir,
+		tabs: []*tab{{ctx: tabCtx, cancel: tabCancel}}, adopted: make(map[target.ID]bool)}
 
 	// The first call launches the browser and must not carry a timeout (it would bound the
 	// browser's lifetime), so bound the start separately and cancel the tab if it overruns.
@@ -120,6 +159,10 @@ func NewChromeDriver(ctx context.Context, execPath, profileDir string) (Driver, 
 		d.Close()
 		return nil, fmt.Errorf("start chromium: %w", err)
 	}
+	if err := d.watchPopups(); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("watch popups: %w", err)
+	}
 	return d, nil
 }
 
@@ -132,16 +175,26 @@ func (d *chromeDriver) Close() {
 	_ = os.RemoveAll(d.profileDir)
 }
 
-// opContext bounds one operation by opTimeout and the caller's ctx.
-func (d *chromeDriver) opContext(ctx context.Context) (context.Context, func()) {
-	opCtx, cancel := context.WithTimeout(d.tabCtx, opTimeout)
-	stop := context.AfterFunc(ctx, cancel)
-	return opCtx, func() { stop(); cancel() }
+// active returns the newest live tab. Read it once per operation.
+func (d *chromeDriver) active() *tab {
+	d.tabMu.Lock()
+	defer d.tabMu.Unlock()
+	return d.tabs[len(d.tabs)-1]
 }
 
-// classify maps a failed operation to errBrowserGone when the browser died, and to the
-// caller's error when the caller gave up.
-func (d *chromeDriver) classify(ctx context.Context, err error) error {
+// opContext bounds one operation on the active tab by opTimeout and the caller's ctx.
+func (d *chromeDriver) opContext(ctx context.Context) (context.Context, *tab, func()) {
+	t := d.active()
+	opCtx, cancel := context.WithTimeout(t.ctx, opTimeout)
+	stop := context.AfterFunc(ctx, cancel)
+	return opCtx, t, func() { stop(); cancel() }
+}
+
+// classify maps a failed operation on tab t to errBrowserGone when the browser died, to
+// errTabClosed when only that popup went away, and to the caller's error when the caller
+// gave up. Liveness is the root tab's alone: a popup closing must never look like a crash,
+// or the browser would restart and lose the profile's cookies.
+func (d *chromeDriver) classify(ctx context.Context, t *tab, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -149,6 +202,9 @@ func (d *chromeDriver) classify(ctx context.Context, err error) error {
 	if errors.As(err, &exitErr) || d.tabCtx.Err() != nil {
 		d.dead.Store(true)
 		return errBrowserGone
+	}
+	if t != nil && t.closed() {
+		return errTabClosed
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -161,11 +217,11 @@ func runValue[T any](d *chromeDriver, ctx context.Context, a chromedp.Action[T])
 	if !d.Alive() {
 		return zero, errBrowserGone
 	}
-	opCtx, done := d.opContext(ctx)
+	opCtx, t, done := d.opContext(ctx)
 	defer done()
 	v, err := chromedp.Run(opCtx, a)
 	if err != nil {
-		return zero, d.classify(ctx, err)
+		return zero, d.classify(ctx, t, err)
 	}
 	return v, nil
 }
@@ -174,9 +230,14 @@ func (d *chromeDriver) do(ctx context.Context, steps ...chromedp.Action[chromedp
 	if !d.Alive() {
 		return errBrowserGone
 	}
-	opCtx, done := d.opContext(ctx)
+	opCtx, t, done := d.opContext(ctx)
 	defer done()
-	return d.classify(ctx, chromedp.Do(opCtx, steps...))
+	err := d.classify(ctx, t, chromedp.Do(opCtx, steps...))
+	if errors.Is(err, errTabClosed) {
+		// An action that makes its popup close itself (Approve, then window.close()) worked.
+		return nil
+	}
+	return err
 }
 
 func (d *chromeDriver) Navigate(ctx context.Context, rawURL string) (Page, error) {
@@ -191,12 +252,18 @@ func (d *chromeDriver) Navigate(ctx context.Context, rawURL string) (Page, error
 }
 
 func (d *chromeDriver) Page(ctx context.Context) (Page, error) {
-	loc, err := runValue(d, ctx, chromedp.Location())
-	if err != nil {
-		return Page{}, err
+	if !d.Alive() {
+		return Page{}, errBrowserGone
 	}
-	title, err := runValue(d, ctx, chromedp.Title())
-	return Page{URL: loc, Title: title}, err
+	// One tab for both reads, so the URL and title never come from different pages.
+	opCtx, t, done := d.opContext(ctx)
+	defer done()
+	loc, err := chromedp.Run(opCtx, chromedp.Location())
+	if err != nil {
+		return Page{}, d.classify(ctx, t, err)
+	}
+	title, err := chromedp.Run(opCtx, chromedp.Title())
+	return Page{URL: loc, Title: title}, d.classify(ctx, t, err)
 }
 
 func (d *chromeDriver) Click(ctx context.Context, selector string) error {
@@ -255,7 +322,7 @@ func (d *chromeDriver) Input(ctx context.Context, ev protocol.BrowserInput) erro
 	if !d.Alive() {
 		return errBrowserGone
 	}
-	opCtx, done := d.opContext(ctx)
+	opCtx, t, done := d.opContext(ctx)
 	defer done()
 	var err error
 	switch ev.Type {
@@ -289,10 +356,10 @@ func (d *chromeDriver) Input(ctx context.Context, ev protocol.BrowserInput) erro
 	default:
 		return fmt.Errorf("unsupported input type %q", ev.Type)
 	}
-	return d.classify(ctx, err)
+	return d.classify(ctx, t, err)
 }
 
-func (d *chromeDriver) StartScreencast(onFrame func(protocol.BrowserFramePayload)) error {
+func (d *chromeDriver) StartScreencast(onFrame func(protocol.BrowserFramePayload), onTabChange func()) error {
 	d.castMu.Lock()
 	defer d.castMu.Unlock()
 	if d.castCancel != nil {
@@ -301,7 +368,13 @@ func (d *chromeDriver) StartScreencast(onFrame func(protocol.BrowserFramePayload
 	if !d.Alive() {
 		return errBrowserGone
 	}
-	castCtx, cancel := context.WithCancel(d.tabCtx)
+	d.onFrame, d.onTabChange = onFrame, onTabChange
+	return d.startCast(d.active())
+}
+
+// startCast streams tab t to d.onFrame. Call with castMu held.
+func (d *chromeDriver) startCast(t *tab) error {
+	castCtx, cancel := context.WithCancel(t.ctx)
 	// Subscribe before starting so no frame is missed.
 	frames := chromedp.Events(castCtx, page.ScreencastFrame)
 	quality := int64(60)
@@ -312,9 +385,10 @@ func (d *chromeDriver) StartScreencast(onFrame func(protocol.BrowserFramePayload
 		MaxHeight: viewportH,
 	}); err != nil {
 		cancel()
-		return d.classify(context.Background(), err)
+		return d.classify(context.Background(), t, err)
 	}
-	d.castCancel = cancel
+	d.castCancel, d.castTab = cancel, t
+	onFrame := d.onFrame
 	go func() {
 		for ev, err := range frames {
 			if err != nil {
@@ -322,6 +396,9 @@ func (d *chromeDriver) StartScreencast(onFrame func(protocol.BrowserFramePayload
 			}
 			// Every frame must be acked or Chromium stops sending them.
 			_, _ = chromedp.Call(castCtx, page.ScreencastFrameAck, page.ScreencastFrameAckParams{SessionID: ev.SessionID})
+			if castCtx.Err() != nil {
+				return // the live view moved to another tab; this frame is stale
+			}
 			f := protocol.BrowserFramePayload{
 				Data: base64.StdEncoding.EncodeToString(ev.Data),
 				Seq:  d.seq.Add(1),
@@ -335,20 +412,143 @@ func (d *chromeDriver) StartScreencast(onFrame func(protocol.BrowserFramePayload
 	return nil
 }
 
-func (d *chromeDriver) StopScreencast() error {
-	d.castMu.Lock()
-	cancel := d.castCancel
-	d.castCancel = nil
-	d.castMu.Unlock()
+// stopCast ends the running cast. If its tab is still alive, Chromium is told to stop too.
+// Call with castMu held.
+func (d *chromeDriver) stopCast() error {
+	cancel, t := d.castCancel, d.castTab
+	d.castCancel, d.castTab = nil, nil
 	if cancel == nil {
 		return nil
 	}
 	defer cancel()
-	if !d.Alive() {
+	if !d.Alive() || t.closed() {
 		return nil
 	}
-	opCtx, done := d.opContext(context.Background())
-	defer done()
+	opCtx, cancelOp := context.WithTimeout(t.ctx, opTimeout)
+	defer cancelOp()
 	_, err := chromedp.Call(opCtx, page.StopScreencast, cdp.Empty{})
-	return d.classify(context.Background(), err)
+	return d.classify(context.Background(), t, err)
+}
+
+func (d *chromeDriver) StopScreencast() error {
+	d.castMu.Lock()
+	defer d.castMu.Unlock()
+	err := d.stopCast()
+	if errors.Is(err, errTabClosed) {
+		return nil
+	}
+	return err
+}
+
+// recast moves a running live view to the active tab, then tells the session the page
+// changed. It runs from the popup goroutines, never from a chromedp listener.
+func (d *chromeDriver) recast() {
+	d.castMu.Lock()
+	if d.castCancel != nil && d.Alive() {
+		_ = d.stopCast()
+		if t := d.active(); d.startCast(t) != nil {
+			d.castCancel = nil // the page still works without a live view
+		}
+	}
+	onTabChange := d.onTabChange
+	d.castMu.Unlock()
+	if onTabChange != nil && d.Alive() {
+		onTabChange()
+	}
+}
+
+// watchPopups adopts every page the root tab opens (window.open, target=_blank) and makes
+// it the active tab. One persistent listener on the root tab sees all of them, including
+// popups opened by popups, and never misses one between re-arms.
+func (d *chromeDriver) watchPopups() error {
+	ids := make(chan target.ID, 16)
+	err := chromedp.Listen(d.tabCtx, func(ev any) {
+		var info *target.Info
+		switch ev := ev.(type) {
+		case *target.EventTargetCreated:
+			info = ev.TargetInfo
+		case *target.EventTargetInfoChanged:
+			info = ev.TargetInfo
+		default:
+			return
+		}
+		if info.Type != "page" || info.OpenerID == "" || info.Attached {
+			return
+		}
+		select {
+		case ids <- info.TargetID:
+		default: // a burst of popups; the next info change re-offers a missed one
+		}
+	})
+	if err != nil {
+		return err
+	}
+	go func() {
+		for {
+			select {
+			case <-d.tabCtx.Done():
+				return
+			case id := <-ids:
+				d.adopt(id)
+			}
+		}
+	}()
+	return nil
+}
+
+func (d *chromeDriver) adopt(id target.ID) {
+	d.tabMu.Lock()
+	seen := d.adopted[id]
+	d.adopted[id] = true
+	d.tabMu.Unlock()
+	if seen {
+		return
+	}
+	// The parent is the root context: cancelling a tab context closes its page, so a child
+	// of a popup would die with that popup.
+	ctx, cancel := chromedp.NewContext(d.tabCtx, chromedp.WithTargetID(id))
+	// Bound the attach without a timeout context, which would bound the tab's lifetime.
+	timer := time.AfterFunc(opTimeout, cancel)
+	_, err := chromedp.Run(ctx, chromedp.Location())
+	if !timer.Stop() || err != nil {
+		cancel()
+		return
+	}
+	detached, err := chromedp.Detached(ctx)
+	if err != nil {
+		cancel()
+		return
+	}
+	t := &tab{ctx: ctx, cancel: cancel, detached: detached}
+	d.tabMu.Lock()
+	d.tabs = append(d.tabs, t)
+	d.tabMu.Unlock()
+	d.recast()
+	go func() {
+		select {
+		case <-detached:
+		case <-ctx.Done():
+		case <-d.tabCtx.Done():
+			return
+		}
+		d.removeTab(t)
+	}()
+}
+
+// removeTab drops a closed popup, wherever it is in the stack. If it was the active tab the
+// previous live tab takes over.
+func (d *chromeDriver) removeTab(t *tab) {
+	d.tabMu.Lock()
+	wasActive := d.tabs[len(d.tabs)-1] == t
+	for i, o := range d.tabs {
+		if o == t {
+			d.tabs = append(d.tabs[:i:i], d.tabs[i+1:]...)
+			break
+		}
+	}
+	d.tabMu.Unlock()
+	t.cancel()
+	if wasActive {
+		d.recast()
+	}
 }

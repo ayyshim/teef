@@ -17,13 +17,15 @@ import (
 )
 
 type stubDriver struct {
-	mu       sync.Mutex
-	page     Page
-	dead     atomic.Bool
-	inputs   []protocol.BrowserInput
-	onFrame  func(protocol.BrowserFramePayload)
-	closed   atomic.Bool
-	viewport [2]int
+	mu      sync.Mutex
+	page    Page
+	dead    atomic.Bool
+	inputs  []protocol.BrowserInput
+	onFrame func(protocol.BrowserFramePayload)
+
+	onTabChange func()
+	closed      atomic.Bool
+	viewport    [2]int
 }
 
 // stubPNG is a valid 2x1 PNG.
@@ -75,8 +77,8 @@ func (d *stubDriver) Input(_ context.Context, ev protocol.BrowserInput) error {
 	d.mu.Unlock()
 	return nil
 }
-func (d *stubDriver) StartScreencast(f func(protocol.BrowserFramePayload)) error {
-	d.onFrame = f
+func (d *stubDriver) StartScreencast(f func(protocol.BrowserFramePayload), onTabChange func()) error {
+	d.onFrame, d.onTabChange = f, onTabChange
 	return nil
 }
 func (d *stubDriver) StopScreencast() error { return nil }
@@ -308,5 +310,24 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not met in time")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTabChangeReportsTheNewPage(t *testing.T) {
+	m, rec, drivers := newTestManager(t, ManagerConfig{IdleTimeout: time.Minute})
+	if _, err := navigate(m, "https://example.com/"); err != nil {
+		t.Fatal(err)
+	}
+	d := (*drivers)[0]
+	if d.onTabChange == nil {
+		t.Fatal("session did not register a tab-change callback")
+	}
+	// A popup opens: the driver's active page changes and it calls back.
+	d.mu.Lock()
+	d.page = Page{URL: "https://login.example.com/popup", Title: "Sign in"}
+	d.mu.Unlock()
+	d.onTabChange()
+	if st := rec.last(); st.URL != "https://login.example.com/popup" || st.Title != "Sign in" {
+		t.Fatalf("state after tab change = %+v, want the popup's url and title", st)
 	}
 }
