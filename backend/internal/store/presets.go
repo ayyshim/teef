@@ -57,7 +57,7 @@ func DefaultDevices() []domain.ClientDevice {
 }
 
 func DefaultSkills() []domain.Skill {
-	return []domain.Skill{
+	skills := []domain.Skill{
 		{
 			ID: "skill-bluebook-precedent", Name: "Bluebook Citation & Precedent Audit", Category: "Legal",
 			Description:    "Extracts binding holdings, distinguishes adverse circuit splits, and formats citations to 21st Edition Bluebook rules.",
@@ -275,10 +275,11 @@ func DefaultSkills() []domain.Skill {
 			Enabled:        true, IsPreset: true,
 		},
 	}
+	return append(skills, ContentSkills()...)
 }
 
 func DefaultPersonas() []domain.PersonaProfile {
-	return []domain.PersonaProfile{
+	personas := []domain.PersonaProfile{
 		{
 			ID: "persona-socratic-legal", Name: "Socratic Legal Analyst", Domain: "Legal",
 			Archetype: "Rigorous Case Law & Statutory Researcher", Tone: "Methodical, citation-first, adversarial-aware",
@@ -406,6 +407,7 @@ func DefaultPersonas() []domain.PersonaProfile {
 			RecommendedSkillIDs: []string{"skill-code-review", "skill-systematic-debugging", "skill-tech-docs-adr"}, DefaultEffort: "max", IsPreset: true,
 		},
 	}
+	return append(personas, ContentPersonas()...)
 }
 
 func DefaultTeams() []domain.AgentTeam {
