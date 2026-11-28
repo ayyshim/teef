@@ -41,7 +41,6 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
   const attachments = useAttachments({
     workspaceId,
     source: 'agent_chat',
-    podId: agent?.id,
     enabled: attachmentsEnabled && Boolean(agent),
   });
   const clearAttachments = attachments.clear;

@@ -15,15 +15,14 @@ export interface PendingAttachment {
 interface UseAttachmentsOptions {
   workspaceId: string;
   source: 'orchestrator_chat' | 'agent_chat';
-  goalId?: string;
-  podId?: string;
   enabled: boolean;
 }
 
 let keySeq = 0;
 
 // Uploads each file as soon as it is added so the ids are ready when the message is sent.
-export function useAttachments({ workspaceId, source, goalId, podId, enabled }: UseAttachmentsOptions) {
+// Uploads stay unlinked: sending the message links them to the goal or pod and steers it once.
+export function useAttachments({ workspaceId, source, enabled }: UseAttachmentsOptions) {
   const [items, setItems] = useState<PendingAttachment[]>([]);
 
   const patch = useCallback((key: string, next: Partial<PendingAttachment>) => {
@@ -37,16 +36,15 @@ export function useAttachments({ workspaceId, source, goalId, podId, enabled }: 
         const key = `att-${++keySeq}`;
         const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
         setItems((prev) => [...prev, { key, file, previewUrl, status: 'uploading' }]);
-        const targetWorkspace = workspaceId;
         hubApi
-          .uploadAttachment(targetWorkspace, file, { goalId, podId, source })
+          .uploadAttachment(workspaceId, file, { source })
           .then((att) => patch(key, { status: 'done', id: att.id }))
           .catch((err) =>
             patch(key, { status: 'error', error: err instanceof Error ? err.message : 'Upload failed' })
           );
       }
     },
-    [enabled, goalId, patch, podId, source, workspaceId]
+    [enabled, patch, source, workspaceId]
   );
 
   const remove = useCallback((key: string) => {

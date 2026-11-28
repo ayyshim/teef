@@ -209,7 +209,6 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const attachments = useAttachments({
     workspaceId: board.id,
     source: 'orchestrator_chat',
-    goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
     enabled: attachmentsEnabled,
   });
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, boolean>>({});
