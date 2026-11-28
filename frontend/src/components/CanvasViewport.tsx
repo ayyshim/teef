@@ -23,6 +23,8 @@ import { DiffNodeView } from './nodes/DiffNodeView';
 import { MemoryNodeView } from './nodes/MemoryNodeView';
 import { STICKY_SWATCHES, StickyNodeView } from './nodes/StickyNodeView';
 import { AttachmentNodeView } from './nodes/AttachmentNodeView';
+import { ImageNodeView } from './nodes/ImageNodeView';
+import { isOperatorEditableType } from '../lib/imageNode';
 import { MemberAvatar } from './MemberAvatar';
 
 interface CanvasViewportProps {
@@ -510,6 +512,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     [board.nodes]
   );
 
+  const deviceNameById = useMemo(() => new Map(devices.map((d) => [d.id, d.name])), [devices]);
+
   const frameChildCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const node of board.nodes) {
@@ -540,9 +544,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     selectedNodes.length > 0 && selectedNodes.every((n) => n.type === 'sticky');
   const allSelectedAreOperatorEditable =
     selectedNodes.length > 0 &&
-    selectedNodes.every(
-      (n) => n.type === 'sticky' || n.type === 'frame' || n.type === 'memory'
-    );
+    selectedNodes.every((n) => isOperatorEditableType(n.type));
   const singleSelectedFrame =
     selectedNodes.length === 1 && selectedNodes[0].type === 'frame'
       ? (selectedNodes[0] as FrameNode)
@@ -1157,6 +1159,25 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                   node={node}
                   selected={isSelected}
                   onUpdate={(patch) => onUpdateNode(node.id, patch)}
+                />
+              )}
+
+              {node.type === 'image' && (
+                <ImageNodeView
+                  node={node}
+                  deviceName={deviceNameById.get(node.deviceId)}
+                  selected={isSelected}
+                  onUpdate={(patch) => onUpdateNode(node.id, patch)}
+                  onResizeStart={(e) => {
+                    onBeginDrag();
+                    resizeFrameRef.current = {
+                      frameId: node.id,
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      origW: node.width,
+                      origH: node.height,
+                    };
+                  }}
                 />
               )}
 

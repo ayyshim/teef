@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBoardStore } from './store/useBoardStore';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
+import { isOperatorEditableType } from './lib/imageNode';
 import { CanvasViewport } from './components/CanvasViewport';
 import { DrawerTab, WorkspaceDrawer } from './components/WorkspaceDrawer';
 import { MinimapControls } from './components/MinimapControls';
@@ -249,7 +250,7 @@ export default function App() {
           // Only allow deleting Operator-owned spatial items (sticky, frame, memory)
           const deletableIds = selectedIds.filter((id) => {
             const node = activeBoard.nodes.find((n) => n.id === id);
-            return node && (node.type === 'sticky' || node.type === 'frame' || node.type === 'memory');
+            return node && isOperatorEditableType(node.type);
           });
           if (deletableIds.length > 0) {
             e.preventDefault();

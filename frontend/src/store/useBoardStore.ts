@@ -15,6 +15,7 @@ import {
   reopenArchivedGoalOnBoard,
   stepBoardSimulation,
 } from '../engine/simulator';
+import { IMAGE_DEFAULT_SIZE, fitImageSize, getImageRatio, isOperatorEditableType } from '../lib/imageNode';
 import { applyBrowserEvent, browserStore, parseSession } from '../lib/browser/store';
 import { createBrowserClient } from '../lib/browser/client';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
@@ -831,6 +832,30 @@ export function useBoardStore() {
     [activeBoard, hubConnected, replaceBoard, updateActiveBoard]
   );
 
+  // Image node: a reference to an image in a device's shared folder.
+  const addImageNode = useCallback(
+    (deviceId: string, filePath: string, x: number, y: number, title?: string): string => {
+      const tempId = uid('image');
+      if (hubConnected) {
+        void hubApi
+          .createImageNode(activeBoard.id, { deviceId, filePath, x, y, ...(title ? { title } : {}) })
+          .then(({ board }) => replaceBoard(board))
+          .catch((err) => {
+            pushToast('Could not add image', err instanceof Error ? err.message : 'Request failed', 'warning');
+          });
+        return tempId;
+      }
+      const maxZ = Math.max(10, ...activeBoard.nodes.filter((n) => n.type !== 'frame').map((n) => n.zIndex));
+      const node: CanvasNode = {
+        id: tempId, type: 'image', deviceId, filePath, ...(title ? { title } : {}), createdBy: 'operator',
+        x, y, ...IMAGE_DEFAULT_SIZE, zIndex: maxZ + 1,
+      };
+      updateActiveBoard((b) => ({ ...b, nodes: [...b.nodes, node], updatedAt: nowLabel() }));
+      return tempId;
+    },
+    [activeBoard, hubConnected, pushToast, replaceBoard, updateActiveBoard]
+  );
+
   // Optimistic dragging synced to Hub on drop
   const activeBoardRef = useRef<Board>(activeBoard);
   activeBoardRef.current = activeBoard;
@@ -894,15 +919,20 @@ export function useBoardStore() {
     }
   }, [hubConnected]);
 
+  // Resizes frames freely and image nodes with their aspect ratio kept.
   const resizeFrame = useCallback(
     (frameId: string, width: number, height: number) => {
       updateActiveBoard(
         (b) => ({
           ...b,
           nodes: b.nodes.map((n) =>
-            n.id === frameId && n.type === 'frame'
-              ? { ...n, width: Math.max(300, Math.round(width)), height: Math.max(240, Math.round(height)) }
-              : n
+            n.id !== frameId
+              ? n
+              : n.type === 'frame'
+                ? { ...n, width: Math.max(300, Math.round(width)), height: Math.max(240, Math.round(height)) }
+                : n.type === 'image'
+                  ? { ...n, ...fitImageSize(width, height, getImageRatio(n.id)) }
+                  : n
           ),
         }),
         false
@@ -967,7 +997,7 @@ export function useBoardStore() {
     (ids: string[]): string[] => {
       const allowedIds = ids.filter((id) => {
         const n = activeBoard.nodes.find((node) => node.id === id);
-        return n && (n.type === 'sticky' || n.type === 'frame' || n.type === 'memory');
+        return n && isOperatorEditableType(n.type);
       });
       if (allowedIds.length === 0) {
         pushToast('Ask Orchestrator to clone tasks', 'Agent pods and wiring are managed by Orchestrator');
@@ -976,12 +1006,16 @@ export function useBoardStore() {
       const created: string[] = [];
       for (const id of allowedIds) {
         const orig = activeBoard.nodes.find((n) => n.id === id);
-        if (!orig || (orig.type !== 'sticky' && orig.type !== 'frame' && orig.type !== 'memory')) continue;
-        created.push(addOperatorNodeAt(orig.type, orig.x + 36, orig.y + 36));
+        if (!orig) continue;
+        if (orig.type === 'image') {
+          created.push(addImageNode(orig.deviceId, orig.filePath, orig.x + 36, orig.y + 36, orig.title));
+        } else if (orig.type === 'sticky' || orig.type === 'frame' || orig.type === 'memory') {
+          created.push(addOperatorNodeAt(orig.type, orig.x + 36, orig.y + 36));
+        }
       }
       return created;
     },
-    [activeBoard.nodes, addOperatorNodeAt, pushToast]
+    [activeBoard.nodes, addImageNode, addOperatorNodeAt, pushToast]
   );
 
   const bringToFront = useCallback(
@@ -1747,6 +1781,7 @@ export function useBoardStore() {
     moveNodesBy,
     commitNodeDrag,
     resizeFrame,
+    addImageNode,
     updateNode,
     deleteNodes,
     duplicateNodes,

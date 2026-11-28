@@ -280,6 +280,14 @@ export const hubApi = {
       method: 'POST',
       body: JSON.stringify({ type, x, y }),
     }),
+  createImageNode: (
+    id: string,
+    image: { deviceId: string; filePath: string; title?: string; x: number; y: number }
+  ) =>
+    request<{ node: CanvasNode; board: Board }>(`/api/workspaces/${id}/operator-nodes`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'image', ...image }),
+    }),
   deleteNodes: (id: string, ids: string[]) =>
     request<Board>(`/api/workspaces/${id}/nodes`, {
       method: 'DELETE',
