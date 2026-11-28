@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,6 +117,7 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				s.settings = loaded.Settings
 			}
 			loaded.Snapshot.Normalize()
+			scopedTeams, copiedTeams := migrateTeamsToWorkspacesStats(&loaded.Snapshot)
 			ensureTeamAvatars(loaded.Snapshot.Teams)
 			for i := range loaded.Snapshot.Boards {
 				loaded.Snapshot.Boards[i].OrchestratorThinking = false
@@ -128,6 +130,12 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				}
 			}
 			s.snapshot = loaded.Snapshot
+			if scopedTeams > 0 || copiedTeams > 0 {
+				if err := s.flushLocked(); err != nil {
+					log.Printf("[store] warning: failed to save migrated team scopes: %v", err)
+				}
+				log.Printf("[store] scoped %d teams to workspaces (%d copies)", scopedTeams, copiedTeams)
+			}
 			return s, nil
 		}
 	}

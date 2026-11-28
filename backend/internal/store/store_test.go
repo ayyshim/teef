@@ -61,3 +61,24 @@ func TestDefaultPersonasAndSkillsIntegrity(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultTeamsOwnedByDefaultBoards(t *testing.T) {
+	boards := DefaultBoards()
+	teams := DefaultTeams()
+
+	boardByActiveTeam := make(map[string]string, len(boards))
+	for _, b := range boards {
+		if b.ActiveTeamID != "" {
+			boardByActiveTeam[b.ActiveTeamID] = b.ID
+		}
+	}
+	for _, team := range teams {
+		wantBoard, ok := boardByActiveTeam[team.ID]
+		if !ok {
+			t.Fatalf("default team %q is not referenced as ActiveTeamID by any default board", team.ID)
+		}
+		if team.WorkspaceID != wantBoard {
+			t.Fatalf("default team %q has WorkspaceID=%q, want %q", team.ID, team.WorkspaceID, wantBoard)
+		}
+	}
+}

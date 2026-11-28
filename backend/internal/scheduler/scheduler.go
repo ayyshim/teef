@@ -108,7 +108,7 @@ func (s *Scheduler) buildDispatchPayload(workspaceID string, pod domain.CanvasNo
 
 	autonomy := "ask_risky"
 	var teamGuardrails []string
-	for _, t := range snap.Teams {
+	for _, t := range snap.TeamsForWorkspace(workspaceID) {
 		if t.ID == board.ActiveTeamID && len(teamGuardrails) == 0 {
 			teamGuardrails = append(teamGuardrails, t.Guardrails...)
 		}

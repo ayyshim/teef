@@ -411,7 +411,7 @@ func DefaultPersonas() []domain.PersonaProfile {
 func DefaultTeams() []domain.AgentTeam {
 	return []domain.AgentTeam{
 		{
-			ID: "team-moot-court", Name: "Moot Court Legal Squad", Domain: "Legal",
+			ID: "team-moot-court", WorkspaceID: "board-moot-court", Name: "Moot Court Legal Squad", Domain: "Legal",
 			Mission:           "Research constitutional precedents, draft persuasive appellate briefs, and drill oral argument rebuttals across local notes and case archives.",
 			AutonomyPolicy:    "balanced", CollaborationMode: "parallel",
 			Members: []domain.TeamMember{
@@ -422,7 +422,7 @@ func DefaultTeams() []domain.AgentTeam {
 			Guardrails: []string{"Use 21st Edition Bluebook format for every citation in the brief", "Never cite unpublished slip opinions without explicit Operator approval"},
 		},
 		{
-			ID: "team-indie-film", Name: "Indie Film Production Crew", Domain: "Film & Media",
+			ID: "team-indie-film", WorkspaceID: "board-indie-film", Name: "Indie Film Production Crew", Domain: "Film & Media",
 			Mission:           "Polish shooting drafts, design visual shot lists and lighting plots, and lock realistic night-shoot call sheets across laptop and studio workstation.",
 			AutonomyPolicy:    "balanced", CollaborationMode: "parallel",
 			Members: []domain.TeamMember{
@@ -433,7 +433,7 @@ func DefaultTeams() []domain.AgentTeam {
 			Guardrails: []string{"Keep total short film runtime under 12 pages (12 minutes)", "Downtown alley permit hard-stops exterior lighting at 02:00 AM"},
 		},
 		{
-			ID: "team-fullstack", Name: "Full-Stack Product Squad", Domain: "Engineering",
+			ID: "team-fullstack", WorkspaceID: "board-checkout-v2", Name: "Full-Stack Product Squad", Domain: "Engineering",
 			Mission:           "Ship resilient API services, frontend workflows, and regression suites across MacBook Pro, Linux dev box, and QA runner.",
 			AutonomyPolicy:    "balanced", CollaborationMode: "parallel",
 			Members: []domain.TeamMember{

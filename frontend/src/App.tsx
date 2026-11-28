@@ -469,10 +469,12 @@ export default function App() {
       <StudioModal
         open={studioOpen}
         initialTab={studioTab}
+        workspaceId={activeBoard.id}
+        workspaceName={activeBoard.name}
         activeTeamId={activeBoard.activeTeamId}
         mountedDirectories={activeBoard.mountedDirectories ?? []}
         devices={store.devices}
-        teams={store.teams}
+        teams={store.workspaceTeams}
         personas={store.personas}
         skills={store.skills}
         simMode={store.simMode}
