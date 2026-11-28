@@ -15,7 +15,6 @@ import {
   reopenArchivedGoalOnBoard,
   stepBoardSimulation,
 } from '../engine/simulator';
-import { handoffLabel } from '../lib/browser';
 import { applyBrowserEvent, browserStore, parseSession } from '../lib/browser/store';
 import { createBrowserClient } from '../lib/browser/client';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
@@ -1136,51 +1135,7 @@ export function useBoardStore() {
     [activeBoard.id, hubConnected, pushToast, replaceBoard]
   );
 
-  // Browser handoff: take over / hand back / decline. The hub returns the updated board.
-  const browserHandoff = useCallback(
-    (agentId: string, action: 'takeover' | 'handback' | 'decline', note?: string) => {
-      if (!hubConnected) return;
-      const targetBoardId = activeBoard.id;
-      const call =
-        action === 'takeover'
-          ? hubApi.browserTakeover(targetBoardId, agentId)
-          : action === 'handback'
-            ? hubApi.browserHandBack(targetBoardId, agentId, note)
-            : hubApi.browserDecline(targetBoardId, agentId, note);
-      void call
-        .then((res) => {
-          if (res.board) replaceBoard(res.board);
-          if (activeBoardIdRef.current !== targetBoardId) return;
-          if (action === 'takeover') pushToast('You have the browser', 'Agent is paused until you hand back', 'success');
-          else if (action === 'handback') pushToast('Handed back to agent', note?.trim() || undefined, 'success');
-          else pushToast('Handoff declined', 'Agent will continue without you', 'default');
-        })
-        .catch((err) => {
-          if (activeBoardIdRef.current === targetBoardId) {
-            pushToast('Browser handoff failed', err instanceof Error ? err.message : 'Request failed', 'warning');
-          }
-        });
-    },
-    [activeBoard.id, hubConnected, pushToast, replaceBoard]
-  );
 
-  // Notify when an agent newly asks for a human. Existing handoffs on first load are not re-announced.
-  const seenHandoffsRef = useRef<{ boardId: string; ids: Set<string> } | null>(null);
-  useEffect(() => {
-    const pending = activeBoard.nodes.flatMap((n) =>
-      n.type === 'agent' && n.browser?.handoff?.status === 'pending' ? [{ agent: n, handoff: n.browser.handoff }] : []
-    );
-    const seen = seenHandoffsRef.current;
-    if (!seen || seen.boardId !== activeBoard.id) {
-      seenHandoffsRef.current = { boardId: activeBoard.id, ids: new Set(pending.map((p) => p.handoff.id)) };
-      return;
-    }
-    for (const { agent, handoff } of pending) {
-      if (seen.ids.has(handoff.id)) continue;
-      seen.ids.add(handoff.id);
-      pushToast(`${agent.persona} needs you: ${handoffLabel(handoff.kind)}`, handoff.reason, 'warning', 10000);
-    }
-  }, [activeBoard.id, activeBoard.nodes, pushToast]);
 
   const closeGoal = useCallback(
     (goalId: string) => {
@@ -1798,7 +1753,6 @@ export function useBoardStore() {
     bringToFront,
     sendOrchestratorMessage,
     sendAgentMessage,
-    browserHandoff,
     closeGoal,
     reopenArchivedGoal,
     resolveInboxItem,
