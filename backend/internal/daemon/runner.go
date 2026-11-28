@@ -245,6 +245,9 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 
 		var parseMu sync.Mutex
 		parserState := &StreamParserState{SessionID: job.SessionID}
+		lastHeartbeatSent := time.Now()
+		lastLineEmitted := time.Now()
+		lastHintEmitted := time.Time{}
 
 		var wg sync.WaitGroup
 		scanPipe := func(rdr io.Reader, defaultKind string) {
@@ -264,7 +267,30 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 					parserState.EmittedAutoStep2 = true
 					autoSteps = append(autoSteps, 1)
 				}
+				now := time.Now()
+				shouldHeartbeat := false
+				hintToEmit := ""
+				if upd.Activity && len(upd.Events) == 0 && now.Sub(lastHeartbeatSent) >= 10*time.Second {
+					lastHeartbeatSent = now
+					shouldHeartbeat = true
+				}
+				if upd.ActivityHint != "" && len(upd.Events) == 0 && now.Sub(lastLineEmitted) >= 20*time.Second && now.Sub(lastHintEmitted) >= 30*time.Second {
+					lastLineEmitted = now
+					lastHintEmitted = now
+					hintToEmit = upd.ActivityHint
+				}
+				if len(upd.Events) > 0 {
+					lastLineEmitted = now
+					lastHeartbeatSent = now
+				}
 				parseMu.Unlock()
+
+				if shouldHeartbeat {
+					r.send(protocol.FrameJobStarted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{})
+				}
+				if hintToEmit != "" {
+					r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, "info", hintToEmit)
+				}
 
 				if upd.SessionID != "" {
 					r.mu.Lock()

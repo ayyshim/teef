@@ -114,7 +114,14 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 
 	switch binName {
 	case "claude":
-		args = append(args, "-p", "--output-format", "stream-json", "--verbose")
+		args = append(args,
+			"-p",
+			"--output-format", "stream-json",
+			"--verbose",
+			"--include-partial-messages",
+			"--strict-mcp-config",
+			"--no-chrome",
+		)
 		if job.Model != "" {
 			args = append(args, "--model", job.Model)
 		}
@@ -148,8 +155,8 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 		case "ask_all":
 			args = append(args, "--mode", "plan")
 		default:
-			// Allow non-interactive edits & local shell commands in authorized shared folders without hitting review prompts.
-			args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
+			// --dangerously-skip-permissions sets permission_mode=always-proceed without triggering unsupported --mode auto warnings.
+			args = append(args, "--dangerously-skip-permissions")
 		}
 		if sid := strings.TrimSpace(job.SessionID); sid != "" {
 			args = append(args, "--conversation", sid)

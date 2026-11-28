@@ -48,7 +48,7 @@ func TestClaudeBuildCommandUsesStreamJSONStdinAndFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
 	}
-	for _, want := range []string{"-p", "--output-format", "stream-json", "--verbose", "--effort", "high", "--permission-mode", "bypassPermissions", "--append-system-prompt"} {
+	for _, want := range []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--no-chrome", "--effort", "high", "--permission-mode", "bypassPermissions", "--append-system-prompt"} {
 		if !slices.Contains(cmd.Args, want) {
 			t.Fatalf("expected flag %q in args: %v", want, cmd.Args)
 		}
@@ -105,11 +105,21 @@ func TestParseClaudeAndAgyStreamJSON(t *testing.T) {
 		t.Fatalf("unexpected claude result parse: %+v", u3)
 	}
 
-	// Antigravity CLI stream-json sequence
+	// Claude partial stream_event thinking_delta marks live Activity without spamming events
+	uThink := ParseCLILine("claude", `{"type":"stream_event","session_id":"sess-claude-1","event":{"type":"content_block_delta","delta":{"type":"thinking_delta"}}}`, cst, nil)
+	if !uThink.Activity || uThink.ActivityHint == "" || len(uThink.Events) != 0 {
+		t.Fatalf("expected silent thinking activity heartbeat, got %+v", uThink)
+	}
+
+	// Antigravity CLI stream-json sequence (including nested tool_info.parameters!)
 	ast := &StreamParserState{}
-	a1 := ParseCLILine("agy", `{"event":"init","conversation_id":"conv-agy-1","init":{"cwd":"/repo","permission_mode":"accept-edits"}}`, ast, nil)
-	if a1.SessionID != "conv-agy-1" {
-		t.Fatalf("expected agy conversation_id, got %+v", a1)
+	a1 := ParseCLILine("agy", `{"event":"init","conversation_id":"conv-agy-1","init":{"cwd":"/repo","permission_mode":"always-proceed"}}`, ast, nil)
+	if a1.SessionID != "conv-agy-1" || !a1.Activity {
+		t.Fatalf("expected agy conversation_id + Activity, got %+v", a1)
+	}
+	aTool := ParseCLILine("agy", `{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"/repo/frontend/src/lib/tidy/layout.ts"}}}}`, ast, nil)
+	if len(aTool.Events) != 1 || !strings.Contains(aTool.Events[0].Text, "layout.ts") || len(aTool.TouchedPaths) != 1 {
+		t.Fatalf("expected agy nested tool_info.parameters parsed, got %+v", aTool)
 	}
 	a2 := ParseCLILine("agy", `{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Working on spec [STEP 1 DONE]"}}`, ast, nil)
 	if len(a2.Events) != 0 {

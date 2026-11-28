@@ -17,7 +17,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const podStuckThreshold = 90 * time.Second
+const podStuckThreshold = 300 * time.Second
 
 type Scheduler struct {
 	store   *store.Store

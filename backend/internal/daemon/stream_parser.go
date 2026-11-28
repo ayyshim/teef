@@ -158,6 +158,8 @@ type StreamParserState struct {
 // ParsedStreamUpdate is the structured effect extracted from a single CLI output line.
 type ParsedStreamUpdate struct {
 	Events            []StreamEvent
+	Activity          bool   // true whenever live stream activity (thinking delta, status, step_update, tool_result) was observed
+	ActivityHint      string // optional human-readable hint during silent thinking/API calls
 	SessionID         string
 	TouchedPaths      []string
 	CompletedSteps    []int // 0-based step indices
@@ -206,18 +208,29 @@ func ParseCLILine(binName, line string, st *StreamParserState, fallback func(str
 
 func parseClaudeStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdate, bool) {
 	var envelope struct {
-		Type              string `json:"type"`
-		Subtype           string `json:"subtype"`
-		SessionID         string `json:"session_id"`
-		Model             string `json:"model"`
-		PermissionMode    string `json:"permissionMode"`
-		IsError           bool   `json:"is_error"`
-		Result            string `json:"result"`
-		NumTurns          int    `json:"num_turns"`
-		DurationMS        int64  `json:"duration_ms"`
-		TotalCostUSD      float64 `json:"total_cost_usd"`
+		Type              string            `json:"type"`
+		Subtype           string            `json:"subtype"`
+		Status            string            `json:"status"`
+		SessionID         string            `json:"session_id"`
+		Model             string            `json:"model"`
+		PermissionMode    string            `json:"permissionMode"`
+		IsError           bool              `json:"is_error"`
+		Result            string            `json:"result"`
+		NumTurns          int               `json:"num_turns"`
+		DurationMS        int64             `json:"duration_ms"`
+		TotalCostUSD      float64           `json:"total_cost_usd"`
 		PermissionDenials []json.RawMessage `json:"permission_denials"`
-		Message           *struct {
+		Event             *struct {
+			Type         string `json:"type"`
+			ContentBlock *struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			} `json:"content_block"`
+			Delta *struct {
+				Type string `json:"type"`
+			} `json:"delta"`
+		} `json:"event"`
+		Message *struct {
 			Content []struct {
 				Type    string          `json:"type"`
 				Text    string          `json:"text"`
@@ -232,7 +245,7 @@ func parseClaudeStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdat
 		return ParsedStreamUpdate{}, false
 	}
 
-	var upd ParsedStreamUpdate
+	upd := ParsedStreamUpdate{Activity: true}
 	if envelope.SessionID != "" && envelope.SessionID != st.SessionID {
 		st.SessionID = envelope.SessionID
 		upd.SessionID = envelope.SessionID
@@ -253,11 +266,36 @@ func parseClaudeStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdat
 				info += " (" + strings.Join(parts, ", ") + ")"
 			}
 			upd.Events = append(upd.Events, StreamEvent{Kind: "info", Text: info})
+		} else if envelope.Subtype == "status" && envelope.Status != "" {
+			upd.ActivityHint = "Model status: " + envelope.Status
+		}
+		return upd, true
+
+	case "stream_event":
+		// Live partial tokens/thinking from --include-partial-messages keep heartbeat alive without spamming terminal lines.
+		if envelope.Event != nil {
+			switch envelope.Event.Type {
+			case "content_block_start":
+				if envelope.Event.ContentBlock != nil {
+					switch envelope.Event.ContentBlock.Type {
+					case "thinking":
+						upd.ActivityHint = "Reasoning deeply…"
+					case "tool_use":
+						if envelope.Event.ContentBlock.Name != "" {
+							upd.ActivityHint = "Preparing " + envelope.Event.ContentBlock.Name + "…"
+						}
+					}
+				}
+			case "content_block_delta":
+				if envelope.Event.Delta != nil && envelope.Event.Delta.Type == "thinking_delta" {
+					upd.ActivityHint = "Reasoning deeply…"
+				}
+			}
 		}
 		return upd, true
 
 	case "rate_limit_event":
-		// Suppress noisy rate-limit telemetry lines from terminal log
+		// Suppress noisy rate-limit telemetry lines from terminal log (still counts as live activity)
 		return upd, true
 
 	case "assistant":
@@ -375,7 +413,7 @@ func parseAgyStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdate, 
 		return ParsedStreamUpdate{}, false
 	}
 
-	var upd ParsedStreamUpdate
+	upd := ParsedStreamUpdate{Activity: true}
 	cid := envelope.ConversationID
 	if cid == "" && envelope.Result != nil {
 		cid = envelope.Result.ConversationID
@@ -414,6 +452,8 @@ func parseAgyStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdate, 
 			delta := stringField(envelope.StepUpdate, "text_delta")
 			if delta != "" {
 				st.AgyTextBuf += delta
+			} else if state == "DONE" {
+				upd.ActivityHint = "Reasoning…"
 			}
 			for {
 				idx := strings.IndexByte(st.AgyTextBuf, '\n')
@@ -438,22 +478,32 @@ func parseAgyStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdate, 
 			return upd, true
 		}
 
-		// Tool or execution step update from agy
+		// Tool or execution step update from agy — extract nested tool_info.parameters cleanly!
+		toolParams := extractAgyToolParams(envelope.StepUpdate)
 		toolName := stringField(envelope.StepUpdate, "tool_name", "tool", "name")
+		if toolName == "" {
+			if ti, ok := envelope.StepUpdate["tool_info"].(map[string]any); ok {
+				toolName = stringField(ti, "name", "tool_name")
+			}
+		}
 		if toolName == "" {
 			toolName = stepType
 		}
 		if state == "ACTIVE" || state == "RUNNING" || state == "DONE" {
-			if state == "DONE" && (stepType == "thinking" || stepType == "thought") {
+			if stepType == "thinking" || stepType == "thought" || stepType == "planner_thought" {
+				upd.ActivityHint = "Reasoning deeply…"
 				return upd, true
 			}
-			ev, touched, isRead, isWrite := summarizeToolUse(toolName, envelope.StepUpdate)
-			if ev.Text != "" && state != "DONE" {
-				upd.Events = append(upd.Events, ev)
-			} else if ev.Text != "" && (isWrite || touched != "") {
-				upd.Events = append(upd.Events, ev)
+			ev, touched, isRead, isWrite := summarizeToolUse(toolName, toolParams)
+			if state == "ACTIVE" || state == "RUNNING" {
+				if ev.Text != "" {
+					upd.Events = append(upd.Events, ev)
+				}
+			} else if state == "DONE" && touched != "" {
+				// Track touched path on completion without duplicating the ACTIVE log line
+				upd.TouchedPaths = append(upd.TouchedPaths, touched)
 			}
-			if touched != "" {
+			if touched != "" && (state == "ACTIVE" || state == "RUNNING") {
 				upd.TouchedPaths = append(upd.TouchedPaths, touched)
 			}
 			if isRead {
@@ -509,12 +559,32 @@ func parseAgyStreamJSON(raw string, st *StreamParserState) (ParsedStreamUpdate, 
 	return upd, true
 }
 
+func extractAgyToolParams(stepUpdate map[string]any) map[string]any {
+	merged := make(map[string]any, len(stepUpdate)+8)
+	for k, v := range stepUpdate {
+		merged[k] = v
+	}
+	if ti, ok := stepUpdate["tool_info"].(map[string]any); ok {
+		for k, v := range ti {
+			if k != "parameters" {
+				merged[k] = v
+			}
+		}
+		if params, ok := ti["parameters"].(map[string]any); ok {
+			for k, v := range params {
+				merged[k] = v
+			}
+		}
+	}
+	return merged
+}
+
 func summarizeToolUse(name string, input map[string]any) (ev StreamEvent, touchedPath string, isRead, isWrite bool) {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	filePath := stringField(input, "file_path", "target_file", "path", "TargetFile", "AbsolutePath", "notebook_path")
+	filePath := stringField(input, "file_path", "target_file", "path", "Path", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath", "notebook_path")
 	cmdText := stringField(input, "command", "CommandLine", "cmd")
-	pattern := stringField(input, "pattern", "query", "Query")
-	desc := stringField(input, "description", "summary", "title")
+	pattern := stringField(input, "pattern", "Pattern", "query", "Query")
+	desc := stringField(input, "description", "focus", "toolSummary", "summary", "title")
 
 	switch lower {
 	case "read", "view_file", "read_file", "list_dir", "ls":
@@ -531,7 +601,7 @@ func summarizeToolUse(name string, input map[string]any) (ev StreamEvent, touche
 		}
 		return StreamEvent{Kind: "info", Text: "Searching " + nonEmpty(truncateText(q, 90), "workspace")}, "", true, false
 
-	case "edit", "write", "multiedit", "notebookedit", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "edit_file":
+	case "edit", "write", "write_file", "multiedit", "notebookedit", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "edit_file":
 		target := shortPathLabel(filePath)
 		return StreamEvent{Kind: "patch", Text: "Editing " + nonEmpty(target, "file")}, filePath, false, true
 
@@ -541,6 +611,15 @@ func summarizeToolUse(name string, input map[string]any) (ev StreamEvent, touche
 			c = desc
 		}
 		return StreamEvent{Kind: "cmd", Text: "$ " + truncateText(nonEmpty(c, "command"), 140)}, "", false, true
+
+	case "update_focus":
+		if desc != "" {
+			return StreamEvent{Kind: "info", Text: desc}, "", false, false
+		}
+		return StreamEvent{}, "", false, false
+
+	case "update_steps":
+		return StreamEvent{}, "", false, false
 
 	case "task", "agent", "invoke_subagent":
 		return StreamEvent{Kind: "info", Text: "Subagent: " + truncateText(nonEmpty(desc, name), 120)}, "", true, false

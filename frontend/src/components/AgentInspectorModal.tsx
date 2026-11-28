@@ -116,7 +116,7 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
               <Hourglass className="w-4 h-4 shrink-0 mt-0.5 animate-pulse" />
               <div className="space-y-0.5 min-w-0">
                 <div className="font-semibold">Agent may be stuck</div>
-                <div>{agent.waitingOn || 'No terminal output received for over 90 seconds. Check the CLI stream below or steer/disband via Orchestrator.'}</div>
+                <div>{agent.waitingOn || 'No CLI activity received for over 5 minutes. Check the CLI stream below or steer/disband via Orchestrator.'}</div>
               </div>
             </div>
           )}
