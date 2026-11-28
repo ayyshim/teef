@@ -584,7 +584,7 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		for _, t := range in.Teams {
 			tNames = append(tNames, fmt.Sprintf("%s (%s, %d members)", t.Name, t.Domain, len(t.Members)))
 		}
-		fmt.Fprintf(&user, "ALL TEAMS: %s\n", strings.Join(tNames, "; "))
+		fmt.Fprintf(&user, "WORKSPACE TEAMS: %s\n", strings.Join(tNames, "; "))
 	}
 
 	// Paired Devices & Shared Folders

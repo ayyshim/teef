@@ -137,11 +137,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/workspaces/{id}/diffs/{diffId}/download", s.requireAuth(s.handleDownloadDiff))
 
 	// Hub Studio: Teams, Library, Devices & Mounts
+	s.mux.HandleFunc("GET /api/workspaces/{id}/teams", s.requireAuth(s.handleListTeams))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/teams", s.requireAuth(s.handleSaveTeam))
+	s.mux.HandleFunc("PUT /api/workspaces/{id}/teams/{teamId}", s.requireAuth(s.handleSaveTeam))
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}/teams/{teamId}", s.requireAuth(s.handleDeleteTeam))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/active-team", s.requireAuth(s.handleSetActiveTeam))
+
+	// Legacy unscoped team routes
 	s.mux.HandleFunc("GET /api/teams", s.requireAuth(s.handleListTeams))
 	s.mux.HandleFunc("POST /api/teams", s.requireAuth(s.handleSaveTeam))
-	s.mux.HandleFunc("PUT /api/teams/{id}", s.requireAuth(s.handleSaveTeam))
-	s.mux.HandleFunc("DELETE /api/teams/{id}", s.requireAuth(s.handleDeleteTeam))
-	s.mux.HandleFunc("POST /api/workspaces/{id}/active-team", s.requireAuth(s.handleSetActiveTeam))
+	s.mux.HandleFunc("PUT /api/teams/{teamId}", s.requireAuth(s.handleSaveTeam))
+	s.mux.HandleFunc("DELETE /api/teams/{teamId}", s.requireAuth(s.handleDeleteTeam))
 
 	s.mux.HandleFunc("GET /api/library/personas", s.requireAuth(s.handleListPersonas))
 	s.mux.HandleFunc("POST /api/library/personas", s.requireAuth(s.handleSavePersona))
@@ -208,12 +214,32 @@ func (s *Server) handleListWorkspaces(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name         string `json:"name"`
-		ActiveTeamID string `json:"activeTeamId"`
+		Name          string `json:"name"`
+		StarterTeamID string `json:"starterTeamId"`
+		ActiveTeamID  string `json:"activeTeamId"`
 	}
 	_ = decodeJSON(r, &body)
-	board := store.CreateBlankBoard(body.Name, body.ActiveTeamID)
+	starterID := strings.TrimSpace(body.StarterTeamID)
+	if starterID == "" {
+		starterID = strings.TrimSpace(body.ActiveTeamID)
+	}
+	board := store.CreateBlankBoard(body.Name, "")
 	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		if starterID != "" {
+			for _, t := range snap.Teams {
+				if t.ID == starterID {
+					cp := domain.CloneTeam(t)
+					cp.ID = uid("team")
+					cp.WorkspaceID = board.ID
+					for i := range cp.Members {
+						cp.Members[i].ID = uid("mem")
+					}
+					snap.Teams = append(snap.Teams, cp)
+					board.ActiveTeamID = cp.ID
+					break
+				}
+			}
+		}
 		snap.Boards = append(snap.Boards, board)
 		return nil
 	})
@@ -266,8 +292,21 @@ func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 			}
 			b := &snap.Boards[i]
 			if body.Board != nil {
+				prevActiveTeamID := b.ActiveTeamID
 				*b = *body.Board
 				b.ID = id
+				if b.ActiveTeamID != "" {
+					owned := false
+					for _, t := range snap.TeamsForWorkspace(id) {
+						if t.ID == b.ActiveTeamID {
+							owned = true
+							break
+						}
+					}
+					if !owned {
+						b.ActiveTeamID = prevActiveTeamID
+					}
+				}
 			}
 			if body.Name != nil {
 				if trimmed := strings.TrimSpace(*body.Name); trimmed != "" {
@@ -333,13 +372,26 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		if len(snap.Boards) <= 1 {
 			return fmt.Errorf("cannot delete last workspace")
 		}
+		removed := false
 		next := make([]domain.Board, 0, len(snap.Boards))
 		for _, b := range snap.Boards {
-			if b.ID != id {
-				next = append(next, b)
+			if b.ID == id {
+				removed = true
+				continue
 			}
+			next = append(next, b)
+		}
+		if !removed {
+			return nil
 		}
 		snap.Boards = next
+		nextTeams := make([]domain.AgentTeam, 0, len(snap.Teams))
+		for _, t := range snap.Teams {
+			if t.WorkspaceID != id {
+				nextTeams = append(nextTeams, t)
+			}
+		}
+		snap.Teams = nextTeams
 		return nil
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
@@ -592,10 +644,10 @@ func (s *Server) handleExportWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"schemaVersion": 4,
+		"schemaVersion": 5,
 		"board":         board,
 		"devices":       snap.Devices,
-		"teams":         snap.Teams,
+		"teams":         snap.TeamsForWorkspace(id),
 		"personas":      snap.Personas,
 		"skills":        snap.Skills,
 	})
@@ -623,8 +675,23 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 		if len(body.Personas) > 0 {
 			snap.Personas = body.Personas
 		}
-		if len(body.Teams) > 0 {
-			snap.Teams = body.Teams
+		idMap := make(map[string]string, len(body.Teams))
+		for _, t := range body.Teams {
+			cp := domain.CloneTeam(t)
+			oldID := t.ID
+			cp.ID = uid("team")
+			cp.WorkspaceID = imported.ID
+			if oldID != "" {
+				idMap[oldID] = cp.ID
+			}
+			snap.Teams = append(snap.Teams, cp)
+		}
+		if imported.ActiveTeamID != "" {
+			if mapped, ok := idMap[imported.ActiveTeamID]; ok {
+				imported.ActiveTeamID = mapped
+			} else {
+				imported.ActiveTeamID = ""
+			}
 		}
 		if len(body.Devices) > 0 {
 			snap.Devices = body.Devices
@@ -666,13 +733,12 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		//    instantly and survives browser refreshes/disconnects without interrupting the AI turn.
 		opMsgID := uid("chat")
 		trimmedText := strings.TrimSpace(body.Text)
-		var boardBefore domain.Board
-		var snapBefore domain.WorkspaceSnapshot
-		updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
-			// Snapshot history BEFORE appending opMsg so the AI prompt doesn't duplicate LATEST OPERATOR MESSAGE
-			boardBefore = *b
-			boardBefore.ChatMessages = append([]domain.ChatMessage(nil), b.ChatMessages...)
-			snapBefore = *snap
+		prevChatLen := 0
+		prevThinking := false
+		updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
+			// Record history length BEFORE appending opMsg so the AI prompt doesn't duplicate LATEST OPERATOR MESSAGE
+			prevChatLen = len(b.ChatMessages)
+			prevThinking = b.OrchestratorThinking
 
 			opCat := "standalone"
 			if replyTo != "" {
@@ -718,26 +784,31 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 
 		s.hub.Broadcast(id, protocol.EventChatMessage, updated)
 
+		boardBefore := updated
+		boardBefore.ChatMessages = append([]domain.ChatMessage(nil), updated.ChatMessages[:prevChatLen]...)
+		boardBefore.OrchestratorThinking = prevThinking
+		snapBefore := s.store.Snapshot()
+
 		// 2. Run Orchestrator AI in a detached background context (never cancelled by browser refresh!)
 		go s.runDetachedOrchestratorTurn(id, opMsgID, trimmedText, replyTo, goalID, boardBefore, snapBefore)
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"board":   updated,
-			"teams":   s.store.Snapshot().Teams,
+			"teams":   snapBefore.TeamsForWorkspace(id),
 			"pending": true,
 		})
 		return
 	}
 
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
-		result = orchestrator.ProcessMessage(*b, body.Text, snap.Teams, snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
+		result = orchestrator.ProcessMessage(*b, body.Text, snap.TeamsForWorkspace(id), snap.Personas, snap.Skills, snap.Devices, orchestrator.Options{
 			ReplyToMessageID: replyTo,
 			GoalID:           goalID,
 			SimMode:          s.cfg.SimMode,
 		})
 		*b = result.Board
 		if result.UpdatedTeams != nil {
-			snap.Teams = result.UpdatedTeams
+			snap.ReplaceTeams(result.UpdatedTeams)
 		}
 		return nil
 	})
@@ -748,7 +819,7 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 	updated = s.applyOrchestratorSideEffects(id, updated, result)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"board":       updated,
-		"teams":       s.store.Snapshot().Teams,
+		"teams":       s.store.Snapshot().TeamsForWorkspace(id),
 		"focusNodeId": result.FocusNodeID,
 		"aiBackend":   aiBackend,
 		"toast": map[string]any{
@@ -864,7 +935,7 @@ func (s *Server) runDetachedOrchestratorTurn(
 		orchestrator.ThinkInput{
 			Board:           boardSnap,
 			UserText:        text,
-			Teams:           fullSnap.Teams,
+			Teams:           fullSnap.TeamsForWorkspace(wsID),
 			Personas:        fullSnap.Personas,
 			Skills:          fullSnap.Skills,
 			Devices:         fullSnap.Devices,
@@ -908,16 +979,16 @@ func (s *Server) runDetachedOrchestratorTurn(
 		switch {
 		case thinkErr == nil:
 			log.Printf("[orchestrator] AI (%s) -> action=%s intent=%s", meta.Backend, decision.Action, decision.IntentTag)
-			result = orchestrator.ApplyAIDecision(*b, text, decision, snap.Teams, snap.Personas, snap.Skills, snap.Devices, opts)
+			result = orchestrator.ApplyAIDecision(*b, text, decision, snap.TeamsForWorkspace(wsID), snap.Personas, snap.Skills, snap.Devices, opts)
 			*b = result.Board
 			if result.UpdatedTeams != nil {
-				snap.Teams = result.UpdatedTeams
+				snap.ReplaceTeams(result.UpdatedTeams)
 			}
 		case errors.Is(thinkErr, orchestrator.ErrNoAIBackend):
-			result = orchestrator.ProcessMessage(*b, text, snap.Teams, snap.Personas, snap.Skills, snap.Devices, opts)
+			result = orchestrator.ProcessMessage(*b, text, snap.TeamsForWorkspace(wsID), snap.Personas, snap.Skills, snap.Devices, opts)
 			*b = result.Board
 			if result.UpdatedTeams != nil {
-				snap.Teams = result.UpdatedTeams
+				snap.ReplaceTeams(result.UpdatedTeams)
 			}
 		default:
 			log.Printf("[orchestrator] AI backend error: %v", thinkErr)
@@ -952,6 +1023,9 @@ func (s *Server) runDetachedOrchestratorTurn(
 		return
 	}
 	_ = s.applyOrchestratorSideEffects(wsID, updated, result)
+	if result.UpdatedTeams != nil {
+		s.hub.BroadcastAll(protocol.EventSnapshot, s.store.Snapshot())
+	}
 }
 
 func (s *Server) applyOrchestratorSideEffects(id string, updated domain.Board, result orchestrator.Result) domain.Board {
@@ -1162,15 +1236,16 @@ func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 		return
 	}
+	wsTeams := snap.TeamsForWorkspace(id)
 	var team *domain.AgentTeam
-	for i := range snap.Teams {
-		if snap.Teams[i].ID == board.ActiveTeamID {
-			team = &snap.Teams[i]
+	for i := range wsTeams {
+		if wsTeams[i].ID == board.ActiveTeamID {
+			team = &wsTeams[i]
 			break
 		}
 	}
-	if team == nil && len(snap.Teams) > 0 {
-		team = &snap.Teams[0]
+	if team == nil && len(wsTeams) > 0 {
+		team = &wsTeams[0]
 	}
 	resp := orchestrator.ComputeContextAwareSuggestions(board, team, snap.Personas, snap.Skills, snap.Devices, s.cfg.SimMode)
 	writeJSON(w, http.StatusOK, resp)
@@ -1181,7 +1256,7 @@ func (s *Server) handleCloseGoal(w http.ResponseWriter, r *http.Request) {
 	var archived *domain.ArchivedGoal
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
 		teamName := "Active Team"
-		for _, t := range snap.Teams {
+		for _, t := range snap.TeamsForWorkspace(id) {
 			if t.ID == b.ActiveTeamID {
 				teamName = t.Name
 				break
@@ -1509,26 +1584,91 @@ func (s *Server) handleDownloadDiff(w http.ResponseWriter, r *http.Request) {
 
 // --- Studio: Teams, Library, Devices ---
 
-func (s *Server) handleListTeams(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.Snapshot().Teams)
+type apiError struct {
+	status int
+	msg    string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+func boardExists(snap *domain.WorkspaceSnapshot, wsID string) bool {
+	if wsID == "" {
+		return false
+	}
+	for _, b := range snap.Boards {
+		if b.ID == wsID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
+	snap := s.store.Snapshot()
+	if pathWS := r.PathValue("id"); pathWS != "" {
+		if !boardExists(&snap, pathWS) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, snap.TeamsForWorkspace(pathWS))
+		return
+	}
+	wsID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+	if wsID != "" {
+		if !boardExists(&snap, wsID) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "workspace not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, snap.TeamsForWorkspace(wsID))
+		return
+	}
+	defWS := snap.DefaultWorkspaceID()
+	writeJSON(w, http.StatusOK, snap.TeamsForWorkspace(defWS))
 }
 
 func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
+	pathWS := r.PathValue("id")
+	pathTeamID := r.PathValue("teamId")
+
 	var team domain.AgentTeam
 	if err := decodeJSON(r, &team); err != nil || strings.TrimSpace(team.Name) == "" {
+		if pathWS != "" {
+			snap := s.store.Snapshot()
+			if !boardExists(&snap, pathWS) {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+				return
+			}
+			if pathTeamID != "" {
+				for _, existing := range snap.Teams {
+					if existing.ID == pathTeamID && existing.WorkspaceID != pathWS {
+						writeJSON(w, http.StatusNotFound, map[string]any{"error": "team not found"})
+						return
+					}
+				}
+			}
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid team"})
 		return
 	}
-	if pid := r.PathValue("id"); pid != "" {
-		team.ID = pid
+	if pathTeamID != "" {
+		team.ID = pathTeamID
 	}
 	if team.ID == "" {
 		team.ID = uid("team")
+	}
+	if team.Members == nil {
+		team.Members = []domain.TeamMember{}
+	}
+	if team.Guardrails == nil {
+		team.Guardrails = []string{}
 	}
 	for i := range team.Members {
 		m := &team.Members[i]
 		if m.ID == "" {
 			m.ID = uid("mem")
+		}
+		if m.SkillIDs == nil {
+			m.SkillIDs = []string{}
 		}
 		seed := strings.TrimSpace(m.Name)
 		if seed == "" {
@@ -1538,28 +1678,121 @@ func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
 			m.AvatarURL = avatar.RingsDataURI(seed)
 		}
 	}
-	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+
+	queryWS := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+	err := s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		if pathWS != "" {
+			if !boardExists(snap, pathWS) {
+				return &apiError{status: http.StatusNotFound, msg: "workspace not found"}
+			}
+			for i := range snap.Teams {
+				if snap.Teams[i].ID == team.ID {
+					if snap.Teams[i].WorkspaceID != pathWS {
+						return &apiError{status: http.StatusNotFound, msg: "team not found"}
+					}
+					team.WorkspaceID = snap.Teams[i].WorkspaceID
+					snap.Teams[i] = team
+					return nil
+				}
+			}
+			team.WorkspaceID = pathWS
+			snap.Teams = append([]domain.AgentTeam{team}, snap.Teams...)
+			return nil
+		}
+
+		// Legacy unscoped route: resolve ?workspaceId=, then body workspaceId, then default workspace.
+		explicitWS := queryWS
+		if explicitWS == "" {
+			explicitWS = strings.TrimSpace(team.WorkspaceID)
+		}
+		if explicitWS != "" && !boardExists(snap, explicitWS) {
+			return &apiError{status: http.StatusBadRequest, msg: "workspace not found"}
+		}
 		for i := range snap.Teams {
 			if snap.Teams[i].ID == team.ID {
+				// Existing team always keeps its owning workspace.
+				if snap.Teams[i].WorkspaceID != "" {
+					team.WorkspaceID = snap.Teams[i].WorkspaceID
+				} else if explicitWS != "" {
+					team.WorkspaceID = explicitWS
+				} else {
+					team.WorkspaceID = snap.DefaultWorkspaceID()
+				}
 				snap.Teams[i] = team
 				return nil
 			}
 		}
+		targetWS := explicitWS
+		if targetWS == "" {
+			targetWS = snap.DefaultWorkspaceID()
+		}
+		if targetWS == "" {
+			return &apiError{status: http.StatusBadRequest, msg: "workspace not found"}
+		}
+		team.WorkspaceID = targetWS
 		snap.Teams = append([]domain.AgentTeam{team}, snap.Teams...)
 		return nil
 	})
+	if err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) {
+			writeJSON(w, ae.status, map[string]any{"error": ae.msg})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	s.hub.BroadcastAll(protocol.EventSnapshot, s.store.Snapshot())
 	writeJSON(w, http.StatusOK, team)
 }
 
 func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
-	tid := r.PathValue("id")
-	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
-		next := make([]domain.AgentTeam, 0, len(snap.Teams))
-		for _, t := range snap.Teams {
-			if t.ID != tid {
+	pathWS := r.PathValue("id")
+	tid := r.PathValue("teamId")
+	queryWS := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+
+	err := s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		if pathWS != "" {
+			if !boardExists(snap, pathWS) {
+				return &apiError{status: http.StatusNotFound, msg: "workspace not found"}
+			}
+			found := false
+			next := make([]domain.AgentTeam, 0, len(snap.Teams))
+			for _, t := range snap.Teams {
+				if t.ID == tid {
+					if t.WorkspaceID != pathWS {
+						return &apiError{status: http.StatusNotFound, msg: "team not found"}
+					}
+					found = true
+					continue
+				}
 				next = append(next, t)
 			}
+			if !found {
+				return &apiError{status: http.StatusNotFound, msg: "team not found"}
+			}
+			snap.Teams = next
+			for i := range snap.Boards {
+				if snap.Boards[i].ID == pathWS && snap.Boards[i].ActiveTeamID == tid {
+					snap.Boards[i].ActiveTeamID = ""
+				}
+			}
+			return nil
+		}
+
+		// Legacy unscoped route.
+		if queryWS != "" && !boardExists(snap, queryWS) {
+			return &apiError{status: http.StatusBadRequest, msg: "workspace not found"}
+		}
+		next := make([]domain.AgentTeam, 0, len(snap.Teams))
+		for _, t := range snap.Teams {
+			if t.ID == tid {
+				if queryWS != "" && t.WorkspaceID != queryWS {
+					return &apiError{status: http.StatusNotFound, msg: "team not found"}
+				}
+				continue
+			}
+			next = append(next, t)
 		}
 		snap.Teams = next
 		for i := range snap.Boards {
@@ -1569,6 +1802,15 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) {
+			writeJSON(w, ae.status, map[string]any{"error": ae.msg})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	s.hub.BroadcastAll(protocol.EventSnapshot, s.store.Snapshot())
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": tid})
 }
@@ -1584,9 +1826,10 @@ func (s *Server) handleSetActiveTeam(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
 		var team *domain.AgentTeam
-		for i := range snap.Teams {
-			if snap.Teams[i].ID == body.TeamID {
-				team = &snap.Teams[i]
+		wsTeams := snap.TeamsForWorkspace(id)
+		for i := range wsTeams {
+			if wsTeams[i].ID == body.TeamID {
+				team = &wsTeams[i]
 				break
 			}
 		}
