@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   IMAGE_FOOTER_HEIGHT,
+  cascadePosition,
   describeImageFailure,
   fitImageSize,
   imageBaseName,
@@ -55,5 +56,17 @@ describe('imageNode helpers', () => {
     assert.equal(describeImageFailure(404, 'nope'), 'nope');
     assert.equal(describeImageFailure(503), 'Device is offline');
     assert.equal(describeImageFailure(0), 'Could not load image');
+  });
+
+  it('cascades new images placed on an occupied spot', () => {
+    assert.deepEqual(cascadePosition([], 100, 100), { x: 100, y: 100 });
+    const nodes = [
+      { x: 100, y: 100 },
+      { x: 132, y: 132 },
+      { x: 500, y: 500 },
+    ];
+    assert.deepEqual(cascadePosition(nodes, 100, 100), { x: 164, y: 164 });
+    assert.deepEqual(cascadePosition(nodes, 102, 98), { x: 166, y: 162 });
+    assert.deepEqual(cascadePosition(nodes, 300, 100), { x: 300, y: 100 });
   });
 });
