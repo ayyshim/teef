@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isTeamAllowed, mergeWorkspaceTeams, resolveActiveTeamId, teamsForWorkspace } from './teamScope';
+import { isTeamAllowed, mergeWorkspaceTeams, teamsForWorkspace } from './teamScope';
 
 // Run with: node --import jiti/register --test src/lib/teamScope.test.ts
 
@@ -34,22 +34,6 @@ describe('team workspace scoping', () => {
     assert.deepEqual(mergeWorkspaceTeams([moved], 'ws-1', [widened]), [widened]);
   });
 
-  it('keeps the active team when it is allowed', () => {
-    const teams = [team('one', ['ws-1']), team('all', [])];
-    assert.equal(resolveActiveTeamId(teams, 'ws-1', 'all'), 'all');
-  });
-
-  it('falls back to an allowed team when the active team is not allowed', () => {
-    const teams = [team('two', ['ws-2']), team('all', [])];
-    assert.equal(resolveActiveTeamId(teams, 'ws-1', 'two'), 'all');
-  });
-
-  it('falls back to none when no team is allowed', () => {
-    const teams = [team('two', ['ws-2'])];
-    assert.equal(resolveActiveTeamId(teams, 'ws-1', 'two'), '');
-    assert.equal(resolveActiveTeamId([], 'ws-1', ''), '');
-  });
-
   it('treats a null allowed list from JSON as all workspaces', () => {
     assert.equal(isTeamAllowed({ allowedWorkspaceIds: null as unknown as string[] }, 'ws-1'), true);
   });
@@ -61,6 +45,5 @@ describe('team workspace scoping', () => {
     assert.deepEqual(teamsForWorkspace(widened, 'ws-2').map((t) => t.id), ['t', 'all']);
     const narrowed = widened.map((t) => (t.id === 't' ? { ...t, allowedWorkspaceIds: ['ws-2'] } : t));
     assert.deepEqual(teamsForWorkspace(narrowed, 'ws-1').map((t) => t.id), ['all']);
-    assert.equal(resolveActiveTeamId(narrowed, 'ws-1', 't'), 'all');
   });
 });

@@ -16,7 +16,7 @@ import {
   stepBoardSimulation,
 } from '../engine/simulator';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
-import { mergeWorkspaceTeams, resolveActiveTeamId, teamsForWorkspace } from '../lib/teamScope';
+import { mergeWorkspaceTeams, teamsForWorkspace } from '../lib/teamScope';
 import {
   applyLayoutPositionsToBoard,
   cancelActiveTidyAnimation,
@@ -570,34 +570,13 @@ export function useBoardStore() {
               return;
             }
             applySnapshot(snap);
-            // Keep the active team only if it is allowed here; else use an allowed team or none.
-            const current = snap.boards?.find((b) => b.id === boardId);
-            if (current?.activeTeamId && Array.isArray(snap.teams)) {
-              const nextId = resolveActiveTeamId(
-                snap.teams.map(normalizeTeam),
-                boardId,
-                current.activeTeamId
-              );
-              if (nextId !== current.activeTeamId) {
-                if (nextId) {
-                  void hubApi
-                    .setActiveTeam(boardId, nextId)
-                    .then(replaceBoard)
-                    .catch(() => undefined);
-                } else {
-                  setBoards((prev) =>
-                    prev.map((b) => (b.id === boardId ? { ...b, activeTeamId: '' } : b))
-                  );
-                }
-              }
-            }
           })
           .catch(() => {
             // ignore transient fetch errors; the workspace socket sends a scoped snapshot on connect
           });
       }
     },
-    [applySnapshot, hubConnected, replaceBoard, switchToBoard]
+    [applySnapshot, hubConnected, switchToBoard]
   );
 
   const createNewBoard = useCallback(
