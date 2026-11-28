@@ -102,6 +102,7 @@ function agentStatusMeta(status: AgentNode['status']) {
     case 'stuck':
       return { label: 'Stuck', bar: '#EA580C', text: 'text-[#EA580C] dark:text-[#FB923C]' };
     case 'needs_you':
+    case 'waiting_human':
       return { label: 'Needs You', bar: '#EF4444', text: 'text-[#DC2626] dark:text-[#F87171]' };
     case 'done':
     case 'approved':
@@ -313,7 +314,7 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
       };
     });
     const totalComputeSec = allTasks.reduce((acc, t) => acc + t.agent.elapsedSeconds, 0);
-    const blockedCount = allTasks.filter((t) => t.agent.status === 'needs_you').length;
+    const blockedCount = allTasks.filter((t) => (t.agent.status === 'needs_you' || t.agent.status === 'waiting_human')).length;
     const completedSteps = allTasks.reduce(
       (acc, t) => acc + t.agent.steps.filter((s) => s.done).length,
       0

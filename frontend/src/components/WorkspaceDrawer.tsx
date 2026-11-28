@@ -685,7 +685,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               (a) => a.status === 'running' || a.status === 'revising'
             ).length;
             const queuedCount = liveAgents.filter(
-              (a) => a.status === 'queued' || a.status === 'paused' || a.status === 'needs_you'
+              (a) => a.status === 'queued' || a.status === 'paused' || (a.status === 'needs_you' || a.status === 'waiting_human')
             ).length;
             const alertCount = liveAgents.filter(
               (a) => a.status === 'error' || a.status === 'stuck'
@@ -714,7 +714,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               const liveLine =
                 pod.status === 'error'
                   ? pod.errorMessage || pod.waitingOn || latestTerm
-                  : (pod.status === 'stuck' || pod.status === 'queued' || pod.status === 'paused' || pod.status === 'needs_you') &&
+                  : (pod.status === 'stuck' || pod.status === 'queued' || pod.status === 'paused' || (pod.status === 'needs_you' || pod.status === 'waiting_human')) &&
                       pod.waitingOn
                     ? pod.waitingOn
                     : pod.status === 'done' && pod.resultSummary
@@ -793,7 +793,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                         ? 'text-[#DC2626] dark:text-[#F87171]'
                         : pod.status === 'stuck'
                           ? 'text-[#EA580C] dark:text-[#FB923C]'
-                          : pod.status === 'queued' || pod.status === 'paused' || pod.status === 'needs_you'
+                          : pod.status === 'queued' || pod.status === 'paused' || (pod.status === 'needs_you' || pod.status === 'waiting_human')
                             ? 'text-[#B45309] dark:text-[#FBBF24]'
                             : 'text-[#5B6270] dark:text-[#94A0B8]'
                     }`}
