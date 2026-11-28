@@ -60,7 +60,7 @@ func NewTunnel(cfg *Config, cfgPath string, adapters []CLIAdapter) (*Tunnel, err
 	}
 	t.runner = NewRunner(cfg.DeviceID, sb, adapters, t.sendFrame)
 	if !strings.EqualFold(strings.TrimSpace(os.Getenv("TEEF_BROWSER")), "off") {
-		t.browser = browser.NewRuntime(browserDataDir(cfgPath), t.emitBrowser)
+		t.browser = browser.NewRuntime(BrowserDataDir(cfgPath), t.emitBrowser)
 		t.runner.SetBrowserTools(t.browser.MCP)
 		t.inputs = make(chan browserInput, 256)
 		go t.relayInputs()
@@ -73,8 +73,8 @@ type browserInput struct {
 	ev     protocol.BrowserInput
 }
 
-// browserDataDir keeps the managed Chromium and its profiles next to device.json.
-func browserDataDir(cfgPath string) string {
+// BrowserDataDir keeps the managed Chromium and its profiles next to device.json.
+func BrowserDataDir(cfgPath string) string {
 	if cfgPath == "" {
 		cfgPath = DefaultConfigPath()
 	}

@@ -15,7 +15,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/ayyshim/teef/backend/internal/browser"
 	"github.com/ayyshim/teef/backend/internal/daemon"
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/proc"
@@ -47,6 +49,8 @@ func main() {
 		cmdLogs(args)
 	case "status":
 		cmdStatus(args)
+	case "browser":
+		cmdBrowser(args)
 	case "update":
 		cmdUpdate(args)
 	case "version", "-v", "--version":
@@ -74,6 +78,7 @@ Commands:
   stop       Stop detached daemon
   logs       Show recent daemon logs
   status     Show pairing, detected CLIs, shared folders, and daemon status
+  browser    Show the managed browser (Chromium download, open sessions) or install it now
   update     Self-update teefd binary (latest or pinned --version)
   version    Print binary version
   help       Show help for teefd or a specific command
@@ -101,6 +106,8 @@ func cmdHelp(args []string) {
 		cmdLogs([]string{"-h"})
 	case "status":
 		cmdStatus([]string{"-h"})
+	case "browser":
+		cmdBrowser([]string{"-h"})
 	case "update":
 		cmdUpdate([]string{"-h"})
 	case "version":
@@ -426,6 +433,132 @@ func cmdStatus(args []string) {
 	for _, d := range cfg.SharedDirs {
 		fmt.Printf("  - %s (%s)\n", d.Path, d.RepoName)
 	}
+	fmt.Printf("Browser: %s\n", browserSummary(browser.NewInstaller(daemon.BrowserDataDir(*cfgPath))))
+}
+
+func cmdBrowser(args []string) {
+	sub := "status"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub, args = args[0], args[1:]
+	}
+	fs := flag.NewFlagSet("browser", flag.ContinueOnError)
+	cfgPath := fs.String("config", daemon.DefaultConfigPath(), "Device config file path")
+	if !parseFlags(fs, args, "Usage: teefd browser [status|install] [flags]\n\n"+
+		"status   Show whether Chromium is downloaded, a download in progress, and open browser sessions (default)\n"+
+		"install  Download Chromium now instead of on the first browser task") {
+		return
+	}
+	dataDir := daemon.BrowserDataDir(*cfgPath)
+	inst := browser.NewInstaller(dataDir)
+	switch sub {
+	case "status":
+		pidFile, _ := daemonProcPaths(*cfgPath)
+		_, running := proc.IsRunning(pidFile)
+		printBrowserStatus(inst, dataDir, running)
+	case "install":
+		downloaded := false
+		inst.Logf = func(format string, a ...any) {
+			downloaded = true
+			fmt.Printf(format+"\n", a...)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		bin, err := inst.Ensure(ctx)
+		if err != nil {
+			log.Fatalf("[teefd] browser install: %v", err)
+		}
+		switch info, ok := inst.Installed(); {
+		case downloaded:
+		case ok && inst.ExecPath == "":
+			fmt.Printf("Chromium %s is already installed: %s\n", info.Version, info.Binary)
+		default:
+			fmt.Printf("Chromium is ready: %s\n", bin)
+		}
+	default:
+		fmt.Fprintf(os.Stderr, "unknown browser command: %s (use status or install)\n", sub)
+		os.Exit(2)
+	}
+}
+
+// browserSummary is the one-line Chromium state shown by `teefd status` and `teefd browser`.
+func browserSummary(inst *browser.Installer) string {
+	if inst.ExecPath != "" {
+		return "using TEEF_CHROMIUM_PATH (" + inst.ExecPath + ")"
+	}
+	if info, ok := inst.Installed(); ok {
+		return fmt.Sprintf("Chromium %s ready (downloaded %s)", info.Version, info.InstalledAt.Local().Format("2006-01-02 15:04"))
+	}
+	if mb, ok := chromiumDownloadInProgress(inst.Dir); ok {
+		return fmt.Sprintf("downloading Chromium now (%d MB so far)", mb)
+	}
+	return "Chromium not downloaded yet; it downloads on the first browser task, or run `teefd browser install`"
+}
+
+// chromiumDownloadInProgress reports the size of a partial Chromium download, if any.
+func chromiumDownloadInProgress(dir string) (int64, bool) {
+	matches, _ := filepath.Glob(filepath.Join(dir, "download-*.zip"))
+	var newest os.FileInfo
+	for _, m := range matches {
+		if fi, err := os.Stat(m); err == nil && (newest == nil || fi.ModTime().After(newest.ModTime())) {
+			newest = fi
+		}
+	}
+	// A file untouched for minutes is left over from an interrupted download.
+	if newest == nil || time.Since(newest.ModTime()) > 2*time.Minute {
+		return 0, false
+	}
+	return newest.Size() >> 20, true
+}
+
+func printBrowserStatus(inst *browser.Installer, dataDir string, daemonRunning bool) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TEEF_BROWSER")), "off") {
+		fmt.Println("Note:     TEEF_BROWSER=off is set in this shell; a daemon started with it runs without the browser")
+	}
+	fmt.Println("Browser:  " + browserSummary(inst))
+	if info, ok := inst.Installed(); ok && inst.ExecPath == "" {
+		fmt.Println("Binary:   " + info.Binary)
+	}
+	if !daemonRunning {
+		fmt.Println("Sessions: none (daemon stopped)")
+		return
+	}
+	sessions, err := browser.ReadSessions(dataDir)
+	if err != nil {
+		fmt.Printf("Sessions: unreadable (%v)\n", err)
+		return
+	}
+	if len(sessions) == 0 {
+		fmt.Println("Sessions: none open (a pod's browser starts on its first browser action)")
+		return
+	}
+	fmt.Printf("Sessions (%d):\n", len(sessions))
+	for _, s := range sessions {
+		where := s.URL
+		if s.Title != "" {
+			where = s.Title + " (" + s.URL + ")"
+		}
+		fmt.Printf("  - pod %s: %s", s.PodID, browserStateLabel(s))
+		if where != "" {
+			fmt.Printf(" · %s", where)
+		}
+		fmt.Println()
+	}
+}
+
+func browserStateLabel(s browser.SessionInfo) string {
+	switch s.State {
+	case "starting":
+		return "starting (downloading or launching Chromium)"
+	case "agent":
+		return "agent in control"
+	case "awaiting_operator":
+		return "needs you: " + s.Reason
+	case "operator":
+		return "you are in control"
+	case "error":
+		return "error: " + s.Error
+	}
+	return s.State
 }
 
 func cmdUpdate(args []string) {
