@@ -49,6 +49,7 @@ import {
   getShortId,
   MentionPrefix,
 } from '../lib/shortId';
+import { AttachButton, AttachmentChips, useAttachments } from './AttachmentComposer';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ShortIdBadge } from './ShortIdBadge';
 import {
@@ -93,9 +94,10 @@ interface WorkspaceDrawerProps {
   onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
   onClearChatSeed: () => void;
+  attachmentsEnabled: boolean;
   onSendOrchestrator: (
     text: string,
-    options?: { replyToMessageId?: string; goalId?: string }
+    options?: { replyToMessageId?: string; goalId?: string; attachmentIds?: string[] }
   ) => void;
   onOpenStudioTab: (tab: 'teams' | 'library' | 'devices') => void;
   onFocusNode: (nodeId: string) => void;
@@ -181,6 +183,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   onTabChange,
   onClose,
   onClearChatSeed,
+  attachmentsEnabled,
   onSendOrchestrator,
   onOpenStudioTab,
   onFocusNode,
@@ -203,6 +206,11 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   );
   const [chatFilter, setChatFilter] = useState<ChatFilterMode>('all');
   const [goalFilterId, setGoalFilterId] = useState<string>('all');
+  const attachments = useAttachments({
+    workspaceId: board.id,
+    source: 'orchestrator_chat',
+    enabled: attachmentsEnabled,
+  });
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, boolean>>({});
   const [replyingToId, setReplyingToId] = useState<string | null>(null);
   const [threadDraft, setThreadDraft] = useState('');
@@ -511,11 +519,13 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
 
   const handleChatSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!chatInput.trim() || orchestratorThinking) return;
+    if ((!chatInput.trim() && attachments.ids.length === 0) || orchestratorThinking || attachments.uploading) return;
     isNearBottomRef.current = true;
     onSendOrchestrator(chatInput.trim(), {
       goalId: goalFilterId !== 'all' ? goalFilterId : undefined,
+      attachmentIds: attachments.ids.length > 0 ? attachments.ids : undefined,
     });
+    attachments.clear();
     setChatInput('');
     setChatCursor(0);
     setMentionDismissedToken(null);
@@ -1567,9 +1577,15 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               </div>
             )}
 
-            <div className="rounded-xl border border-[#E5E2D9] dark:border-[#283040] bg-[#F7F6F3] dark:bg-[#0F1218] focus-within:border-[#E05A47] p-2 flex items-end gap-2">
+            <AttachmentChips items={attachments.items} onRemove={attachments.remove} />
+            <div
+              {...attachments.dropProps}
+              className="rounded-xl border border-[#E5E2D9] dark:border-[#283040] bg-[#F7F6F3] dark:bg-[#0F1218] focus-within:border-[#E05A47] p-2 flex items-end gap-2"
+            >
+              {attachmentsEnabled && <AttachButton onFiles={attachments.addFiles} />}
               <textarea
                 ref={chatInputRef}
+                onPaste={attachments.onPaste}
                 rows={2}
                 value={chatInput}
                 onChange={(e) => {
@@ -1619,7 +1635,11 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               />
               <button
                 type="submit"
-                disabled={!chatInput.trim() || orchestratorThinking}
+                disabled={
+                  (!chatInput.trim() && attachments.ids.length === 0) ||
+                  orchestratorThinking ||
+                  attachments.uploading
+                }
                 aria-label="Send to Orchestrator"
                 className="w-8 h-8 rounded-lg bg-[#E05A47] hover:bg-[#C94937] disabled:opacity-40 text-white inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
               >

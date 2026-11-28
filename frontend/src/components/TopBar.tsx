@@ -171,7 +171,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
                 <div className="space-y-0.5 max-h-60 overflow-y-auto">
                   {activeBoards.map((board) => {
-                    const team = teams.find((t) => t.id === board.activeTeamId);
+                    const team = teams.find((t) => t.id === board.activeTeamId && t.workspaceId === board.id);
                     const dirs = board.mountedDirectories?.length ?? 0;
                     return (
                       <button

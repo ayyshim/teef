@@ -1172,6 +1172,7 @@ export function computeContextAwareSuggestions(
 export interface OrchestratorOptions {
   replyToMessageId?: string;
   goalId?: string;
+  attachmentIds?: string[];
 }
 
 function isNonMutatingInquiry(lower: string): boolean {

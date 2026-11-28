@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AgentNode, Skill } from '../types/board';
 import { formatMentionTag, getShortId } from '../lib/shortId';
+import { AttachButton, AttachmentChips, useAttachments } from './AttachmentComposer';
 import { ChatMarkdown } from './ChatMarkdown';
 import { MemberAvatar } from './MemberAvatar';
 import { ShortIdBadge } from './ShortIdBadge';
@@ -21,16 +22,30 @@ interface AgentInspectorModalProps {
   agent: AgentNode | null;
   skills: Skill[];
   onClose: () => void;
+  workspaceId: string;
+  attachmentsEnabled: boolean;
+  onSendToAgent: (agentId: string, text: string, attachmentIds: string[]) => void;
   onSteerViaOrchestrator: (message: string) => void;
 }
 
 export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
   agent,
   skills,
+  workspaceId,
+  attachmentsEnabled,
+  onSendToAgent,
   onClose,
   onSteerViaOrchestrator,
 }) => {
   const [steerNote, setSteerNote] = useState('');
+  const attachments = useAttachments({
+    workspaceId,
+    source: 'agent_chat',
+    enabled: attachmentsEnabled && Boolean(agent),
+  });
+  const clearAttachments = attachments.clear;
+  // Pending files belong to one pod; drop them when another pod is inspected or the modal closes.
+  useEffect(() => clearAttachments, [agent?.id, clearAttachments]);
 
   if (!agent) return null;
 
@@ -40,8 +55,15 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
 
   const handleSteer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!steerNote.trim()) return;
-    onSteerViaOrchestrator(`Steer ${agent.persona}: ${steerNote.trim()}`);
+    if (attachments.uploading) return;
+    if (attachments.ids.length > 0) {
+      onSendToAgent(agent.id, steerNote, attachments.ids);
+      attachments.clear();
+    } else if (steerNote.trim()) {
+      onSteerViaOrchestrator(`Steer ${agent.persona}: ${steerNote.trim()}`);
+    } else {
+      return;
+    }
     setSteerNote('');
     onClose();
   };
@@ -284,25 +306,30 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
           </div>
         </div>
 
-        {/* Footer: Steer via Orchestrator */}
+        {/* Footer: steer via Orchestrator, or message the pod directly with attachments */}
         <form
           onSubmit={handleSteer}
-          className="px-6 py-4 border-t border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F7] dark:bg-[#10141C] flex items-center gap-2"
+          className="px-6 py-4 border-t border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F7] dark:bg-[#10141C] space-y-2"
         >
-          <input
-            value={steerNote}
-            onChange={(e) => setSteerNote(e.target.value)}
-            placeholder={`Tell Orchestrator how to steer ${agent.persona} (e.g. "add retry test for 504s")...`}
-            className="flex-1 text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#E05A47]"
-          />
-          <button
-            type="submit"
-            disabled={!steerNote.trim()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E05A47] hover:bg-[#C94937] disabled:opacity-40 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            Steer via Orchestrator
-          </button>
+          <AttachmentChips items={attachments.items} onRemove={attachments.remove} />
+          <div {...attachments.dropProps} className="flex items-center gap-2">
+            {attachmentsEnabled && <AttachButton onFiles={attachments.addFiles} />}
+            <input
+              value={steerNote}
+              onChange={(e) => setSteerNote(e.target.value)}
+              onPaste={attachments.onPaste}
+              placeholder={`Tell Orchestrator how to steer ${agent.persona} (e.g. "add retry test for 504s")...`}
+              className="flex-1 text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#E05A47]"
+            />
+            <button
+              type="submit"
+              disabled={(!steerNote.trim() && attachments.ids.length === 0) || attachments.uploading}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E05A47] hover:bg-[#C94937] disabled:opacity-40 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {attachments.ids.length > 0 ? 'Send to agent' : 'Steer via Orchestrator'}
+            </button>
+          </div>
         </form>
       </div>
     </div>

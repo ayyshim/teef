@@ -1097,6 +1097,8 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		}
 		prevChatLen := 0
 		prevThinking := false
+		var steerPods []domain.CanvasNode
+		var steerAtts []domain.Attachment
 		updated, err := s.store.MutateBoard(id, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 			// Record history length BEFORE appending opMsg so the AI prompt doesn't duplicate LATEST OPERATOR MESSAGE
 			prevChatLen = len(b.ChatMessages)
@@ -1128,8 +1130,23 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 				ParentMessageID: replyTo,
 				AttachmentIDs:   attIDs,
 			}
-			if len(attIDs) > 0 && ctxGoalID != "" {
-				orchestrator.LinkAttachmentsToGoal(b, attIDs, ctxGoalID, opMsgID)
+			// Link (and steer) only for an explicit goal_id. Otherwise ctxGoalID is just the first goal
+			// on the board; the orchestrator links the files when it creates the goal the message asks for.
+			if len(attIDs) > 0 && goalID != "" {
+				// Only attachments not already linked to a goal are new context for its running pods.
+				fresh := make(map[string]bool, len(attIDs))
+				for _, a := range b.Attachments {
+					if a.GoalID == "" {
+						fresh[a.ID] = true
+					}
+				}
+				orchestrator.LinkAttachmentsToGoal(b, attIDs, goalID, opMsgID)
+				for _, a := range b.Attachments {
+					if fresh[a.ID] && a.GoalID == goalID {
+						steerAtts = append(steerAtts, a)
+					}
+				}
+				steerPods = activePodsForGoal(b, goalID)
 			}
 			b.ChatMessages = append(b.ChatMessages, opMsg)
 			b.OrchestratorThinking = true
@@ -1149,6 +1166,14 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 		s.thinkingMu.Unlock()
 
 		s.hub.Broadcast(id, protocol.EventChatMessage, updated)
+
+		// Mid-flight attachments: forward references and extracted text to the goal's running pods.
+		if len(steerAtts) > 0 {
+			directive := attachmentDirective(steerAtts)
+			for _, pod := range steerPods {
+				s.scheduler.SteerPod(id, pod, directive)
+			}
+		}
 
 		boardBefore := updated
 		boardBefore.ChatMessages = append([]domain.ChatMessage(nil), updated.ChatMessages[:prevChatLen]...)

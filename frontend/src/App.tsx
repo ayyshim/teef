@@ -391,7 +391,7 @@ export default function App() {
 
         {/* Infinite Canvas Viewport */}
         <CanvasViewport
-          key={activeBoard.id}
+          key={`canvas-${activeBoard.id}`}
           board={activeBoard}
           activeTeam={store.activeTeam}
           personas={store.personas}
@@ -457,7 +457,7 @@ export default function App() {
 
         {/* Right Collapsible Orchestrator Chat, Needs You Inbox & Feed Drawer */}
         <WorkspaceDrawer
-          key={activeBoard.id}
+          key={`drawer-${activeBoard.id}`}
           open={drawerOpen}
           activeTab={drawerTab}
           board={activeBoard}
@@ -470,6 +470,7 @@ export default function App() {
           goals={drawerGoals}
           chatMessages={activeBoard.chatMessages ?? []}
           chatSeedText={chatSeedText}
+          attachmentsEnabled={store.hubConnected}
           orchestratorThinking={store.orchestratorThinking}
           orchestratorThinkingSteps={store.orchestratorThinkingSteps}
           inboxItems={activeBoard.inboxItems}
@@ -490,7 +491,7 @@ export default function App() {
 
       {/* Hub Studio Modal: Client Devices & Dirs, Teams, Personas, Skills */}
       <StudioModal
-        key={activeBoard.id}
+        key={`studio-${activeBoard.id}`}
         open={studioOpen}
         initialTab={studioTab}
         workspaceId={activeBoard.id}
@@ -520,9 +521,12 @@ export default function App() {
 
       {/* Remote Agent Pod CLI Session Inspector */}
       <AgentInspectorModal
-        key={activeBoard.id}
+        key={`inspector-${activeBoard.id}`}
         agent={inspectedAgent}
         skills={store.skills}
+        workspaceId={activeBoard.id}
+        attachmentsEnabled={store.hubConnected}
+        onSendToAgent={store.sendAgentMessage}
         onClose={() => setInspectedAgentId(null)}
         onSteerViaOrchestrator={(msg) => {
           setDrawerOpen(true);
@@ -533,7 +537,7 @@ export default function App() {
 
       {/* Unified Workspace Explorer, History & Agent Activity Timeline */}
       <FilesExplorerModal
-        key={activeBoard.id}
+        key={`files-${activeBoard.id}`}
         open={explorerOpen}
         initialTab={explorerTab}
         board={activeBoard}
@@ -550,7 +554,7 @@ export default function App() {
 
       {/* Expanded Code Diff Review Modal */}
       <DiffModal
-        key={activeBoard.id}
+        key={`diff-${activeBoard.id}`}
         diff={inspectedDiff}
         nodes={activeBoard.nodes}
         onClose={() => setInspectedDiffId(null)}
