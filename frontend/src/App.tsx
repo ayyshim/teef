@@ -525,6 +525,7 @@ export default function App() {
       {/* Expanded Code Diff Review Modal */}
       <DiffModal
         diff={inspectedDiff}
+        nodes={activeBoard.nodes}
         onClose={() => setInspectedDiffId(null)}
         onApprove={store.approveDiff}
         onRequestChanges={store.requestDiffChanges}
