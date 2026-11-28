@@ -16,6 +16,7 @@ import {
   stepBoardSimulation,
 } from '../engine/simulator';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
+import { resolveActiveTeamId, teamsForWorkspace } from '../lib/teamScope';
 import {
   applyLayoutPositionsToBoard,
   cancelActiveTidyAnimation,
@@ -86,6 +87,7 @@ function normalizeTeam(t: AgentTeam): AgentTeam {
       ? t.members.map((m) => ({ ...m, skillIds: Array.isArray(m.skillIds) ? m.skillIds : [] }))
       : [],
     guardrails: Array.isArray(t.guardrails) ? t.guardrails : [],
+    allowedWorkspaceIds: Array.isArray(t.allowedWorkspaceIds) ? t.allowedWorkspaceIds : [],
   };
 }
 
@@ -94,8 +96,9 @@ function mergeWorkspaceTeams(
   workspaceId: string,
   scoped: AgentTeam[]
 ): AgentTeam[] {
+  const scopedIds = new Set(scoped.map((t) => t.id));
   return [
-    ...all.filter((t) => t.workspaceId !== workspaceId),
+    ...all.filter((t) => t.workspaceId !== workspaceId && !scopedIds.has(t.id)),
     ...scoped.map((t) => normalizeTeam({ ...t, workspaceId: t.workspaceId || workspaceId })),
   ];
 }
@@ -215,7 +218,7 @@ export function useBoardStore() {
   const orchestratorThinkingSteps = activeBoard?.orchestratorThinkingSteps ?? [];
 
   const workspaceTeams = useMemo(
-    () => (activeBoard ? teams.filter((t) => t.workspaceId === activeBoard.id) : []),
+    () => (activeBoard ? teamsForWorkspace(teams, activeBoard.id) : []),
     [teams, activeBoard?.id]
   );
 
@@ -564,7 +567,7 @@ export function useBoardStore() {
             return saved ? { ...b, viewport: saved } : b;
           })
         );
-        setTeams((prev) => prev.filter((t) => t.workspaceId === boardId));
+        setTeams((prev) => teamsForWorkspace(prev, boardId));
       }
       switchToBoard(boardId);
       const switchSeq = workspaceSwitchSeqRef.current;
@@ -579,13 +582,34 @@ export function useBoardStore() {
               return;
             }
             applySnapshot(snap);
+            // Keep the active team only if it is allowed here; else use an allowed team or none.
+            const current = snap.boards?.find((b) => b.id === boardId);
+            if (current?.activeTeamId && Array.isArray(snap.teams)) {
+              const nextId = resolveActiveTeamId(
+                snap.teams.map(normalizeTeam),
+                boardId,
+                current.activeTeamId
+              );
+              if (nextId !== current.activeTeamId) {
+                if (nextId) {
+                  void hubApi
+                    .setActiveTeam(boardId, nextId)
+                    .then(replaceBoard)
+                    .catch(() => undefined);
+                } else {
+                  setBoards((prev) =>
+                    prev.map((b) => (b.id === boardId ? { ...b, activeTeamId: '' } : b))
+                  );
+                }
+              }
+            }
           })
           .catch(() => {
             // ignore transient fetch errors; the workspace socket sends a scoped snapshot on connect
           });
       }
     },
-    [applySnapshot, hubConnected, switchToBoard]
+    [applySnapshot, hubConnected, replaceBoard, switchToBoard]
   );
 
   const createNewBoard = useCallback(

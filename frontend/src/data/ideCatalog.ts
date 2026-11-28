@@ -845,6 +845,7 @@ export const INITIAL_TEAMS: AgentTeam[] = [
   {
     id: 'team-moot-court',
     workspaceId: 'board-moot-court',
+    allowedWorkspaceIds: ['board-moot-court'],
     name: 'Moot Court Legal Squad',
     domain: 'Legal',
     mission:
@@ -900,6 +901,7 @@ export const INITIAL_TEAMS: AgentTeam[] = [
   {
     id: 'team-indie-film',
     workspaceId: 'board-indie-film',
+    allowedWorkspaceIds: ['board-indie-film'],
     name: 'Indie Film Production Crew',
     domain: 'Film & Media',
     mission:
@@ -955,6 +957,7 @@ export const INITIAL_TEAMS: AgentTeam[] = [
   {
     id: 'team-fullstack',
     workspaceId: 'board-checkout-v2',
+    allowedWorkspaceIds: ['board-checkout-v2'],
     name: 'Full-Stack Product Squad',
     domain: 'Engineering',
     mission:

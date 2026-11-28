@@ -23,6 +23,9 @@ func (s *WorkspaceSnapshot) Normalize() {
 		if s.Teams[i].Guardrails == nil {
 			s.Teams[i].Guardrails = []string{}
 		}
+		if s.Teams[i].AllowedWorkspaceIDs == nil {
+			s.Teams[i].AllowedWorkspaceIDs = []string{}
+		}
 	}
 	if s.Personas == nil {
 		s.Personas = []PersonaProfile{}

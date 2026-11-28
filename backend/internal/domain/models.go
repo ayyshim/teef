@@ -44,18 +44,18 @@ type DeviceDirectory struct {
 }
 
 type ClientDevice struct {
-	ID            string            `json:"id"`
-	UserID        string            `json:"userId,omitempty"`
-	Name          string            `json:"name"`
-	Hostname      string            `json:"hostname"`
-	OS            string            `json:"os"`
-	Status        string            `json:"status"`
+	ID              string              `json:"id"`
+	UserID          string              `json:"userId,omitempty"`
+	Name            string              `json:"name"`
+	Hostname        string              `json:"hostname"`
+	OS              string              `json:"os"`
+	Status          string              `json:"status"`
 	Location        string              `json:"location"`
 	InstalledClis   []string            `json:"installedClis"`
 	InstalledModels map[string][]string `json:"installedModels,omitempty"`
 	Directories     []DeviceDirectory   `json:"directories"`
-	LastSeen      string            `json:"lastSeen"`
-	TokenHash     string            `json:"-"`
+	LastSeen        string              `json:"lastSeen"`
+	TokenHash       string              `json:"-"`
 }
 
 type MountedDirectory struct {
@@ -109,16 +109,20 @@ type TeamMember struct {
 }
 
 type AgentTeam struct {
-	ID                string       `json:"id"`
-	ShortID           string       `json:"shortId,omitempty"`
-	WorkspaceID       string       `json:"workspaceId"`
-	Name              string       `json:"name"`
-	Domain            string       `json:"domain"`
-	Mission           string       `json:"mission"`
-	AutonomyPolicy    string       `json:"autonomyPolicy"`
-	CollaborationMode string       `json:"collaborationMode"`
-	Members           []TeamMember `json:"members"`
-	Guardrails        []string     `json:"guardrails"`
+	ID      string `json:"id"`
+	ShortID string `json:"shortId,omitempty"`
+	// WorkspaceID is the legacy single owner. It is only read to migrate old data into
+	// AllowedWorkspaceIDs and is cleared afterwards.
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	// AllowedWorkspaceIDs lists the workspaces the team is available in; empty means global.
+	AllowedWorkspaceIDs []string     `json:"allowedWorkspaceIds"`
+	Name                string       `json:"name"`
+	Domain              string       `json:"domain"`
+	Mission             string       `json:"mission"`
+	AutonomyPolicy      string       `json:"autonomyPolicy"`
+	CollaborationMode   string       `json:"collaborationMode"`
+	Members             []TeamMember `json:"members"`
+	Guardrails          []string     `json:"guardrails"`
 }
 
 type AgentStep struct {
@@ -378,26 +382,26 @@ type ViewportState struct {
 }
 
 type Board struct {
-	ID                 string             `json:"id"`
-	ShortID            string             `json:"shortId,omitempty"`
-	Name               string             `json:"name"`
-	Subtitle           string             `json:"subtitle"`
-	Logo               string             `json:"logo,omitempty"`
-	Archived           bool               `json:"archived,omitempty"`
-	ActiveTeamID       string             `json:"activeTeamId"`
-	MountedDirectories []MountedDirectory `json:"mountedDirectories"`
-	Viewport           ViewportState      `json:"viewport"`
-	Nodes              []CanvasNode       `json:"nodes"`
-	Edges              []CanvasEdge       `json:"edges"`
-	InboxItems         []InboxItem        `json:"inboxItems"`
-	Activities         []ActivityItem     `json:"activities"`
-	ChatMessages       []ChatMessage      `json:"chatMessages"`
-	Attachments        []Attachment       `json:"attachments,omitempty"`
-	ArchivedGoals      []ArchivedGoal     `json:"archivedGoals,omitempty"`
+	ID                        string             `json:"id"`
+	ShortID                   string             `json:"shortId,omitempty"`
+	Name                      string             `json:"name"`
+	Subtitle                  string             `json:"subtitle"`
+	Logo                      string             `json:"logo,omitempty"`
+	Archived                  bool               `json:"archived,omitempty"`
+	ActiveTeamID              string             `json:"activeTeamId"`
+	MountedDirectories        []MountedDirectory `json:"mountedDirectories"`
+	Viewport                  ViewportState      `json:"viewport"`
+	Nodes                     []CanvasNode       `json:"nodes"`
+	Edges                     []CanvasEdge       `json:"edges"`
+	InboxItems                []InboxItem        `json:"inboxItems"`
+	Activities                []ActivityItem     `json:"activities"`
+	ChatMessages              []ChatMessage      `json:"chatMessages"`
+	Attachments               []Attachment       `json:"attachments,omitempty"`
+	ArchivedGoals             []ArchivedGoal     `json:"archivedGoals,omitempty"`
 	OrchestratorThinking      bool               `json:"orchestratorThinking,omitempty"`
 	OrchestratorThinkingSteps []string           `json:"orchestratorThinkingSteps,omitempty"`
 	SimulationRunning         bool               `json:"simulationRunning"`
-	UpdatedAt            string             `json:"updatedAt"`
+	UpdatedAt                 string             `json:"updatedAt"`
 }
 
 type SuggestedAgentProfile struct {
