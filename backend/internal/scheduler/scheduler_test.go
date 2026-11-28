@@ -243,19 +243,19 @@ func TestBuildDispatchPayloadUsesOwnWorkspaceTeam(t *testing.T) {
 	st := newTestStore(t, domain.WorkspaceSnapshot{
 		Teams: []domain.AgentTeam{
 			{
-				ID:          "team-shared",
-				WorkspaceID: "ws-a",
-				Name:        "Team A",
-				Guardrails:  []string{"Guardrail A only"},
+				ID:                  "team-shared",
+				AllowedWorkspaceIDs: []string{"ws-a"},
+				Name:                "Team A",
+				Guardrails:          []string{"Guardrail A only"},
 				Members: []domain.TeamMember{
 					{ID: "mem-dup", Name: "Ada", Role: "Backend", Autonomy: "ask_always", CustomInstructions: "WS A instructions"},
 				},
 			},
 			{
-				ID:          "team-shared--ws-b",
-				WorkspaceID: "ws-b",
-				Name:        "Team B",
-				Guardrails:  []string{"Guardrail B only"},
+				ID:                  "team-shared--ws-b",
+				AllowedWorkspaceIDs: []string{"ws-b"},
+				Name:                "Team B",
+				Guardrails:          []string{"Guardrail B only"},
 				Members: []domain.TeamMember{
 					{ID: "mem-dup", Name: "Ada", Role: "Backend", Autonomy: "full_auto", CustomInstructions: "WS B instructions"},
 				},
