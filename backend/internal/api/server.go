@@ -203,6 +203,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/devices/pair", s.handlePairDeviceExchange) // called by `teefd pair`
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("GET /api/devices/{id}/files", s.requireAuth(s.handleListDeviceFiles))
+	s.mux.HandleFunc("GET /api/devices/{id}/files/raw", s.requireAuth(s.handleDeviceImage))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateManualDevice))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.requireAuth(s.handleDeleteDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/status", s.requireAuth(s.handleToggleDeviceStatus))
