@@ -700,6 +700,9 @@ func (s *Store) Mutate(fn func(snap *domain.WorkspaceSnapshot) error) error {
 	if err := fn(&s.snapshot); err != nil {
 		return err
 	}
+	for i := range s.snapshot.Boards {
+		s.snapshot.Boards[i].AssignShortIDs()
+	}
 	return s.flushLocked()
 }
 
@@ -711,6 +714,7 @@ func (s *Store) MutateBoard(boardID string, fn func(b *domain.Board, snap *domai
 			if err := fn(&s.snapshot.Boards[i], &s.snapshot); err != nil {
 				return domain.Board{}, err
 			}
+			s.snapshot.Boards[i].AssignShortIDs()
 			_ = s.flushLocked()
 			return cloneBoard(s.snapshot.Boards[i]), nil
 		}

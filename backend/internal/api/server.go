@@ -520,6 +520,8 @@ func (s *Server) handleCreateOperatorNode(w http.ResponseWriter, r *http.Request
 			}
 		}
 		b.Nodes = append(b.Nodes, created)
+		b.AssignShortIDs()
+		created = b.Nodes[len(b.Nodes)-1]
 		b.UpdatedAt = "Just now"
 		return nil
 	})

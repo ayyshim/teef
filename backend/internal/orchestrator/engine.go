@@ -806,6 +806,20 @@ func buildInquiryReply(board domain.Board, text string, team *domain.AgentTeam, 
 	}
 
 	var actions []domain.ChatActionRef
+	if ems := ExtractEntityMentions(text, board); len(ems) > 0 {
+		var blocks []string
+		for _, m := range ems {
+			if !m.Found {
+				blocks = append(blocks, fmt.Sprintf("%s: not found on this workspace.", m.Raw))
+				continue
+			}
+			if m.NodeID != "" {
+				actions = append(actions, domain.ChatActionRef{Label: m.Raw + " · " + m.Title, NodeID: m.NodeID})
+			}
+			blocks = append(blocks, fmt.Sprintf("%s (%s — %s):\n%s", m.Raw, m.Kind, m.Title, m.Content))
+		}
+		return "Referenced entities:\n\n" + strings.Join(blocks, "\n\n"), actions
+	}
 	if mentions := ExtractDevicePathMentions(text, devices); len(mentions) > 0 {
 		var parts []string
 		for _, m := range mentions {
