@@ -34,6 +34,8 @@ import {
   DiffReviewStatus,
   GoalNode,
 } from '../types/board';
+import { outputKind, prefersDiff } from '../lib/output/registry';
+import { OutputPreview } from './output/OutputView';
 
 export type ExplorerTab = 'goals' | 'outputs' | 'tasks' | 'timeline' | 'messages';
 type GroupByMode = 'folder' | 'author' | 'status';
@@ -135,7 +137,7 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | DiffReviewStatus>('all');
   const [query, setQuery] = useState('');
   const [selectedOutputId, setSelectedOutputId] = useState<string | null>(null);
-  const [previewMode, setPreviewMode] = useState<PreviewMode>('clean');
+  const [previewFor, setPreviewFor] = useState<{ id: string; mode: PreviewMode } | null>(null);
   const [revisionNote, setRevisionNote] = useState('');
   const [showRevisionInput, setShowRevisionInput] = useState(false);
 
@@ -376,6 +378,17 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
 
   const activeOutputItem =
     filteredOutputs.find((o) => o.diff.id === selectedOutputId) ?? filteredOutputs[0] ?? null;
+
+  // Each output opens rendered by file type; only real code changes open on the redline.
+  const previewMode: PreviewMode = !activeOutputItem
+    ? 'clean'
+    : previewFor?.id === activeOutputItem.diff.id
+      ? previewFor.mode
+      : prefersDiff(outputKind(activeOutputItem.diff.filePath), activeOutputItem.diff.lines)
+        ? 'redline'
+        : 'clean';
+  const setPreviewMode = (mode: PreviewMode) =>
+    activeOutputItem && setPreviewFor({ id: activeOutputItem.diff.id, mode });
 
   const handleDownload = (artifact: DiffNode) => {
     const cleanText = artifact.lines
@@ -901,23 +914,15 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
                     <div className="flex-1 overflow-y-auto p-6">
                       <div className="rounded-xl bg-white dark:bg-[#141821] border border-[#E5E2D9] dark:border-[#283040] overflow-hidden">
                         {previewMode === 'clean' ? (
-                          <div className="p-5 space-y-1.5 text-sm leading-relaxed text-[#14171F] dark:text-[#E2E8F0] whitespace-pre-wrap font-sans">
-                            {activeOutputItem.diff.lines
-                              .filter((l) => l.type !== 'remove')
-                              .map((line) => (
-                                <div
-                                  key={line.id}
-                                  className={
-                                    activeOutputItem.diff.language === 'typescript'
-                                      ? 'font-mono text-xs'
-                                      : line.content.startsWith('#')
-                                        ? 'font-display font-semibold text-base pt-1'
-                                        : ''
-                                  }
-                                >
-                                  {line.content || '\u00A0'}
-                                </div>
-                              ))}
+                          <div className="p-5">
+                            <OutputPreview
+                              output={activeOutputItem.diff}
+                              siblings={
+                                activeOutputItem.archived
+                                  ? archivedGoals.find((a) => a.outputs.includes(activeOutputItem.diff))?.outputs
+                                  : board.nodes
+                              }
+                            />
                           </div>
                         ) : (
                           <div className="font-mono text-xs divide-y divide-[#F2F0EB] dark:divide-[#1E2430]">
