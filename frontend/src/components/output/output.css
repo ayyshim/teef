@@ -1,0 +1,247 @@
+/* Rendered markdown outputs. Sizes are in em so the compact canvas card only changes the base size. */
+.output-markdown {
+  font-size: 14px;
+  line-height: 1.65;
+  color: #1e2430;
+  overflow-wrap: anywhere;
+}
+.dark .output-markdown {
+  color: #e2e8f0;
+}
+.output-markdown.is-compact {
+  font-size: 12px;
+  line-height: 1.55;
+}
+.output-markdown > :first-child {
+  margin-top: 0;
+}
+.output-markdown > :last-child {
+  margin-bottom: 0;
+}
+.output-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--font-display, sans-serif);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: #14171f;
+  margin: 1.4em 0 0.5em;
+}
+.dark .output-markdown :is(h1, h2, h3, h4, h5, h6) {
+  color: #f1f4f9;
+}
+.output-markdown h1 {
+  font-size: 1.6em;
+}
+.output-markdown h2 {
+  font-size: 1.3em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid #eceae3;
+}
+.dark .output-markdown h2 {
+  border-color: #232a38;
+}
+.output-markdown h3 {
+  font-size: 1.12em;
+}
+.output-markdown :is(p, ul, ol, blockquote, pre, table) {
+  margin: 0 0 0.85em;
+}
+.output-markdown ul {
+  list-style: disc;
+  padding-left: 1.5em;
+}
+.output-markdown ol {
+  list-style: decimal;
+  padding-left: 1.5em;
+}
+.output-markdown li + li {
+  margin-top: 0.25em;
+}
+.output-markdown li > :is(ul, ol) {
+  margin: 0.25em 0 0;
+}
+.output-markdown li:has(> input[type='checkbox']) {
+  list-style: none;
+  margin-left: -1.3em;
+}
+.output-markdown input[type='checkbox'] {
+  margin-right: 0.45em;
+  vertical-align: -0.1em;
+  accent-color: #e05a47;
+}
+.output-markdown a {
+  color: #2563eb;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dark .output-markdown a {
+  color: #60a5fa;
+}
+.output-markdown strong {
+  font-weight: 600;
+}
+.output-markdown hr {
+  border: 0;
+  border-top: 1px solid #e5e2d9;
+  margin: 1.5em 0;
+}
+.dark .output-markdown hr {
+  border-color: #283040;
+}
+.output-markdown blockquote {
+  padding-left: 0.9em;
+  border-left: 3px solid rgb(224 90 71 / 0.5);
+  color: #4b5260;
+}
+.dark .output-markdown blockquote {
+  color: #a9b4c7;
+}
+.output-markdown img {
+  max-width: 100%;
+  border-radius: 8px;
+}
+.output-markdown code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.output-markdown :not(pre) > code {
+  font-size: 0.86em;
+  padding: 0.12em 0.35em;
+  border-radius: 4px;
+  background: #f1efea;
+}
+.dark .output-markdown :not(pre) > code {
+  background: #1c222e;
+}
+.output-markdown pre {
+  font-size: 0.84em;
+  line-height: 1.55;
+  padding: 0.85em 1em;
+  border-radius: 8px;
+  overflow-x: auto;
+  background: #f7f6f3;
+  border: 1px solid #eceae3;
+}
+.dark .output-markdown pre {
+  background: #0f1218;
+  border-color: #232a38;
+}
+.output-markdown table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+.output-markdown :is(th, td) {
+  padding: 0.4em 0.75em;
+  border: 1px solid #e5e2d9;
+  text-align: left;
+  vertical-align: top;
+}
+.dark .output-markdown :is(th, td) {
+  border-color: #283040;
+}
+.output-markdown th {
+  font-weight: 600;
+  background: #f7f6f3;
+}
+.dark .output-markdown th {
+  background: #1b202c;
+}
+
+/* highlight.js token colors (GitHub light / dark palettes). */
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: #6e7781;
+}
+.hljs-comment,
+.hljs-quote,
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 600;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag {
+  color: #cf222e;
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: #0a3069;
+}
+.hljs-number,
+.hljs-attr,
+.hljs-attribute,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-variable,
+.hljs-property {
+  color: #0550ae;
+}
+.hljs-title,
+.hljs-section {
+  color: #8250df;
+}
+.hljs-type,
+.hljs-built_in,
+.hljs-title.class_ {
+  color: #953800;
+}
+.hljs-name,
+.hljs-tag,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: #116329;
+}
+.hljs-deletion {
+  color: #82071e;
+}
+.dark .hljs-comment,
+.dark .hljs-quote,
+.dark .hljs-meta {
+  color: #8b949e;
+}
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-literal,
+.dark .hljs-doctag {
+  color: #ff7b72;
+}
+.dark .hljs-string,
+.dark .hljs-regexp,
+.dark .hljs-addition {
+  color: #a5d6ff;
+}
+.dark .hljs-number,
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-symbol,
+.dark .hljs-bullet,
+.dark .hljs-variable,
+.dark .hljs-property {
+  color: #79c0ff;
+}
+.dark .hljs-title,
+.dark .hljs-section {
+  color: #d2a8ff;
+}
+.dark .hljs-type,
+.dark .hljs-built_in,
+.dark .hljs-title.class_ {
+  color: #ffa657;
+}
+.dark .hljs-name,
+.dark .hljs-tag,
+.dark .hljs-selector-id,
+.dark .hljs-selector-class {
+  color: #7ee787;
+}
+.dark .hljs-deletion {
+  color: #ffdcd7;
+}
