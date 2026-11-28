@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/ayyshim/teef/backend/internal/auth"
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/notify"
+	"github.com/ayyshim/teef/backend/internal/store"
 )
 
 type ctxKey string
@@ -159,6 +161,10 @@ func (s *Server) handleRequestMagicLink(w http.ResponseWriter, r *http.Request) 
 	}
 
 	rawToken, _, err := s.store.CreateMagicLink(email, strings.TrimSpace(body.DisplayName), 15*time.Minute)
+	if errors.Is(err, store.ErrDomainNotAllowed) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": store.ErrDomainNotAllowed.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to generate magic link"})
 		return
@@ -213,6 +219,10 @@ func (s *Server) handleVerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, rawSession, sess, err := s.store.ConsumeMagicLink(token)
+	if errors.Is(err, store.ErrDomainNotAllowed) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": store.ErrDomainNotAllowed.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "magic link is invalid or expired"})
 		return
