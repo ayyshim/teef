@@ -83,8 +83,18 @@ Mentions are resolved only against the board of the workspace in the request pat
 - `ChatMessage.attachmentIds?: string[]`
 - Canvas node: `type: "attachment"` with `attachmentId`, `shortId`, `title` (filename), `mimeType`, `sizeBytes`, `downloadUrl`, `goalId`, `podId`, `text` (excerpt if text-extracted), `filePath`.
 - Broadcast events on upload:
-  - `ATTACHMENT_ADDED`: `{ attachment, node, board }`
+  - `ATTACHMENT_ADDED` (the "attachment created" event; sent only to the workspace's own WebSocket room): `{ workspaceId, goalId, podId, attachment, node, board }`. `goalId` / `podId` are empty strings when not linked. The envelope also carries `workspaceId`.
   - `NODE_UPSERT`: `Board`
+
+### Detection, extraction & delivery
+- MIME type: content sniffing wins for images and PDFs (a declared `text/plain` PNG is stored as `image/png`); otherwise the declared type, then extension, then sniffing.
+- Text extraction (`attachment.extractedText`): UTF-8 text/code files; PDFs via a built-in scanner with `pdftotext` as a fallback when installed. Missing tooling degrades to no text; the file path is still delivered. Images and other binaries are passed to the CLI as absolute `storagePath`.
+- Dispatch: every pod prompt lists the attachments linked to the pod or its parent goal (`@a:<shortId>`, path, extracted text).
+- Mid-flight steering: uploading with `podId` steers that pod if it is `running`/`revising`/`stuck`; uploading with only `goalId` steers all active pods of that goal; sending `attachmentIds` in an orchestrator message to an existing goal steers that goal's active pods for attachments not already linked to it. The steering message holds the file reference and extracted text.
+- Download (`/content`): always sent with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`; only PDFs, plain text/markdown and png/jpeg/gif/webp render `inline`, everything else (e.g. HTML, SVG) is forced to `attachment`.
+
+### Team scoping
+`GET /api/state`, `GET /api/workspaces/{id}/teams` and the browser WebSocket (initial snapshot and `SNAPSHOT` broadcasts) contain only teams whose `workspaceId` equals the workspace in the request or room. Teams with no `workspaceId` are never returned. Covered by `team_scope*_test.go` and `workspace_isolation_qa_test.go`.
 
 ---
 
