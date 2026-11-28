@@ -1065,7 +1065,7 @@ export function createInitialBoards(): Board[] {
   return [mootCourtBoard, filmBoard, engineeringBoard];
 }
 
-export function createBlankBoard(name: string, activeTeamId = 'team-moot-court'): Board {
+export function createBlankBoard(name: string, activeTeamId = ''): Board {
   return {
     id: `board-${Date.now().toString(36)}`,
     name,

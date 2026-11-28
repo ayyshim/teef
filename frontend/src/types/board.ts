@@ -113,6 +113,7 @@ export interface TeamMember {
 
 export interface AgentTeam {
   id: string;
+  workspaceId: string;
   name: string;
   domain: DomainTag;
   mission: string;
@@ -121,6 +122,8 @@ export interface AgentTeam {
   members: TeamMember[];
   guardrails: string[];
 }
+
+export type TeamInput = Omit<AgentTeam, 'id' | 'workspaceId'> & { id?: string };
 
 export type AgentStatus =
   | 'queued'
