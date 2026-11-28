@@ -1,5 +1,6 @@
 import {
   AgentTeam,
+  Attachment,
   Board,
   CanvasNode,
   ClientDevice,
@@ -300,10 +301,36 @@ export const hubApi = {
     }),
 
   // Orchestrator & Goal Lifecycle
+  uploadAttachment: async (
+    id: string,
+    file: File,
+    meta: { goalId?: string; podId?: string; source?: string } = {}
+  ): Promise<Attachment> => {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    if (meta.goalId) form.append('goalId', meta.goalId);
+    if (meta.podId) form.append('podId', meta.podId);
+    if (meta.source) form.append('source', meta.source);
+    // No Content-Type header: the browser sets the multipart boundary.
+    const res = await fetch(`/api/workspaces/${encodeURIComponent(id)}/attachments`, {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
+    return data.attachment as Attachment;
+  },
+  sendAgentMessage: (id: string, agentId: string, text: string, attachmentIds: string[]) =>
+    request<{ board: Board }>(
+      `/api/workspaces/${encodeURIComponent(id)}/tasks/${encodeURIComponent(agentId)}/messages`,
+      { method: 'POST', body: JSON.stringify({ text, attachmentIds }) }
+    ),
   sendOrchestratorMessage: (
     id: string,
     text: string,
-    options?: { replyToMessageId?: string; goalId?: string }
+    options?: { replyToMessageId?: string; goalId?: string; attachmentIds?: string[] }
   ) =>
     request<{
       board: Board;
@@ -317,6 +344,7 @@ export const hubApi = {
         text,
         reply_to_message_id: options?.replyToMessageId,
         goal_id: options?.goalId,
+        attachmentIds: options?.attachmentIds,
       }),
     }),
   closeGoal: (id: string, goalId: string) =>
