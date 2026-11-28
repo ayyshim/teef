@@ -1487,7 +1487,7 @@ export function useBoardStore() {
       if (workspaceTeams.length <= 1) return;
       const workspaceId = activeBoard.id;
       if (hubConnected) void hubApi.deleteTeam(workspaceId, teamId);
-      setTeams((prev) => prev.filter((t) => !(t.id === teamId && t.workspaceId === workspaceId)));
+      setTeams((prev) => prev.filter((t) => t.id !== teamId));
       setBoards((prev) =>
         prev.map((b) =>
           b.id === workspaceId && b.activeTeamId === teamId
