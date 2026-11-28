@@ -129,12 +129,54 @@ export type AgentStatus =
   | 'queued'
   | 'running'
   | 'needs_you'
+  | 'waiting_human'
   | 'approved'
   | 'revising'
   | 'done'
   | 'paused'
   | 'error'
   | 'stuck';
+
+// Why the agent asked a human to step in. Not only auth walls: any time the agent wants a person.
+export type HandoffKind =
+  | 'auth'
+  | 'captcha'
+  | '2fa'
+  | 'payment'
+  | 'confirmation'
+  | 'ambiguous_ui'
+  | 'destructive_action'
+  | 'other';
+
+export type HandoffStatus = 'pending' | 'human_active' | 'handed_back' | 'declined';
+
+export interface BrowserHandoff {
+  id: string;
+  kind: HandoffKind;
+  reason: string;
+  status: HandoffStatus;
+  url?: string;
+  note?: string; // Operator note passed back to the agent
+  requestedAt?: string;
+}
+
+export interface BrowserLogEntry {
+  id: string;
+  time: string;
+  actor: 'agent' | 'human' | 'system';
+  text: string;
+}
+
+// Managed Chromium session attached to a pod. Frames stream over a dedicated WebSocket.
+export interface BrowserSession {
+  sessionId: string;
+  url: string;
+  title?: string;
+  controller: 'agent' | 'human';
+  viewport?: { width: number; height: number };
+  log: BrowserLogEntry[];
+  handoff?: BrowserHandoff;
+}
 
 export type GoalStatus = 'draft' | 'decomposing' | 'orchestrating' | 'complete';
 
@@ -216,6 +258,7 @@ export interface AgentNode extends BaseNode {
   resultSummary?: string;
   ownedPaths?: string[];
   modifiedFiles?: string[];
+  browser?: BrowserSession;
 }
 
 export interface DiffLine {
@@ -323,7 +366,7 @@ export interface CanvasEdge {
   label?: string;
 }
 
-export type InboxItemKind = 'permission' | 'question' | 'diff_review';
+export type InboxItemKind = 'permission' | 'question' | 'diff_review' | 'handoff';
 
 export interface InboxItem {
   id: string;
@@ -333,6 +376,7 @@ export interface InboxItem {
   title: string;
   detail: string;
   commandPreview?: string;
+  handoffKind?: HandoffKind;
   options?: string[];
   status: 'open' | 'resolved';
   resolution?: string;
