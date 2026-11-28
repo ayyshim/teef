@@ -22,6 +22,9 @@ func ComputeContextAwareSuggestions(
 	devices []domain.ClientDevice,
 	simMode bool,
 ) domain.SuggestionsResponse {
+	if activeTeam != nil && board.ID != "" && activeTeam.WorkspaceID != "" && activeTeam.WorkspaceID != board.ID {
+		activeTeam = nil
+	}
 	var goals, agents, diffs []domain.CanvasNode
 	for _, n := range board.Nodes {
 		switch n.Type {

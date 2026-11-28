@@ -59,6 +59,34 @@ func migrateTeamsToWorkspacesStats(snap *domain.WorkspaceSnapshot) (scoped, copi
 			copies++
 		}
 	}
+
+	// Second pass: repair any board whose ActiveTeamID references a team owned by another workspace
+	// (or a missing team). Clone into the board with a unique ID so workspaces never share a team.
+	teamByID := make(map[string]domain.AgentTeam, len(snap.Teams))
+	for _, t := range snap.Teams {
+		teamByID[t.ID] = t
+	}
+	for bi := range snap.Boards {
+		b := &snap.Boards[bi]
+		if b.ActiveTeamID == "" {
+			continue
+		}
+		t, exists := teamByID[b.ActiveTeamID]
+		if !exists {
+			b.ActiveTeamID = ""
+			scoped++
+			continue
+		}
+		if t.WorkspaceID != b.ID {
+			cp := domain.CloneTeam(t)
+			cp.ID = nextUniqueTeamID(usedIDs, t.ID+"--"+b.ID)
+			cp.WorkspaceID = b.ID
+			snap.Teams = append(snap.Teams, cp)
+			teamByID[cp.ID] = cp
+			b.ActiveTeamID = cp.ID
+			copies++
+		}
+	}
 	return scoped, copies
 }
 

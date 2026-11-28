@@ -138,6 +138,7 @@ func (s *Server) registerRoutes() {
 
 	// Hub Studio: Teams, Library, Devices & Mounts
 	s.mux.HandleFunc("GET /api/workspaces/{id}/teams", s.requireAuth(s.handleListTeams))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/teams/{teamId}", s.requireAuth(s.handleGetTeam))
 	s.mux.HandleFunc("POST /api/workspaces/{id}/teams", s.requireAuth(s.handleSaveTeam))
 	s.mux.HandleFunc("PUT /api/workspaces/{id}/teams/{teamId}", s.requireAuth(s.handleSaveTeam))
 	s.mux.HandleFunc("DELETE /api/workspaces/{id}/teams/{teamId}", s.requireAuth(s.handleDeleteTeam))
@@ -196,7 +197,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "simMode": s.cfg.SimMode})
 }
 
-func (s *Server) handleGetState(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
+	if wsID := strings.TrimSpace(r.URL.Query().Get("workspaceId")); wsID != "" {
+		snap, err := s.store.SnapshotForWorkspace(wsID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
 	writeJSON(w, http.StatusOK, s.store.Snapshot())
 }
 
@@ -243,6 +253,7 @@ func (s *Server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		snap.Boards = append(snap.Boards, board)
 		return nil
 	})
+	s.hub.BroadcastAll(protocol.EventSnapshot, s.store.Snapshot())
 	writeJSON(w, http.StatusCreated, board)
 }
 
@@ -304,7 +315,18 @@ func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 					if !owned {
-						b.ActiveTeamID = prevActiveTeamID
+						prevOwned := false
+						for _, t := range snap.TeamsForWorkspace(id) {
+							if t.ID == prevActiveTeamID {
+								prevOwned = true
+								break
+							}
+						}
+						if prevOwned {
+							b.ActiveTeamID = prevActiveTeamID
+						} else {
+							b.ActiveTeamID = ""
+						}
 					}
 				}
 			}
@@ -1604,26 +1626,38 @@ func boardExists(snap *domain.WorkspaceSnapshot, wsID string) bool {
 }
 
 func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
-	snap := s.store.Snapshot()
 	if pathWS := r.PathValue("id"); pathWS != "" {
-		if !boardExists(&snap, pathWS) {
+		teams, err := s.store.TeamsForWorkspace(pathWS)
+		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 			return
 		}
-		writeJSON(w, http.StatusOK, snap.TeamsForWorkspace(pathWS))
+		writeJSON(w, http.StatusOK, teams)
 		return
 	}
 	wsID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
 	if wsID != "" {
-		if !boardExists(&snap, wsID) {
+		teams, err := s.store.TeamsForWorkspace(wsID)
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "workspace not found"})
 			return
 		}
-		writeJSON(w, http.StatusOK, snap.TeamsForWorkspace(wsID))
+		writeJSON(w, http.StatusOK, teams)
 		return
 	}
+	snap := s.store.Snapshot()
 	defWS := snap.DefaultWorkspaceID()
 	writeJSON(w, http.StatusOK, snap.TeamsForWorkspace(defWS))
+}
+
+func (s *Server) handleGetTeam(w http.ResponseWriter, r *http.Request) {
+	wsID, teamID := r.PathValue("id"), r.PathValue("teamId")
+	team, ok := s.store.GetTeamForWorkspace(wsID, teamID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "team not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, team)
 }
 
 func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {

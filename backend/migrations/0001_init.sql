@@ -120,6 +120,9 @@ CREATE TABLE IF NOT EXISTS workspaces (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS workspace_id UUID REFERENCES workspaces(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams (workspace_id);
+
 CREATE TABLE IF NOT EXISTS workspace_mounts (
   workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
   device_id UUID NOT NULL REFERENCES client_devices(id) ON DELETE CASCADE,

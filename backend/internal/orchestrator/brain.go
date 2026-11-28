@@ -555,7 +555,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 	}
 
 	// Active Team & Roster
-	activeTeam := findTeam(in.Teams, in.Board.ActiveTeamID)
+	scopedTeams := filterTeamsForBoard(in.Teams, in.Board.ID)
+	activeTeam := findTeam(scopedTeams, in.Board.ActiveTeamID)
 	if activeTeam != nil {
 		fmt.Fprintf(&user, "\nACTIVE TEAM: %s (%s) — Mission: %s\n", activeTeam.Name, activeTeam.Domain, activeTeam.Mission)
 		if len(activeTeam.Guardrails) > 0 {
@@ -579,9 +580,9 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 		user.WriteString("\nACTIVE TEAM: (none configured yet)\n")
 	}
 
-	if len(in.Teams) > 1 {
+	if len(scopedTeams) > 1 {
 		var tNames []string
-		for _, t := range in.Teams {
+		for _, t := range scopedTeams {
 			tNames = append(tNames, fmt.Sprintf("%s (%s, %d members)", t.Name, t.Domain, len(t.Members)))
 		}
 		fmt.Fprintf(&user, "WORKSPACE TEAMS: %s\n", strings.Join(tNames, "; "))

@@ -150,6 +150,19 @@ func slugify(s string, maxLen int) string {
 	return slug
 }
 
+func filterTeamsForBoard(teams []domain.AgentTeam, boardID string) []domain.AgentTeam {
+	if boardID == "" || len(teams) == 0 {
+		return teams
+	}
+	out := make([]domain.AgentTeam, 0, len(teams))
+	for _, t := range teams {
+		if t.WorkspaceID == "" || t.WorkspaceID == boardID {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func findTeam(teams []domain.AgentTeam, id string) *domain.AgentTeam {
 	for i := range teams {
 		if teams[i].ID == id {
@@ -990,6 +1003,7 @@ func processMessageInternal(
 		return Result{Board: board}
 	}
 	lower := strings.ToLower(text)
+	teams = filterTeamsForBoard(teams, board.ID)
 	activeTeam := findTeam(teams, board.ActiveTeamID)
 	var members []domain.TeamMember
 	if activeTeam != nil {

@@ -550,12 +550,145 @@ func (s *Store) Snapshot() domain.WorkspaceSnapshot {
 	return cloneSnapshot(s.snapshot)
 }
 
+func (s *Store) SnapshotForWorkspace(workspaceID string) (domain.WorkspaceSnapshot, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	found := false
+	for _, b := range s.snapshot.Boards {
+		if b.ID == workspaceID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return domain.WorkspaceSnapshot{}, ErrNotFound
+	}
+	cp := cloneSnapshot(s.snapshot)
+	cp.Teams = cp.TeamsForWorkspace(workspaceID)
+	return cp, nil
+}
+
+func (s *Store) TeamsForWorkspace(workspaceID string) ([]domain.AgentTeam, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	found := false
+	for _, b := range s.snapshot.Boards {
+		if b.ID == workspaceID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, ErrNotFound
+	}
+	src := s.snapshot.TeamsForWorkspace(workspaceID)
+	out := make([]domain.AgentTeam, len(src))
+	for i, t := range src {
+		out[i] = domain.CloneTeam(t)
+	}
+	return out, nil
+}
+
+func (s *Store) GetTeamForWorkspace(workspaceID, teamID string) (domain.AgentTeam, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, t := range s.snapshot.Teams {
+		if t.ID == teamID && t.WorkspaceID == workspaceID {
+			return domain.CloneTeam(t), true
+		}
+	}
+	return domain.AgentTeam{}, false
+}
+
+func (s *Store) SaveTeamForWorkspace(workspaceID string, team domain.AgentTeam) (domain.AgentTeam, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	foundWS := false
+	for _, b := range s.snapshot.Boards {
+		if b.ID == workspaceID {
+			foundWS = true
+			break
+		}
+	}
+	if !foundWS {
+		return domain.AgentTeam{}, ErrNotFound
+	}
+	if team.ID == "" {
+		team.ID = "team-" + uuid.NewString()[:8]
+	}
+	team.WorkspaceID = workspaceID
+	team = domain.CloneTeam(team)
+	for i := range s.snapshot.Teams {
+		if s.snapshot.Teams[i].ID == team.ID {
+			if s.snapshot.Teams[i].WorkspaceID != workspaceID {
+				return domain.AgentTeam{}, ErrNotFound
+			}
+			s.snapshot.Teams[i] = team
+			_ = s.flushLocked()
+			return domain.CloneTeam(team), nil
+		}
+	}
+	s.snapshot.Teams = append([]domain.AgentTeam{team}, s.snapshot.Teams...)
+	_ = s.flushLocked()
+	return domain.CloneTeam(team), nil
+}
+
+func (s *Store) DeleteTeamForWorkspace(workspaceID, teamID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	foundWS := false
+	for _, b := range s.snapshot.Boards {
+		if b.ID == workspaceID {
+			foundWS = true
+			break
+		}
+	}
+	if !foundWS {
+		return ErrNotFound
+	}
+	found := false
+	next := make([]domain.AgentTeam, 0, len(s.snapshot.Teams))
+	for _, t := range s.snapshot.Teams {
+		if t.ID == teamID {
+			if t.WorkspaceID != workspaceID {
+				return ErrNotFound
+			}
+			found = true
+			continue
+		}
+		next = append(next, t)
+	}
+	if !found {
+		return ErrNotFound
+	}
+	s.snapshot.Teams = next
+	for i := range s.snapshot.Boards {
+		if s.snapshot.Boards[i].ID == workspaceID && s.snapshot.Boards[i].ActiveTeamID == teamID {
+			s.snapshot.Boards[i].ActiveTeamID = ""
+		}
+	}
+	return s.flushLocked()
+}
+
 func (s *Store) GetBoard(id string) (domain.Board, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, b := range s.snapshot.Boards {
 		if b.ID == id {
-			return cloneBoard(b), true
+			cp := cloneBoard(b)
+			if cp.ActiveTeamID != "" {
+				owned := false
+				for _, t := range s.snapshot.Teams {
+					if t.ID == cp.ActiveTeamID && t.WorkspaceID == id {
+						owned = true
+						break
+					}
+				}
+				if !owned {
+					cp.ActiveTeamID = ""
+				}
+			}
+			return cp, true
 		}
 	}
 	return domain.Board{}, false

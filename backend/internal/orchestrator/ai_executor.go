@@ -21,6 +21,7 @@ func ApplyAIDecision(
 	opts Options,
 ) Result {
 	text := strings.TrimSpace(rawText)
+	teams = filterTeamsForBoard(teams, board.ID)
 	activeTeam := findTeam(teams, board.ActiveTeamID)
 
 	var activeGoals []domain.CanvasNode
