@@ -240,7 +240,8 @@ func findParentGoalIDForPod(b *domain.Board, podID string) string {
 
 func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	wsID := r.PathValue("id")
-	if _, ok := s.store.GetBoard(wsID); !ok {
+	board, ok := s.store.GetBoard(wsID)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 		return
 	}
@@ -323,6 +324,36 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		podID = strings.TrimSpace(body.PodID)
 		source = strings.TrimSpace(body.Source)
 		messageID = strings.TrimSpace(body.MessageID)
+	}
+
+	// Reject cross-workspace or nonexistent goalId/podId links before writing to disk.
+	if goalID != "" {
+		resolvedGoal := ""
+		for _, n := range board.Nodes {
+			if n.Type == "goal" && (n.ID == goalID || (n.ShortID != "" && strings.EqualFold(n.ShortID, goalID))) {
+				resolvedGoal = n.ID
+				break
+			}
+		}
+		if resolvedGoal == "" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "goal not found in workspace"})
+			return
+		}
+		goalID = resolvedGoal
+	}
+	if podID != "" {
+		resolvedPod := ""
+		for _, n := range board.Nodes {
+			if n.Type == "agent" && (n.ID == podID || (n.ShortID != "" && strings.EqualFold(n.ShortID, podID))) {
+				resolvedPod = n.ID
+				break
+			}
+		}
+		if resolvedPod == "" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "pod not found in workspace"})
+			return
+		}
+		podID = resolvedPod
 	}
 
 	safeName := sanitizeFileName(fileName)
@@ -486,51 +517,19 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleListAttachments(w http.ResponseWriter, r *http.Request) {
 	wsID := r.PathValue("id")
-	board, ok := s.store.GetBoard(wsID)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
-		return
-	}
 	goalFilter := strings.TrimSpace(r.URL.Query().Get("goalId"))
 	podFilter := strings.TrimSpace(r.URL.Query().Get("podId"))
-	out := make([]domain.Attachment, 0, len(board.Attachments))
-	for _, a := range board.Attachments {
-		if goalFilter != "" && a.GoalID != goalFilter {
-			continue
-		}
-		if podFilter != "" && a.PodID != podFilter {
-			continue
-		}
-		out = append(out, a)
+	out, err := s.store.ListAttachmentsForWorkspace(wsID, goalFilter, podFilter)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-func findAttachmentOnBoard(board domain.Board, attID string) (domain.Attachment, bool) {
-	q := strings.ToLower(strings.TrimSpace(attID))
-	for _, a := range board.Attachments {
-		if strings.ToLower(a.ID) == q || (a.ShortID != "" && strings.ToLower(a.ShortID) == q) {
-			return a, true
-		}
-	}
-	for _, ag := range board.ArchivedGoals {
-		for _, a := range ag.Attachments {
-			if strings.ToLower(a.ID) == q || (a.ShortID != "" && strings.ToLower(a.ShortID) == q) {
-				return a, true
-			}
-		}
-	}
-	return domain.Attachment{}, false
-}
-
 func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 	wsID, attID := r.PathValue("id"), r.PathValue("attachmentId")
-	board, ok := s.store.GetBoard(wsID)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
-		return
-	}
-	att, found := findAttachmentOnBoard(board, attID)
+	att, found := s.store.GetAttachmentForWorkspace(wsID, attID)
 	if !found {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "attachment not found"})
 		return
@@ -540,12 +539,7 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request) {
 	wsID, attID := r.PathValue("id"), r.PathValue("attachmentId")
-	board, ok := s.store.GetBoard(wsID)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	att, found := findAttachmentOnBoard(board, attID)
+	att, found := s.store.GetAttachmentForWorkspace(wsID, attID)
 	if !found || att.StoragePath == "" {
 		http.NotFound(w, r)
 		return
@@ -638,7 +632,7 @@ func (s *Server) handleAgentChatMessage(w http.ResponseWriter, r *http.Request) 
 	updated, err := s.store.MutateBoard(wsID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 		podIdx := -1
 		for i := range b.Nodes {
-			if b.Nodes[i].ID == agentID && b.Nodes[i].Type == "agent" {
+			if b.Nodes[i].Type == "agent" && (b.Nodes[i].ID == agentID || (b.Nodes[i].ShortID != "" && strings.EqualFold(b.Nodes[i].ShortID, agentID))) {
 				podIdx = i
 				break
 			}
@@ -646,14 +640,29 @@ func (s *Server) handleAgentChatMessage(w http.ResponseWriter, r *http.Request) 
 		if podIdx == -1 {
 			return store.ErrNotFound
 		}
-		parentGoalID := findParentGoalIDForPod(b, agentID)
+		realAgentID := b.Nodes[podIdx].ID
+		parentGoalID := findParentGoalIDForPod(b, realAgentID)
 		attSet := make(map[string]bool, len(body.AttachmentIDs))
 		for _, aid := range body.AttachmentIDs {
-			attSet[aid] = true
+			trimmed := strings.TrimSpace(aid)
+			if trimmed == "" {
+				continue
+			}
+			matched := false
+			for _, a := range b.Attachments {
+				if (a.WorkspaceID == "" || a.WorkspaceID == wsID) && (a.ID == trimmed || (a.ShortID != "" && strings.EqualFold(a.ShortID, trimmed))) {
+					attSet[a.ID] = true
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return store.ErrNotFound
+			}
 		}
 		for i := range b.Attachments {
-			if attSet[b.Attachments[i].ID] || attSet[b.Attachments[i].ShortID] {
-				b.Attachments[i].PodID = agentID
+			if attSet[b.Attachments[i].ID] {
+				b.Attachments[i].PodID = realAgentID
 				if b.Attachments[i].GoalID == "" && parentGoalID != "" {
 					b.Attachments[i].GoalID = parentGoalID
 				}
@@ -661,21 +670,21 @@ func (s *Server) handleAgentChatMessage(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		for i := range b.Nodes {
-			if b.Nodes[i].Type == "attachment" && (attSet[b.Nodes[i].AttachmentID] || attSet[b.Nodes[i].ShortID]) {
-				b.Nodes[i].PodID = agentID
+			if b.Nodes[i].Type == "attachment" && attSet[b.Nodes[i].AttachmentID] {
+				b.Nodes[i].PodID = realAgentID
 				if b.Nodes[i].GoalID == "" && parentGoalID != "" {
 					b.Nodes[i].GoalID = parentGoalID
 				}
 				hasEdge := false
 				for _, e := range b.Edges {
-					if e.SourceID == b.Nodes[i].ID && e.TargetID == agentID {
+					if e.SourceID == b.Nodes[i].ID && e.TargetID == realAgentID {
 						hasEdge = true
 						break
 					}
 				}
 				if !hasEdge {
 					b.Edges = append(b.Edges, domain.CanvasEdge{
-						ID: uid("edge"), SourceID: b.Nodes[i].ID, TargetID: agentID, Kind: "context", Label: "Attachment",
+						ID: uid("edge"), SourceID: b.Nodes[i].ID, TargetID: realAgentID, Kind: "context", Label: "Attachment",
 					})
 				}
 			}

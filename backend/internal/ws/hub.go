@@ -70,6 +70,10 @@ func (h *Hub) SetDeviceHandlers(handlers DeviceHandlers) {
 }
 
 func (h *Hub) ServeBrowserWS(w http.ResponseWriter, r *http.Request, workspaceID string, initialPayload any) {
+	if workspaceID == "" {
+		http.Error(w, "workspaceId required", http.StatusBadRequest)
+		return
+	}
 	rawConn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("[ws] browser upgrade failed: %v", err)
@@ -245,6 +249,9 @@ func (h *Hub) ServeDeviceWS(w http.ResponseWriter, r *http.Request, deviceID str
 }
 
 func (h *Hub) Broadcast(workspaceID, eventType string, payload any) {
+	if workspaceID == "" {
+		return
+	}
 	ev := protocol.BrowserEvent{
 		Type:        eventType,
 		WorkspaceID: workspaceID,
@@ -261,6 +268,46 @@ func (h *Hub) Broadcast(workspaceID, eventType string, payload any) {
 	for _, c := range conns {
 		if err := c.WriteJSON(ev); err != nil {
 			_ = c.Close()
+		}
+	}
+}
+
+// BroadcastScoped sends a workspace-specific payload to each subscribed workspace room,
+// ensuring no workspace ever receives another workspace's private state.
+func (h *Hub) BroadcastScoped(eventType string, payloadForWorkspace func(workspaceID string) (any, bool)) {
+	if payloadForWorkspace == nil {
+		return
+	}
+	h.mu.RLock()
+	targets := make(map[string][]*safeConn, len(h.browsers))
+	for wsID, set := range h.browsers {
+		if wsID == "" || len(set) == 0 {
+			continue
+		}
+		list := make([]*safeConn, 0, len(set))
+		for c := range set {
+			list = append(list, c)
+		}
+		targets[wsID] = list
+	}
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	for wsID, conns := range targets {
+		payload, ok := payloadForWorkspace(wsID)
+		if !ok {
+			continue
+		}
+		ev := protocol.BrowserEvent{
+			Type:        eventType,
+			WorkspaceID: wsID,
+			Timestamp:   now,
+			Payload:     payload,
+		}
+		for _, c := range conns {
+			if err := c.WriteJSON(ev); err != nil {
+				_ = c.Close()
+			}
 		}
 	}
 }

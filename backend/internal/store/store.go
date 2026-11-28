@@ -116,8 +116,10 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			if loaded.Settings.InstanceTitle != "" || loaded.Settings.Initialized {
 				s.settings = loaded.Settings
 			}
+			backfilledShortIDs := loaded.Snapshot.BackfillShortIDs()
 			loaded.Snapshot.Normalize()
 			scopedTeams, copiedTeams := migrateTeamsToWorkspacesStats(&loaded.Snapshot)
+			backfilledShortIDs += loaded.Snapshot.BackfillShortIDs()
 			ensureTeamAvatars(loaded.Snapshot.Teams)
 			for i := range loaded.Snapshot.Boards {
 				loaded.Snapshot.Boards[i].OrchestratorThinking = false
@@ -130,11 +132,16 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				}
 			}
 			s.snapshot = loaded.Snapshot
-			if scopedTeams > 0 || copiedTeams > 0 {
+			if scopedTeams > 0 || copiedTeams > 0 || backfilledShortIDs > 0 {
 				if err := s.flushLocked(); err != nil {
-					log.Printf("[store] warning: failed to save migrated team scopes: %v", err)
+					log.Printf("[store] warning: failed to save migrated workspace state: %v", err)
 				}
-				log.Printf("[store] scoped %d teams to workspaces (%d copies)", scopedTeams, copiedTeams)
+				if scopedTeams > 0 || copiedTeams > 0 {
+					log.Printf("[store] scoped %d teams to workspaces (%d copies)", scopedTeams, copiedTeams)
+				}
+				if backfilledShortIDs > 0 {
+					log.Printf("[store] backfilled %d short IDs", backfilledShortIDs)
+				}
 			}
 			return s, nil
 		}
@@ -553,19 +560,391 @@ func (s *Store) Snapshot() domain.WorkspaceSnapshot {
 func (s *Store) SnapshotForWorkspace(workspaceID string) (domain.WorkspaceSnapshot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	found := false
-	for _, b := range s.snapshot.Boards {
+	foundIdx := -1
+	for i, b := range s.snapshot.Boards {
 		if b.ID == workspaceID {
-			found = true
+			foundIdx = i
 			break
 		}
 	}
-	if !found {
+	if foundIdx == -1 {
 		return domain.WorkspaceSnapshot{}, ErrNotFound
 	}
 	cp := cloneSnapshot(s.snapshot)
 	cp.Teams = cp.TeamsForWorkspace(workspaceID)
+	cp.Personas = cp.PersonasForWorkspace(workspaceID)
+	cp.Skills = cp.SkillsForWorkspace(workspaceID)
+
+	ownedTeams := make(map[string]bool, len(cp.Teams))
+	for _, t := range cp.Teams {
+		ownedTeams[t.ID] = true
+	}
+	for i := range cp.Boards {
+		if cp.Boards[i].ID == workspaceID {
+			if cp.Boards[i].ActiveTeamID != "" && !ownedTeams[cp.Boards[i].ActiveTeamID] {
+				cp.Boards[i].ActiveTeamID = ""
+			}
+			continue
+		}
+		cp.Boards[i] = domain.WorkspaceSummary(cp.Boards[i])
+	}
 	return cp, nil
+}
+
+// WorkspaceSummaries returns metadata-only stubs for all workspaces without leaking private board contents.
+func (s *Store) WorkspaceSummaries() []domain.Board {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.Board, len(s.snapshot.Boards))
+	for i, b := range s.snapshot.Boards {
+		out[i] = domain.WorkspaceSummary(b)
+	}
+	return out
+}
+
+func matchNodeID(n domain.CanvasNode, query string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return false
+	}
+	return strings.ToLower(n.ID) == q || (n.ShortID != "" && strings.ToLower(n.ShortID) == q)
+}
+
+func (s *Store) listNodesByTypeForWorkspace(workspaceID, nodeType string) ([]domain.CanvasNode, error) {
+	board, ok := s.GetBoard(workspaceID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	out := make([]domain.CanvasNode, 0)
+	for _, n := range board.Nodes {
+		if n.Type == nodeType {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) getNodeByTypeForWorkspace(workspaceID, nodeType, nodeID string) (domain.CanvasNode, bool) {
+	board, ok := s.GetBoard(workspaceID)
+	if !ok {
+		return domain.CanvasNode{}, false
+	}
+	for _, n := range board.Nodes {
+		if n.Type == nodeType && matchNodeID(n, nodeID) {
+			return n, true
+		}
+	}
+	return domain.CanvasNode{}, false
+}
+
+func (s *Store) ListGoalsForWorkspace(workspaceID string) ([]domain.CanvasNode, error) {
+	return s.listNodesByTypeForWorkspace(workspaceID, "goal")
+}
+
+func (s *Store) GetGoalForWorkspace(workspaceID, goalID string) (domain.CanvasNode, bool) {
+	return s.getNodeByTypeForWorkspace(workspaceID, "goal", goalID)
+}
+
+func (s *Store) ListPodsForWorkspace(workspaceID string) ([]domain.CanvasNode, error) {
+	return s.listNodesByTypeForWorkspace(workspaceID, "agent")
+}
+
+func (s *Store) GetPodForWorkspace(workspaceID, podID string) (domain.CanvasNode, bool) {
+	return s.getNodeByTypeForWorkspace(workspaceID, "agent", podID)
+}
+
+func (s *Store) ListOutputsForWorkspace(workspaceID string) ([]domain.CanvasNode, error) {
+	return s.listNodesByTypeForWorkspace(workspaceID, "diff")
+}
+
+func (s *Store) GetOutputForWorkspace(workspaceID, outputID string) (domain.CanvasNode, bool) {
+	return s.getNodeByTypeForWorkspace(workspaceID, "diff", outputID)
+}
+
+func (s *Store) ListMemoryForWorkspace(workspaceID string) ([]domain.CanvasNode, error) {
+	return s.listNodesByTypeForWorkspace(workspaceID, "memory")
+}
+
+func (s *Store) GetMemoryForWorkspace(workspaceID, nodeID string) (domain.CanvasNode, bool) {
+	return s.getNodeByTypeForWorkspace(workspaceID, "memory", nodeID)
+}
+
+func (s *Store) ListAttachmentsForWorkspace(workspaceID, goalID, podID string) ([]domain.Attachment, error) {
+	board, ok := s.GetBoard(workspaceID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	out := make([]domain.Attachment, 0, len(board.Attachments))
+	for _, a := range board.Attachments {
+		if a.WorkspaceID != "" && a.WorkspaceID != workspaceID {
+			continue
+		}
+		if goalID != "" && a.GoalID != goalID {
+			continue
+		}
+		if podID != "" && a.PodID != podID {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (s *Store) GetAttachmentForWorkspace(workspaceID, attID string) (domain.Attachment, bool) {
+	board, ok := s.GetBoard(workspaceID)
+	if !ok {
+		return domain.Attachment{}, false
+	}
+	q := strings.ToLower(strings.TrimSpace(attID))
+	for _, a := range board.Attachments {
+		if a.WorkspaceID != "" && a.WorkspaceID != workspaceID {
+			continue
+		}
+		if strings.ToLower(a.ID) == q || (a.ShortID != "" && strings.ToLower(a.ShortID) == q) {
+			return a, true
+		}
+	}
+	for _, ag := range board.ArchivedGoals {
+		for _, a := range ag.Attachments {
+			if a.WorkspaceID != "" && a.WorkspaceID != workspaceID {
+				continue
+			}
+			if strings.ToLower(a.ID) == q || (a.ShortID != "" && strings.ToLower(a.ShortID) == q) {
+				return a, true
+			}
+		}
+	}
+	return domain.Attachment{}, false
+}
+
+func (s *Store) PersonasForWorkspace(workspaceID string) ([]domain.PersonaProfile, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return nil, ErrNotFound
+	}
+	src := s.snapshot.PersonasForWorkspace(workspaceID)
+	out := make([]domain.PersonaProfile, len(src))
+	for i, p := range src {
+		out[i] = domain.ClonePersona(p)
+	}
+	return out, nil
+}
+
+func (s *Store) GetPersonaForWorkspace(workspaceID, personaID string) (domain.PersonaProfile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return domain.PersonaProfile{}, false
+	}
+	for _, p := range s.snapshot.Personas {
+		if p.ID == personaID && (p.WorkspaceID == "" || p.WorkspaceID == workspaceID) {
+			return domain.ClonePersona(p), true
+		}
+	}
+	return domain.PersonaProfile{}, false
+}
+
+func (s *Store) SavePersonaForWorkspace(workspaceID string, p domain.PersonaProfile) (domain.PersonaProfile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return domain.PersonaProfile{}, ErrNotFound
+	}
+	if p.ID == "" {
+		p.ID = "persona-" + uuid.NewString()[:8]
+	}
+	p.WorkspaceID = workspaceID
+	p.IsPreset = false
+	p = domain.ClonePersona(p)
+	for i := range s.snapshot.Personas {
+		if s.snapshot.Personas[i].ID == p.ID {
+			if s.snapshot.Personas[i].WorkspaceID != workspaceID {
+				return domain.PersonaProfile{}, ErrNotFound
+			}
+			s.snapshot.Personas[i] = p
+			s.snapshot.BackfillShortIDs()
+			_ = s.flushLocked()
+			return domain.ClonePersona(s.snapshot.Personas[i]), nil
+		}
+	}
+	s.snapshot.Personas = append([]domain.PersonaProfile{p}, s.snapshot.Personas...)
+	s.snapshot.BackfillShortIDs()
+	_ = s.flushLocked()
+	return domain.ClonePersona(s.snapshot.Personas[0]), nil
+}
+
+func (s *Store) DeletePersonaForWorkspace(workspaceID, personaID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return ErrNotFound
+	}
+	found := false
+	next := make([]domain.PersonaProfile, 0, len(s.snapshot.Personas))
+	for _, p := range s.snapshot.Personas {
+		if p.ID == personaID {
+			if p.WorkspaceID != workspaceID {
+				return ErrNotFound
+			}
+			found = true
+			continue
+		}
+		next = append(next, p)
+	}
+	if !found {
+		return ErrNotFound
+	}
+	s.snapshot.Personas = next
+	return s.flushLocked()
+}
+
+func (s *Store) SkillsForWorkspace(workspaceID string) ([]domain.Skill, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return nil, ErrNotFound
+	}
+	src := s.snapshot.SkillsForWorkspace(workspaceID)
+	out := make([]domain.Skill, len(src))
+	for i, sk := range src {
+		out[i] = domain.CloneSkill(sk)
+	}
+	return out, nil
+}
+
+func (s *Store) GetSkillForWorkspace(workspaceID, skillID string) (domain.Skill, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return domain.Skill{}, false
+	}
+	for _, sk := range s.snapshot.Skills {
+		if sk.ID == skillID && (sk.WorkspaceID == "" || sk.WorkspaceID == workspaceID) {
+			return domain.CloneSkill(sk), true
+		}
+	}
+	return domain.Skill{}, false
+}
+
+func (s *Store) SaveSkillForWorkspace(workspaceID string, sk domain.Skill) (domain.Skill, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return domain.Skill{}, ErrNotFound
+	}
+	if sk.ID == "" {
+		sk.ID = "skill-" + uuid.NewString()[:8]
+	}
+	sk.WorkspaceID = workspaceID
+	sk.IsPreset = false
+	sk = domain.CloneSkill(sk)
+	for i := range s.snapshot.Skills {
+		if s.snapshot.Skills[i].ID == sk.ID {
+			if s.snapshot.Skills[i].WorkspaceID != workspaceID {
+				return domain.Skill{}, ErrNotFound
+			}
+			s.snapshot.Skills[i] = sk
+			s.snapshot.BackfillShortIDs()
+			_ = s.flushLocked()
+			return domain.CloneSkill(s.snapshot.Skills[i]), nil
+		}
+	}
+	s.snapshot.Skills = append([]domain.Skill{sk}, s.snapshot.Skills...)
+	s.snapshot.BackfillShortIDs()
+	_ = s.flushLocked()
+	return domain.CloneSkill(s.snapshot.Skills[0]), nil
+}
+
+func (s *Store) DeleteSkillForWorkspace(workspaceID, skillID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasBoardLocked(workspaceID) {
+		return ErrNotFound
+	}
+	found := false
+	next := make([]domain.Skill, 0, len(s.snapshot.Skills))
+	for _, sk := range s.snapshot.Skills {
+		if sk.ID == skillID {
+			if sk.WorkspaceID != workspaceID {
+				return ErrNotFound
+			}
+			found = true
+			continue
+		}
+		next = append(next, sk)
+	}
+	if !found {
+		return ErrNotFound
+	}
+	s.snapshot.Skills = next
+	return s.flushLocked()
+}
+
+// ResetPresetsForWorkspace clears custom workspace-scoped personas/skills for workspaceID
+// and resets its board canvas without affecting any other workspace.
+func (s *Store) ResetPresetsForWorkspace(workspaceID string) (domain.WorkspaceSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.snapshot.Boards {
+		if s.snapshot.Boards[i].ID == workspaceID {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return domain.WorkspaceSnapshot{}, ErrNotFound
+	}
+	prev := s.snapshot.Boards[idx]
+	fresh := CreateBlankBoard(prev.Name, prev.ActiveTeamID)
+	fresh.ID = prev.ID
+	fresh.Subtitle = prev.Subtitle
+	fresh.Logo = prev.Logo
+	fresh.Archived = prev.Archived
+	s.snapshot.Boards[idx] = fresh
+
+	nextPersonas := make([]domain.PersonaProfile, 0, len(s.snapshot.Personas))
+	for _, p := range s.snapshot.Personas {
+		if p.WorkspaceID != workspaceID {
+			nextPersonas = append(nextPersonas, p)
+		}
+	}
+	s.snapshot.Personas = nextPersonas
+
+	nextSkills := make([]domain.Skill, 0, len(s.snapshot.Skills))
+	for _, sk := range s.snapshot.Skills {
+		if sk.WorkspaceID != workspaceID {
+			nextSkills = append(nextSkills, sk)
+		}
+	}
+	s.snapshot.Skills = nextSkills
+
+	s.snapshot.Normalize()
+	_ = s.flushLocked()
+
+	cp := cloneSnapshot(s.snapshot)
+	cp.Teams = cp.TeamsForWorkspace(workspaceID)
+	cp.Personas = cp.PersonasForWorkspace(workspaceID)
+	cp.Skills = cp.SkillsForWorkspace(workspaceID)
+	for i := range cp.Boards {
+		if cp.Boards[i].ID != workspaceID {
+			cp.Boards[i] = domain.WorkspaceSummary(cp.Boards[i])
+		}
+	}
+	return cp, nil
+}
+
+func (s *Store) hasBoardLocked(workspaceID string) bool {
+	if workspaceID == "" {
+		return false
+	}
+	for _, b := range s.snapshot.Boards {
+		if b.ID == workspaceID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) TeamsForWorkspace(workspaceID string) ([]domain.AgentTeam, error) {
@@ -623,14 +1002,19 @@ func (s *Store) SaveTeamForWorkspace(workspaceID string, team domain.AgentTeam) 
 			if s.snapshot.Teams[i].WorkspaceID != workspaceID {
 				return domain.AgentTeam{}, ErrNotFound
 			}
+			if team.ShortID == "" {
+				team.ShortID = s.snapshot.Teams[i].ShortID
+			}
 			s.snapshot.Teams[i] = team
+			s.snapshot.BackfillShortIDs()
 			_ = s.flushLocked()
-			return domain.CloneTeam(team), nil
+			return domain.CloneTeam(s.snapshot.Teams[i]), nil
 		}
 	}
 	s.snapshot.Teams = append([]domain.AgentTeam{team}, s.snapshot.Teams...)
+	s.snapshot.BackfillShortIDs()
 	_ = s.flushLocked()
-	return domain.CloneTeam(team), nil
+	return domain.CloneTeam(s.snapshot.Teams[0]), nil
 }
 
 func (s *Store) DeleteTeamForWorkspace(workspaceID, teamID string) error {
@@ -700,9 +1084,7 @@ func (s *Store) Mutate(fn func(snap *domain.WorkspaceSnapshot) error) error {
 	if err := fn(&s.snapshot); err != nil {
 		return err
 	}
-	for i := range s.snapshot.Boards {
-		s.snapshot.Boards[i].AssignShortIDs()
-	}
+	s.snapshot.BackfillShortIDs()
 	return s.flushLocked()
 }
 

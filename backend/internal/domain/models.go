@@ -65,6 +65,8 @@ type MountedDirectory struct {
 
 type Skill struct {
 	ID             string   `json:"id"`
+	ShortID        string   `json:"shortId,omitempty"`
+	WorkspaceID    string   `json:"workspaceId,omitempty"`
 	Name           string   `json:"name"`
 	Category       string   `json:"category"`
 	Description    string   `json:"description"`
@@ -77,6 +79,8 @@ type Skill struct {
 
 type PersonaProfile struct {
 	ID                  string   `json:"id"`
+	ShortID             string   `json:"shortId,omitempty"`
+	WorkspaceID         string   `json:"workspaceId,omitempty"`
 	Name                string   `json:"name"`
 	Domain              string   `json:"domain"`
 	Archetype           string   `json:"archetype"`
@@ -106,6 +110,7 @@ type TeamMember struct {
 
 type AgentTeam struct {
 	ID                string       `json:"id"`
+	ShortID           string       `json:"shortId,omitempty"`
 	WorkspaceID       string       `json:"workspaceId"`
 	Name              string       `json:"name"`
 	Domain            string       `json:"domain"`
@@ -156,6 +161,7 @@ type MemoryEntry struct {
 
 type PlannedTask struct {
 	ID               string   `json:"id"`
+	ShortID          string   `json:"shortId,omitempty"`
 	Title            string   `json:"title"`
 	Prompt           string   `json:"prompt"`
 	OwnerMemberID    string   `json:"ownerMemberId,omitempty"`
