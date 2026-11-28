@@ -942,7 +942,8 @@ export function useBoardStore() {
   const sendOrchestratorMessage = useCallback(
     (text: string, onFocusNode?: (nodeId: string) => void, options?: OrchestratorOptions) => {
       const trimmed = text.trim();
-      if (!trimmed) return;
+      const hasAttachments = Boolean(options?.attachmentIds?.length);
+      if (!trimmed && !hasAttachments) return;
       const targetBoardId = activeBoard.id;
 
       if (hubConnected) {
@@ -958,8 +959,9 @@ export function useBoardStore() {
               {
                 id: tempId,
                 sender: 'operator',
-                text: trimmed,
+                text: trimmed || `Attached ${options?.attachmentIds?.length} file(s).`,
                 timestamp: 'Just now',
+                attachmentIds: options?.attachmentIds,
                 category: options?.replyToMessageId ? 'inquiry' : options?.goalId ? 'goal' : 'standalone',
                 goalId: options?.goalId,
                 parentMessageId: options?.replyToMessageId,
@@ -1050,6 +1052,25 @@ export function useBoardStore() {
       }, 320);
     },
     [activeBoard.id, adjustLocalThinking, devices, hubConnected, personas, pushToast, replaceBoard, skills, teams, updateActiveBoard]
+  );
+
+  const sendAgentMessage = useCallback(
+    (agentId: string, text: string, attachmentIds: string[]) => {
+      if (!hubConnected) return;
+      const targetBoardId = activeBoard.id;
+      void hubApi
+        .sendAgentMessage(targetBoardId, agentId, text.trim(), attachmentIds)
+        .then((res) => {
+          if (res.board) replaceBoard(res.board);
+          if (activeBoardIdRef.current === targetBoardId) pushToast('Sent to agent', undefined, 'success');
+        })
+        .catch((err) => {
+          if (activeBoardIdRef.current === targetBoardId) {
+            pushToast('Could not message agent', err instanceof Error ? err.message : 'Request failed', 'warning');
+          }
+        });
+    },
+    [activeBoard.id, hubConnected, pushToast, replaceBoard]
   );
 
   const closeGoal = useCallback(
@@ -1664,6 +1685,7 @@ export function useBoardStore() {
     duplicateNodes,
     bringToFront,
     sendOrchestratorMessage,
+    sendAgentMessage,
     closeGoal,
     reopenArchivedGoal,
     resolveInboxItem,

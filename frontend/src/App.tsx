@@ -470,6 +470,7 @@ export default function App() {
           goals={drawerGoals}
           chatMessages={activeBoard.chatMessages ?? []}
           chatSeedText={chatSeedText}
+          attachmentsEnabled={store.hubConnected}
           orchestratorThinking={store.orchestratorThinking}
           orchestratorThinkingSteps={store.orchestratorThinkingSteps}
           inboxItems={activeBoard.inboxItems}
@@ -523,6 +524,9 @@ export default function App() {
         key={activeBoard.id}
         agent={inspectedAgent}
         skills={store.skills}
+        workspaceId={activeBoard.id}
+        attachmentsEnabled={store.hubConnected}
+        onSendToAgent={store.sendAgentMessage}
         onClose={() => setInspectedAgentId(null)}
         onSteerViaOrchestrator={(msg) => {
           setDrawerOpen(true);
