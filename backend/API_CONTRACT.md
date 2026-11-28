@@ -14,8 +14,9 @@ Every `AgentTeam` is strictly owned by one workspace (`workspaceId`).
 - `PUT /api/workspaces/{id}/teams/{teamId}` — Updates a team owned by `{id}` (`404` if foreign).
 - `DELETE /api/workspaces/{id}/teams/{teamId}` — Deletes a team owned by `{id}` (`404` if foreign).
 - `POST /api/workspaces/{id}/active-team` — `{ "teamId": "..." }` (`404` if team is not owned by `{id}`).
-- `GET /api/state?workspaceId={id}` — Returns a snapshot scoped to workspace `{id}` (defaults to the default workspace when omitted; `404` if unknown). `teams`, `personas` and `skills` contain only entities owned by `{id}`. `boards` holds the full board for `{id}` and a summary (no nodes, chat, inbox or attachments) for every other workspace.
-- Persona and skill lists (`/api/workspaces/{id}/personas|skills`) follow the same ownership rule.
+- `GET /api/state?workspaceId={id}` — Returns a snapshot scoped to workspace `{id}` (defaults to the default workspace when omitted; `404` if unknown). `teams` contains only teams owned by `{id}`. `personas` and `skills` contain the global library (entries without a `workspaceId`) plus entries owned by `{id}`. `boards` holds the full board for `{id}` and a summary (no nodes, chat, inbox or attachments) for every other workspace.
+- Persona and skill lists (`/api/workspaces/{id}/personas|skills`) follow the same rule: global library plus entries owned by `{id}`.
+- `POST /api/workspaces/{id}/reset-presets` — Clears workspace `{id}` (canvas, chat, inbox, attachments, and personas/skills it owns) while keeping its name, logo and teams. Other workspaces are untouched. The UI's "Reset workspace" uses this route outside sim mode. `POST /api/reset-presets` still resets the whole hub.
 
 ### WebSocket isolation
 - Browser sockets subscribe to one workspace room; events (`SNAPSHOT`, `CHAT_MESSAGE`, `NODE_*`, ...) are delivered only to the room matching the event's `workspaceId`.
