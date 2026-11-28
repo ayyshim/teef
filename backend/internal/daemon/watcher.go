@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,17 @@ import (
 )
 
 const maxSnapshotBytes = 256 * 1024
+
+// maxWatchedEntries bounds the file descriptors one job's watcher holds: on macOS a watched
+// directory opens one for itself and one for every file in it, and all of teefd's jobs share
+// kern.maxfilesperproc (61440 by default). A larger tree is only partly watched.
+var maxWatchedEntries = 10000
+
+// skipWatchDirs are generated trees whose changes are never a pod's work.
+var skipWatchDirs = map[string]bool{
+	".git": true, "node_modules": true, "dist": true, ".next": true,
+	".venv": true, "venv": true, "__pycache__": true, ".cache": true, ".turbo": true,
+}
 
 // DirWatcher captures pre-job snapshots and watches real-time edits via fsnotify (Git and non-Git folders).
 type DirWatcher struct {
@@ -37,15 +49,28 @@ func StartDirWatcher(root string, onDiff func(protocol.DiffProducedPayload)) (*D
 		stopCh:    make(chan struct{}),
 	}
 
+	watched, partial := 0, false
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if name == ".git" || name == "node_modules" || name == "dist" || name == ".next" {
+			if p != root && skipWatchDirs[name] {
 				return filepath.SkipDir
 			}
+			ents, err := os.ReadDir(p)
+			if err != nil {
+				return filepath.SkipDir
+			}
+			if watched+len(ents)+1 > maxWatchedEntries {
+				if !partial {
+					partial = true
+					log.Printf("[teefd] %s has more than %d files to watch; live diffs cover only part of it", root, maxWatchedEntries)
+				}
+				return filepath.SkipDir
+			}
+			watched += len(ents) + 1
 			_ = w.Add(p)
 			return nil
 		}
