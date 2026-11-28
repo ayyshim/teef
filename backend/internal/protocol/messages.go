@@ -120,7 +120,10 @@ type AttachmentContext struct {
 
 type DispatchJobPayload struct {
 	// BrowserTools is set on the device when the job's CLI gets the managed browser; never sent.
-	BrowserTools        bool                `json:"-"`
+	BrowserTools bool `json:"-"`
+	// PinnedSystemPrompt is the system prompt of the session's first run, reused on resume so
+	// the session keeps the same prompt; set on the device, never sent.
+	PinnedSystemPrompt  string              `json:"-"`
 	JobID               string              `json:"jobId"`
 	WorkspaceID         string              `json:"workspaceId"`
 	NodeID              string              `json:"nodeId"`

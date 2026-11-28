@@ -62,6 +62,7 @@ type Runner struct {
 	jobs       map[string]*activeJob                  // jobID -> activeJob
 	lastJobs   map[string]protocol.DispatchJobPayload // jobID -> most recent payload (for resume/steer)
 	sessions   map[string]string                      // jobID -> captured CLI session/conversation ID
+	pinned     map[string]string                      // jobID -> system prompt of the session's first run
 	fileOwners map[string]fileOwnerEntry              // absPath -> most recent editing job
 	diffDedup  map[string]string                      // absPath -> last emitted diff fingerprint
 }
@@ -75,6 +76,7 @@ func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(pr
 		jobs:       make(map[string]*activeJob),
 		lastJobs:   make(map[string]protocol.DispatchJobPayload),
 		sessions:   make(map[string]string),
+		pinned:     make(map[string]string),
 		fileOwners: make(map[string]fileOwnerEntry),
 		diffDedup:  make(map[string]string),
 	}
@@ -187,14 +189,15 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 		return err
 	}
 
+	job.BrowserTools = r.browser != nil && adapterBinaryName(adapter) == "claude" && job.NodeID != ""
 	r.mu.Lock()
 	r.lastJobs[job.JobID] = job
 	if job.SessionID != "" {
 		r.sessions[job.JobID] = job.SessionID
 	}
+	r.pinContext(&job)
 	r.mu.Unlock()
 
-	job.BrowserTools = r.browser != nil && adapterBinaryName(adapter) == "claude" && job.NodeID != ""
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd, err := adapter.BuildCommand(ctx, workDir, job)
 	if err != nil {
@@ -203,6 +206,19 @@ func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
 		return err
 	}
 	return r.launchCmd(ctx, cancel, cmd, adapter, workDir, job)
+}
+
+// pinContext keeps a resumed session on the system prompt of its first run: it carries the
+// persona and rules, and an unchanged prompt lets the cached transcript be reused. A fresh
+// session, or a resume this daemon has no record of (it restarted), pins a new prompt.
+// Callers hold r.mu.
+func (r *Runner) pinContext(job *protocol.DispatchJobPayload) {
+	if pin, ok := r.pinned[job.JobID]; ok && job.SessionID != "" {
+		job.PinnedSystemPrompt = pin
+		return
+	}
+	r.pinned[job.JobID] = AssembleSystemPrompt(*job)
+	job.PinnedSystemPrompt = r.pinned[job.JobID]
 }
 
 func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, adapter CLIAdapter, workDir string, job protocol.DispatchJobPayload) error {

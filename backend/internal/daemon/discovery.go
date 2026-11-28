@@ -165,7 +165,14 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 		}
 		if sid := strings.TrimSpace(job.SessionID); sid != "" {
 			args = append(args, "--resume", sid)
-		} else if sysPrompt := AssembleSystemPrompt(job); sysPrompt != "" {
+		}
+		// Resumed sessions keep the same system prompt: it carries the persona and rules, and
+		// an unchanged prompt lets the cached transcript be reused instead of written again.
+		sysPrompt := job.PinnedSystemPrompt
+		if sysPrompt == "" {
+			sysPrompt = AssembleSystemPrompt(job)
+		}
+		if sysPrompt != "" {
 			args = append(args, "--append-system-prompt", sysPrompt)
 		}
 		stdinPrompt = AssembleTaskPrompt(job)

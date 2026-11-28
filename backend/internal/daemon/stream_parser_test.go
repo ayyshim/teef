@@ -64,13 +64,14 @@ func TestClaudeBuildCommandUsesStreamJSONStdinAndFlags(t *testing.T) {
 		}
 	}
 
-	// 2. Resumed job (steering): uses --resume and omits --append-system-prompt
+	// 2. Resumed job (steering): uses --resume and keeps the session's pinned system prompt
 	resumed, err := adapter.BuildCommand(context.Background(), tmpBin, protocol.DispatchJobPayload{
-		JobID:      "job-1",
-		CliRuntime: "Claude Code",
-		Autonomy:   "full_auto",
-		SessionID:  "879c2d0c-42ea-4489-bed1-92814ba3fcda",
-		Prompt:     "Also check WebSocket auth.",
+		JobID:              "job-1",
+		CliRuntime:         "Claude Code",
+		Autonomy:           "full_auto",
+		SessionID:          "879c2d0c-42ea-4489-bed1-92814ba3fcda",
+		Prompt:             "Also check WebSocket auth.",
+		PinnedSystemPrompt: "You are Ada (Frontend Engineer).",
 	})
 	if err != nil {
 		t.Fatalf("BuildCommand resume: %v", err)
@@ -81,8 +82,8 @@ func TestClaudeBuildCommandUsesStreamJSONStdinAndFlags(t *testing.T) {
 	if !slices.Contains(resumed.Args, "bypassPermissions") {
 		t.Fatalf("expected bypassPermissions for full_auto: %v", resumed.Args)
 	}
-	if slices.Contains(resumed.Args, "--append-system-prompt") {
-		t.Fatalf("did not expect --append-system-prompt on resumed session: %v", resumed.Args)
+	if !hasFlagValues(resumed.Args, "--append-system-prompt", "You are Ada (Frontend Engineer).") {
+		t.Fatalf("resumed session must keep its pinned system prompt: %v", resumed.Args)
 	}
 }
 
