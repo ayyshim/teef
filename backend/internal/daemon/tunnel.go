@@ -421,6 +421,20 @@ func (t *Tunnel) handleInbound(frame protocol.DeviceFrame) {
 				t.sendFrame(reply)
 			}
 		}(frame.RequestID, req)
+	case protocol.FrameReadImageReq:
+		var req protocol.ReadImageReqPayload
+		_ = json.Unmarshal(frame.Payload, &req)
+		go func(reqID string, r protocol.ReadImageReqPayload) {
+			t.cfgMu.RLock()
+			devID := t.cfg.DeviceID
+			t.cfgMu.RUnlock()
+			res := ReadImage(t.sandbox, r)
+			reply, err := protocol.NewDeviceFrame(protocol.FrameReadImageRes, devID, "", "", "", res)
+			if err == nil {
+				reply.RequestID = reqID
+				t.sendFrame(reply)
+			}
+		}(frame.RequestID, req)
 	case protocol.FrameOrchestratorAskReq:
 		var req protocol.OrchestratorAskReqPayload
 		_ = json.Unmarshal(frame.Payload, &req)

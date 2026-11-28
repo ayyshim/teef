@@ -47,6 +47,8 @@ const (
 	FrameListFilesRes       = "LIST_FILES_RES"
 	FrameReadFileReq        = "READ_FILE_REQ"
 	FrameReadFileRes        = "READ_FILE_RES"
+	FrameReadImageReq       = "READ_IMAGE_REQ"
+	FrameReadImageRes       = "READ_IMAGE_RES"
 	FrameOrchestratorAskReq = "ORCHESTRATOR_ASK_REQ"
 	FrameOrchestratorAskRes = "ORCHESTRATOR_ASK_RES"
 	FrameBrowserState       = "BROWSER_STATE"       // device -> hub: session state changed
@@ -228,6 +230,23 @@ type ReadFileResPayload struct {
 	Truncated bool   `json:"truncated,omitempty"`
 	Size      int64  `json:"size,omitempty"`
 	Error     string `json:"error,omitempty"`
+}
+
+// ReadImageReqPayload asks a device for one chunk of a shared-folder image.
+type ReadImageReqPayload struct {
+	Path   string `json:"path"`
+	Offset int64  `json:"offset"`
+	Length int    `json:"length"`
+}
+
+// ReadImageResPayload carries one chunk plus file metadata. Code is set on failure.
+type ReadImageResPayload struct {
+	MimeType string `json:"mimeType,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	ModTime  int64  `json:"modTime,omitempty"` // unix nanoseconds
+	Data     []byte `json:"data,omitempty"`
+	Code     string `json:"code,omitempty"` // forbidden|not_found|unsupported_type|too_large|read_failed
+	Error    string `json:"error,omitempty"`
 }
 
 type OrchestratorAskReqPayload struct {
