@@ -3,15 +3,18 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/ayyshim/teef/backend/internal/browser"
 	"github.com/ayyshim/teef/backend/internal/domain"
 	"github.com/ayyshim/teef/backend/internal/protocol"
 	"github.com/gorilla/websocket"
@@ -26,6 +29,8 @@ type Tunnel struct {
 	sandbox  *Sandbox
 	adapters []CLIAdapter
 	runner   *Runner
+	browser  *browser.Runtime // nil when TEEF_BROWSER=off
+	inputs   chan browserInput
 
 	writeMu sync.Mutex
 	conn    *websocket.Conn
@@ -54,7 +59,69 @@ func NewTunnel(cfg *Config, cfgPath string, adapters []CLIAdapter) (*Tunnel, err
 		adapters: adapters,
 	}
 	t.runner = NewRunner(cfg.DeviceID, sb, adapters, t.sendFrame)
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("TEEF_BROWSER")), "off") {
+		t.browser = browser.NewRuntime(browserDataDir(cfgPath), t.emitBrowser)
+		t.runner.SetBrowserTools(t.browser.MCP)
+		t.inputs = make(chan browserInput, 256)
+		go t.relayInputs()
+	}
 	return t, nil
+}
+
+type browserInput struct {
+	nodeID string
+	ev     protocol.BrowserInput
+}
+
+// browserDataDir keeps the managed Chromium and its profiles next to device.json.
+func browserDataDir(cfgPath string) string {
+	if cfgPath == "" {
+		cfgPath = DefaultConfigPath()
+	}
+	return filepath.Join(filepath.Dir(cfgPath), "browser")
+}
+
+func (t *Tunnel) emitBrowser(frameType, workspaceID, nodeID string, payload any) {
+	t.cfgMu.RLock()
+	devID := t.cfg.DeviceID
+	t.cfgMu.RUnlock()
+	if f, err := protocol.NewDeviceFrame(frameType, devID, "", workspaceID, nodeID, payload); err == nil {
+		t.sendFrame(f)
+	}
+}
+
+// relayInputs applies operator input in arrival order, off the tunnel's read loop.
+func (t *Tunnel) relayInputs() {
+	for in := range t.inputs {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := t.browser.Manager.Input(ctx, in.nodeID, in.ev); err != nil {
+			log.Printf("[teefd] browser input for %s: %v", in.nodeID, err)
+		}
+		cancel()
+	}
+}
+
+func (t *Tunnel) browserControl(nodeID string, p protocol.BrowserControlPayload) protocol.BrowserControlResPayload {
+	if t.browser == nil {
+		return protocol.BrowserControlResPayload{Error: "the managed browser is turned off on this device (TEEF_BROWSER=off)"}
+	}
+	st, err := t.browser.Manager.Control(nodeID, p.Action)
+	res := protocol.BrowserControlResPayload{}
+	if !errors.Is(err, browser.ErrNoSession) {
+		res.Status = &st
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
+}
+
+// shutdown stops every job and browser when the daemon exits.
+func (t *Tunnel) shutdown() {
+	t.runner.CancelAll("daemon shutdown")
+	if t.browser != nil {
+		t.browser.Close()
+	}
 }
 
 // ReloadConfig reloads device.json from disk, updates sandbox roots, and pushes an immediate heartbeat.
@@ -152,13 +219,13 @@ func (t *Tunnel) Run(ctx context.Context) error {
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
-			t.runner.CancelAll("daemon shutdown")
+			t.shutdown()
 			return nil
 		}
 		connectedAt := time.Now()
 		err := t.connectAndServe(ctx, wsEndpoint)
 		if ctx.Err() != nil {
-			t.runner.CancelAll("daemon shutdown")
+			t.shutdown()
 			return nil
 		}
 		if time.Since(connectedAt) > 10*time.Second {
@@ -167,7 +234,7 @@ func (t *Tunnel) Run(ctx context.Context) error {
 		log.Printf("[teefd] tunnel disconnected (%v); reconnecting in %v...", err, backoff)
 		select {
 		case <-ctx.Done():
-			t.runner.CancelAll("daemon shutdown")
+			t.shutdown()
 			return nil
 		case <-time.After(backoff):
 		}
@@ -198,6 +265,10 @@ func (t *Tunnel) connectAndServe(ctx context.Context, wsEndpoint string) error {
 
 	log.Printf("[teefd] connected to Hub at %s as %s (%s)", wsEndpoint, devName, devID)
 	t.sendHello(protocol.FrameDeviceHello)
+	if t.browser != nil {
+		// A restarted hub forgets sessions; tell it about the ones still open here.
+		t.browser.Manager.ReportAll()
+	}
 
 	hbDone := make(chan struct{})
 	go func() {
@@ -299,6 +370,29 @@ func (t *Tunnel) handleInbound(frame protocol.DeviceFrame) {
 		_ = json.Unmarshal(frame.Payload, &p)
 		log.Printf("[teefd] cancelling job %s: %s", frame.JobID, p.Reason)
 		go t.runner.Cancel(frame.JobID, p.Reason)
+	case protocol.FrameBrowserControl:
+		var p protocol.BrowserControlPayload
+		_ = json.Unmarshal(frame.Payload, &p)
+		go func(reqID, wsID, nodeID string) {
+			t.cfgMu.RLock()
+			devID := t.cfg.DeviceID
+			t.cfgMu.RUnlock()
+			reply, err := protocol.NewDeviceFrame(protocol.FrameBrowserControlRes, devID, "", wsID, nodeID, t.browserControl(nodeID, p))
+			if err == nil {
+				reply.RequestID = reqID
+				t.sendFrame(reply)
+			}
+		}(frame.RequestID, frame.WorkspaceID, frame.NodeID)
+	case protocol.FrameBrowserInput:
+		var ev protocol.BrowserInput
+		if t.inputs == nil || json.Unmarshal(frame.Payload, &ev) != nil {
+			break
+		}
+		select {
+		case t.inputs <- browserInput{nodeID: frame.NodeID, ev: ev}:
+		default:
+			log.Printf("[teefd] browser input queue full; dropped %s", ev.Type)
+		}
 	case protocol.FrameListFilesReq:
 		var req protocol.ListFilesReqPayload
 		_ = json.Unmarshal(frame.Payload, &req)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -39,11 +40,23 @@ type fileOwnerEntry struct {
 	at    time.Time
 }
 
+// BrowserTools gives agent CLIs the managed browser (see browser.MCPServer).
+type BrowserTools interface {
+	// Attach returns the --mcp-config JSON for a job; a relaunched job keeps its session.
+	Attach(jobID, workspaceID, nodeID string) (string, error)
+	// Detach ends the job's access and closes its pod's browser.
+	Detach(jobID string)
+}
+
+// browserToolTimeout lets request_help wait for the Operator (Claude Code's MCP_TOOL_TIMEOUT, ms).
+const browserToolTimeout = "2100000"
+
 type Runner struct {
 	deviceID string
 	sandbox  *Sandbox
 	adapters []CLIAdapter
 	emit     func(protocol.DeviceFrame)
+	browser  BrowserTools
 
 	mu         sync.Mutex
 	jobs       map[string]*activeJob                  // jobID -> activeJob
@@ -64,6 +77,33 @@ func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(pr
 		sessions:   make(map[string]string),
 		fileOwners: make(map[string]fileOwnerEntry),
 		diffDedup:  make(map[string]string),
+	}
+}
+
+// SetBrowserTools enables the managed browser for Claude Code jobs.
+func (r *Runner) SetBrowserTools(b BrowserTools) { r.browser = b }
+
+// attachBrowser adds the browser tools to a Claude Code command; other CLIs run without them.
+func (r *Runner) attachBrowser(cmd *exec.Cmd, adapter CLIAdapter, job protocol.DispatchJobPayload) {
+	if r.browser == nil || adapterBinaryName(adapter) != "claude" || job.NodeID == "" {
+		return
+	}
+	cfg, err := r.browser.Attach(job.JobID, job.WorkspaceID, job.NodeID)
+	if err != nil {
+		r.emitLine(job.JobID, job.WorkspaceID, job.NodeID, "warn", "browser tools unavailable: "+err.Error())
+		return
+	}
+	// --mcp-config takes several values, so it must stay last (the prompt goes in on stdin).
+	cmd.Args = append(cmd.Args, "--mcp-config", cfg)
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = append(cmd.Env, "MCP_TOOL_TIMEOUT="+browserToolTimeout)
+}
+
+func (r *Runner) detachBrowser(jobID string) {
+	if r.browser != nil {
+		r.browser.Detach(jobID)
 	}
 }
 
@@ -192,10 +232,12 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		}
 	})
 
+	r.attachBrowser(cmd, adapter, job)
 	if err := cmd.Start(); err != nil {
 		if dw != nil {
 			dw.Close()
 		}
+		r.detachBrowser(job.JobID)
 		cancel()
 		r.send(protocol.FrameJobFailed, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Error: err.Error()})
 		return err
@@ -365,6 +407,7 @@ func (r *Runner) launchCmd(ctx context.Context, cancel context.CancelFunc, cmd *
 		if wasSteering {
 			return
 		}
+		r.detachBrowser(job.JobID)
 		if wasDisbanded {
 			r.send(protocol.FrameJobDisbanded, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{Message: "process group terminated"})
 			return
