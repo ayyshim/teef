@@ -3,16 +3,19 @@ package api
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
@@ -55,6 +58,13 @@ func sanitizeFileName(raw string) string {
 }
 
 func detectMimeType(fileName, declared string, data []byte) string {
+	// Trust content over the client's claim for images and PDFs.
+	if len(data) > 0 {
+		sniffed := strings.Split(http.DetectContentType(data), ";")[0]
+		if strings.HasPrefix(sniffed, "image/") || sniffed == "application/pdf" {
+			return sniffed
+		}
+	}
 	if d := strings.TrimSpace(strings.Split(declared, ";")[0]); d != "" && d != "application/octet-stream" {
 		return d
 	}
@@ -117,6 +127,9 @@ func extractAttachmentText(fileName, mimeType string, data []byte) (string, bool
 	if mimeType == "application/pdf" || strings.EqualFold(filepath.Ext(fileName), ".pdf") {
 		txt := extractPDFTextCheap(data)
 		if txt == "" {
+			txt = extractPDFTextWithPdftotext(data)
+		}
+		if txt == "" {
 			return "", false
 		}
 		if len(txt) > maxExtractedTextBytes {
@@ -125,6 +138,23 @@ func extractAttachmentText(fileName, mimeType string, data []byte) (string, bool
 		return txt, false
 	}
 	return "", false
+}
+
+// extractPDFTextWithPdftotext shells out to pdftotext when installed; returns "" if missing or failing.
+func extractPDFTextWithPdftotext(data []byte) string {
+	bin, err := exec.LookPath("pdftotext")
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-q", "-enc", "UTF-8", "-", "-")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func extractPDFTextCheap(data []byte) string {
@@ -236,6 +266,48 @@ func findParentGoalIDForPod(b *domain.Board, podID string) string {
 		}
 	}
 	return ""
+}
+
+// attachmentDirective renders attachment references (path + extracted text) for a steering message.
+func attachmentDirective(atts []domain.Attachment) string {
+	var parts []string
+	for _, a := range atts {
+		part := fmt.Sprintf("Operator attached file @a:%s (%s, %s, path: %s).", a.ShortID, a.FileName, a.MimeType, a.StoragePath)
+		if a.ExtractedText != "" {
+			ex := a.ExtractedText
+			if len(ex) > 2000 {
+				ex = ex[:2000] + "…"
+			}
+			part += "\nExtracted content:\n" + ex
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func isActivePod(n domain.CanvasNode) bool {
+	return n.Type == "agent" && (n.Status == "running" || n.Status == "revising" || n.Status == "stuck")
+}
+
+// activePodsForGoal returns the in-flight task pods spawned by goalID.
+func activePodsForGoal(b *domain.Board, goalID string) []domain.CanvasNode {
+	var spawned map[string]bool
+	for _, n := range b.Nodes {
+		if n.Type == "goal" && n.ID == goalID {
+			spawned = make(map[string]bool, len(n.SpawnedTaskIDs))
+			for _, id := range n.SpawnedTaskIDs {
+				spawned[id] = true
+			}
+			break
+		}
+	}
+	var out []domain.CanvasNode
+	for _, n := range b.Nodes {
+		if spawned[n.ID] && isActivePod(n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +471,7 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var createdNode domain.CanvasNode
-	var steerTarget *domain.CanvasNode
+	var steerTargets []domain.CanvasNode
 
 	updated, err := s.store.MutateBoard(wsID, func(b *domain.Board, _ *domain.WorkspaceSnapshot) error {
 		if att.PodID != "" && att.GoalID == "" {
@@ -416,9 +488,8 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 			if att.PodID != "" && n.ID == att.PodID {
 				nodeX = n.X
 				nodeY = n.Y + n.Height + 24
-				if n.Status == "running" || n.Status == "revising" || n.Status == "stuck" {
-					cp := n
-					steerTarget = &cp
+				if isActivePod(n) {
+					steerTargets = append(steerTargets, n)
 				}
 			} else if att.PodID == "" && att.GoalID != "" && n.ID == att.GoalID {
 				nodeX = n.X
@@ -426,6 +497,10 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		nodeX += float64(attCount%3) * 260
+
+		if att.PodID == "" && att.GoalID != "" {
+			steerTargets = activePodsForGoal(b, att.GoalID)
+		}
 
 		b.Attachments = append(b.Attachments, att)
 		previewText := extractedText
@@ -488,23 +563,18 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// If uploaded mid-flight directly to an active pod, deliver the attachment context to the pod.
-	if steerTarget != nil {
-		directive := fmt.Sprintf("Operator attached file @a:%s (%s, %s, path: %s).", att.ShortID, att.FileName, att.MimeType, att.StoragePath)
-		if att.ExtractedText != "" {
-			excerpt := att.ExtractedText
-			if len(excerpt) > 2000 {
-				excerpt = excerpt[:2000] + "…"
-			}
-			directive += "\nExtracted content:\n" + excerpt
-		}
-		s.scheduler.SteerPod(wsID, *steerTarget, directive)
+	// Mid-flight: forward the file reference (and extracted text) to the active pod(s) it belongs to.
+	for _, pod := range steerTargets {
+		s.scheduler.SteerPod(wsID, pod, attachmentDirective([]domain.Attachment{att}))
 	}
 
 	s.hub.Broadcast(wsID, protocol.EventAttachmentAdded, map[string]any{
-		"attachment": att,
-		"node":       createdNode,
-		"board":      updated,
+		"workspaceId": wsID,
+		"goalId":      att.GoalID,
+		"podId":       att.PodID,
+		"attachment":  att,
+		"node":        createdNode,
+		"board":       updated,
 	})
 	s.hub.Broadcast(wsID, protocol.EventNodeUpsert, updated)
 
@@ -549,14 +619,25 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
-	disp := "inline"
-	if r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true" {
-		disp = "attachment"
+	disp := "attachment"
+	if inlineSafeMime(att.MimeType) && r.URL.Query().Get("download") != "1" && r.URL.Query().Get("download") != "true" {
+		disp = "inline"
 	}
 	w.Header().Set("Content-Type", att.MimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=%q", disp, path.Base(att.FileName)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+// inlineSafeMime reports types that are safe to render in the browser from the app origin.
+func inlineSafeMime(m string) bool {
+	switch m {
+	case "application/pdf", "text/plain", "text/markdown", "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	}
+	return false
 }
 
 func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {
@@ -714,16 +795,8 @@ func (s *Server) handleAgentChatMessage(w http.ResponseWriter, r *http.Request) 
 	if text != "" {
 		dirParts = append(dirParts, text)
 	}
-	for _, a := range linkedAtts {
-		part := fmt.Sprintf("Attachment @a:%s (%s, %s, path: %s)", a.ShortID, a.FileName, a.MimeType, a.StoragePath)
-		if a.ExtractedText != "" {
-			ex := a.ExtractedText
-			if len(ex) > 2000 {
-				ex = ex[:2000] + "…"
-			}
-			part += "\n" + ex
-		}
-		dirParts = append(dirParts, part)
+	if len(linkedAtts) > 0 {
+		dirParts = append(dirParts, attachmentDirective(linkedAtts))
 	}
 	if targetPod != nil && len(dirParts) > 0 {
 		s.scheduler.SteerPod(wsID, *targetPod, strings.Join(dirParts, "\n\n"))
