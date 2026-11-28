@@ -1401,24 +1401,9 @@ func processMessageInternal(
 		if m := reRoleExtract.FindStringSubmatch(text); len(m) > 1 {
 			newRole = strings.TrimSpace(m[1])
 		}
-		cli := parseCLI(lower)
-		if cli == "" {
-			for _, d := range devices {
-				if d.Status != "offline" && len(d.InstalledClis) > 0 {
-					cli = d.InstalledClis[0]
-					break
-				}
-			}
-			if cli == "" {
-				cli = "Claude Code"
-			}
-		}
-		effort := parseEffort(lower)
-		if effort == "" {
-			effort = "high"
-		}
 		var matchedPersona *domain.PersonaProfile
 		bestScore := 0
+		cmdWords := reSlugClean.Split(lower, -1)
 		for i := range personas {
 			pName := strings.ToLower(personas[i].Name)
 			pArch := strings.ToLower(personas[i].Archetype)
@@ -1429,7 +1414,7 @@ func processMessageInternal(
 			}
 			score := 0
 			for _, tok := range reSlugClean.Split(pName+" "+pArch, -1) {
-				if len(tok) >= 2 && strings.Contains(lower, tok) {
+				if len(tok) >= 2 && tokenInWords(tok, cmdWords) {
 					score++
 				}
 			}
@@ -1460,11 +1445,15 @@ func processMessageInternal(
 			personaID = matchedPersona.ID
 			personaName = matchedPersona.Name
 		}
-		matchedSk := matchSkills(newRole+" "+text, skills, fallbackSkills)
-		skIDs := make([]string, 0, len(matchedSk))
-		for _, sk := range matchedSk {
-			skIDs = append(skIDs, sk.ID)
+		skIDs := personaSkillIDs(matchedPersona, skills)
+		if skIDs == nil {
+			matchedSk := matchSkills(newRole+" "+text, skills, fallbackSkills)
+			skIDs = make([]string, 0, len(matchedSk))
+			for _, sk := range matchedSk {
+				skIDs = append(skIDs, sk.ID)
+			}
 		}
+		cli, model, effort := personaRuntimeDefaults(matchedPersona, parseCLI(lower), "", parseEffort(lower), devices)
 		palette := []string{"#E05A47", "#2563EB", "#0D9488", "#7C3AED", "#16A34A", "#D97706"}
 		monogram := strings.ToUpper(newName)
 		if len(monogram) > 2 {
@@ -1480,6 +1469,7 @@ func processMessageInternal(
 			PersonaID:   personaID,
 			SkillIDs:    skIDs,
 			CliRuntime:  cli,
+			Model:       model,
 			EffortLevel: effort,
 			Autonomy:    "ask_risky",
 		}
