@@ -1453,10 +1453,15 @@ export function useBoardStore() {
                 : [normalized, ...prev]
             );
             if (activateImmediately) {
-              void hubApi.setActiveTeam(workspaceId, normalized.id).then((b) => {
-                replaceBoard(b);
-                pushToast('Active team updated', normalized.name, 'success');
-              });
+              void hubApi
+                .setActiveTeam(workspaceId, normalized.id)
+                .then((b) => {
+                  replaceBoard(b);
+                  pushToast('Active team updated', normalized.name, 'success');
+                })
+                .catch(() => {
+                  pushToast('Team saved', `${normalized.name} is not allowed in this workspace`, 'warning');
+                });
             } else {
               pushToast('Team saved', `${normalized.name} · ${normalized.members.length} members`, 'success');
             }
