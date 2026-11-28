@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -170,7 +171,7 @@ func TestQAForeignTeamIDInaccessible(t *testing.T) {
 			after = &tm
 		}
 	}
-	if after == nil || after.Name != "Alpha" || after.WorkspaceID != wsA {
+	if after == nil || after.Name != "Alpha" || !reflect.DeepEqual(after.AllowedWorkspaceIDs, []string{wsA}) {
 		t.Fatalf("A's team mutated: %+v", after)
 	}
 	// Unknown workspace on scoped routes -> 404.
@@ -189,22 +190,15 @@ func TestQALegacyTeamRoutesFallback(t *testing.T) {
 	rr := doReq(h, http.MethodPost, "/api/teams", map[string]any{"name": "Legacy Default"})
 	var def domain.AgentTeam
 	_ = json.Unmarshal(rr.Body.Bytes(), &def)
-	if rr.Code != http.StatusOK || def.WorkspaceID != wsA {
-		t.Fatalf("legacy POST default: %d ws=%q", rr.Code, def.WorkspaceID)
+	if rr.Code != http.StatusOK || !reflect.DeepEqual(def.AllowedWorkspaceIDs, []string{wsA}) {
+		t.Fatalf("legacy POST default: %d allowed=%v", rr.Code, def.AllowedWorkspaceIDs)
 	}
-	// Body workspaceId honoured.
-	rr = doReq(h, http.MethodPost, "/api/teams", map[string]any{"name": "Legacy Body", "workspaceId": wsB})
+	// ?workspaceId= scopes the new team.
+	rr = doReq(h, http.MethodPost, "/api/teams?workspaceId="+wsB, map[string]any{"name": "Legacy Query"})
 	var body domain.AgentTeam
 	_ = json.Unmarshal(rr.Body.Bytes(), &body)
-	if body.WorkspaceID != wsB {
-		t.Fatalf("legacy POST body ws: got %q want %q", body.WorkspaceID, wsB)
-	}
-	// Query wins over body.
-	rr = doReq(h, http.MethodPost, "/api/teams?workspaceId="+wsA, map[string]any{"name": "Legacy Query", "workspaceId": wsB})
-	var q domain.AgentTeam
-	_ = json.Unmarshal(rr.Body.Bytes(), &q)
-	if q.WorkspaceID != wsA {
-		t.Fatalf("legacy POST query precedence: got %q want %q", q.WorkspaceID, wsA)
+	if !reflect.DeepEqual(body.AllowedWorkspaceIDs, []string{wsB}) {
+		t.Fatalf("legacy POST query ws: got %v want [%q]", body.AllowedWorkspaceIDs, wsB)
 	}
 	// Unknown scope -> 400 for GET/POST/DELETE.
 	for _, c := range []struct{ m, p string }{
@@ -221,12 +215,12 @@ func TestQALegacyTeamRoutesFallback(t *testing.T) {
 	if !strings.Contains(ids, def.ID) || strings.Contains(ids, body.ID) {
 		t.Fatalf("legacy GET default leaked/missed: %s", ids)
 	}
-	// Legacy PUT with foreign body workspaceId keeps owner.
-	rr = doReq(h, http.MethodPut, "/api/teams/"+body.ID, map[string]any{"name": "Renamed", "workspaceId": wsA})
+	// Legacy PUT without allowedWorkspaceIds keeps the stored list.
+	rr = doReq(h, http.MethodPut, "/api/teams/"+body.ID, map[string]any{"name": "Renamed"})
 	var put domain.AgentTeam
 	_ = json.Unmarshal(rr.Body.Bytes(), &put)
-	if rr.Code != http.StatusOK || put.WorkspaceID != wsB {
-		t.Fatalf("legacy PUT moved team: %d ws=%q", rr.Code, put.WorkspaceID)
+	if rr.Code != http.StatusOK || !reflect.DeepEqual(put.AllowedWorkspaceIDs, []string{wsB}) {
+		t.Fatalf("legacy PUT moved team: %d allowed=%v", rr.Code, put.AllowedWorkspaceIDs)
 	}
 	// Legacy DELETE scoped to wrong workspace -> 404, team survives.
 	if rr := doReq(h, http.MethodDelete, "/api/teams/"+body.ID+"?workspaceId="+wsA, nil); rr.Code != http.StatusNotFound {

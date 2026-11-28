@@ -47,6 +47,7 @@ interface StudioModalProps {
   initialTab: StudioTab;
   workspaceId: string;
   workspaceName: string;
+  workspaces: { id: string; name: string }[];
   activeTeamId: string;
   mountedDirectories: MountedDirectory[];
   devices: ClientDevice[];
@@ -92,6 +93,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   initialTab,
   workspaceId,
   workspaceName,
+  workspaces,
   activeTeamId,
   mountedDirectories,
   devices,
@@ -140,6 +142,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   const [teamCollab, setTeamCollab] = useState<'parallel' | 'sequential'>('parallel');
   const [teamGuardrails, setTeamGuardrails] = useState('');
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [teamAllowedIds, setTeamAllowedIds] = useState<string[]>([]);
 
   // Inline Member Editor (inside Team Builder)
   const [editingMemberId, setEditingMemberId] = useState<string | 'new' | null>(null);
@@ -209,6 +212,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
       setTeamCollab('parallel');
       setTeamGuardrails('');
       setTeamMembers([]);
+      setTeamAllowedIds([workspaceId]);
       return;
     }
     setEditingTeamId(team.id);
@@ -219,6 +223,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
     setTeamCollab(team.collaborationMode);
     setTeamGuardrails(team.guardrails.join('\n'));
     setTeamMembers(team.members);
+    setTeamAllowedIds(team.allowedWorkspaceIds ?? []);
   };
 
   const getAvailableModels = (cli: RuntimeEngine): { models: string[]; fromDevice: boolean } => {
@@ -315,6 +320,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           .split('\n')
           .map((s) => s.trim())
           .filter(Boolean),
+        allowedWorkspaceIds: teamAllowedIds,
       },
       activateImmediately
     );
@@ -752,6 +758,44 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                         className="w-full text-xs px-3 py-2 rounded-lg bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] text-[#14171F] dark:text-[#F1F4F9] outline-none focus:border-[#E05A47]"
                       />
                     </div>
+
+                    <fieldset>
+                      <legend className="block text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8] mb-1">
+                        Allowed workspaces
+                      </legend>
+                      <div className="flex flex-wrap gap-1.5">
+                        {workspaces.map((w) => {
+                          const checked = teamAllowedIds.includes(w.id);
+                          return (
+                            <label
+                              key={w.id}
+                              className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border cursor-pointer focus-within:ring-2 focus-within:ring-[#E05A47] ${
+                                checked
+                                  ? 'bg-[#E05A47]/10 border-[#E05A47] text-[#14171F] dark:text-[#F1F4F9]'
+                                  : 'bg-white dark:bg-[#171B24] border-[#E5E2D9] dark:border-[#283040] text-[#5B6270] dark:text-[#94A0B8]'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                className="sr-only"
+                                checked={checked}
+                                onChange={() =>
+                                  setTeamAllowedIds((prev) =>
+                                    checked ? prev.filter((id) => id !== w.id) : [...prev, w.id]
+                                  )
+                                }
+                              />
+                              {w.name}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p className="mt-1 text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
+                        {teamAllowedIds.length === 0
+                          ? 'All workspaces — leave empty to make this team available everywhere.'
+                          : `Only available in ${teamAllowedIds.length} selected workspace${teamAllowedIds.length === 1 ? '' : 's'}.`}
+                      </p>
+                    </fieldset>
 
                     {/* TEAM MEMBERS ROSTER (THE CORE MODEL) */}
                     <div className="pt-2 border-t border-[#E5E2D9] dark:border-[#232A38] space-y-3">

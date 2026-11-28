@@ -77,8 +77,8 @@ func TestDefaultTeamsOwnedByDefaultBoards(t *testing.T) {
 		if !ok {
 			t.Fatalf("default team %q is not referenced as ActiveTeamID by any default board", team.ID)
 		}
-		if team.WorkspaceID != wantBoard {
-			t.Fatalf("default team %q has WorkspaceID=%q, want %q", team.ID, team.WorkspaceID, wantBoard)
+		if len(team.AllowedWorkspaceIDs) != 1 || team.AllowedWorkspaceIDs[0] != wantBoard {
+			t.Fatalf("default team %q has AllowedWorkspaceIDs=%v, want [%q]", team.ID, team.AllowedWorkspaceIDs, wantBoard)
 		}
 	}
 }

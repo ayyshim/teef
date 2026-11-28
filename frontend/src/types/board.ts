@@ -113,7 +113,6 @@ export interface TeamMember {
 
 export interface AgentTeam {
   id: string;
-  workspaceId: string;
   name: string;
   domain: DomainTag;
   mission: string;
@@ -121,9 +120,11 @@ export interface AgentTeam {
   collaborationMode: 'parallel' | 'sequential';
   members: TeamMember[];
   guardrails: string[];
+  /** Workspaces this team may be used in. Empty means all workspaces. */
+  allowedWorkspaceIds: string[];
 }
 
-export type TeamInput = Omit<AgentTeam, 'id' | 'workspaceId'> & { id?: string };
+export type TeamInput = Omit<AgentTeam, 'id'> & { id?: string };
 
 export type AgentStatus =
   | 'queued'

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -53,8 +54,8 @@ func TestTeamsDoNotLeakAcrossWorkspaces(t *testing.T) {
 	}
 	var teamA domain.AgentTeam
 	_ = json.Unmarshal(rrTA.Body.Bytes(), &teamA)
-	if teamA.WorkspaceID != wsA {
-		t.Fatalf("expected teamA.WorkspaceID=%q, got %q", wsA, teamA.WorkspaceID)
+	if !reflect.DeepEqual(teamA.AllowedWorkspaceIDs, []string{wsA}) {
+		t.Fatalf("expected teamA.AllowedWorkspaceIDs=[%q], got %v", wsA, teamA.AllowedWorkspaceIDs)
 	}
 
 	rrTB := doReq(h, http.MethodPost, "/api/workspaces/"+wsB+"/teams", map[string]any{
@@ -67,8 +68,8 @@ func TestTeamsDoNotLeakAcrossWorkspaces(t *testing.T) {
 	}
 	var teamB domain.AgentTeam
 	_ = json.Unmarshal(rrTB.Body.Bytes(), &teamB)
-	if teamB.WorkspaceID != wsB {
-		t.Fatalf("expected teamB.WorkspaceID=%q, got %q", wsB, teamB.WorkspaceID)
+	if !reflect.DeepEqual(teamB.AllowedWorkspaceIDs, []string{wsB}) {
+		t.Fatalf("expected teamB.AllowedWorkspaceIDs=[%q], got %v", wsB, teamB.AllowedWorkspaceIDs)
 	}
 
 	// Activate teamA on A and teamB on B.
@@ -162,15 +163,15 @@ func TestTeamsDoNotLeakAcrossWorkspaces(t *testing.T) {
 		t.Fatalf("PATCH with foreign activeTeamId should preserve %q, got %q", teamA.ID, bAAfter.ActiveTeamID)
 	}
 
-	// Legacy PUT on existing team never moves it between workspaces.
-	rr = doReq(h, http.MethodPut, "/api/teams/"+teamB.ID+"?workspaceId="+wsA, map[string]any{"name": "Beta Renamed", "workspaceId": wsA})
+	// Legacy PUT on an existing team without allowedWorkspaceIds never moves it between workspaces.
+	rr = doReq(h, http.MethodPut, "/api/teams/"+teamB.ID, map[string]any{"name": "Beta Renamed"})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("legacy PUT teamB failed: %d %s", rr.Code, rr.Body.String())
 	}
 	var updatedB domain.AgentTeam
 	_ = json.Unmarshal(rr.Body.Bytes(), &updatedB)
-	if updatedB.WorkspaceID != wsB {
-		t.Fatalf("legacy PUT moved teamB to %q, want %q", updatedB.WorkspaceID, wsB)
+	if !reflect.DeepEqual(updatedB.AllowedWorkspaceIDs, []string{wsB}) {
+		t.Fatalf("legacy PUT moved teamB to %v, want [%q]", updatedB.AllowedWorkspaceIDs, wsB)
 	}
 
 	// 4. Orchestrator (sim mode / synchronous path):
@@ -190,8 +191,8 @@ func TestTeamsDoNotLeakAcrossWorkspaces(t *testing.T) {
 		t.Fatalf("expected non-empty scoped teams in orchestrator response")
 	}
 	for _, tm := range orchAResp.Teams {
-		if tm.WorkspaceID != wsA {
-			t.Fatalf("orchestrator response leaked team %q from workspace %q", tm.ID, tm.WorkspaceID)
+		if !tm.AllowedIn(wsA) {
+			t.Fatalf("orchestrator response leaked team %q allowed in %v", tm.ID, tm.AllowedWorkspaceIDs)
 		}
 	}
 	if gotB := st.Snapshot().TeamsForWorkspace(wsB); len(gotB) != 1 {
@@ -239,7 +240,7 @@ func TestTeamsDoNotLeakAcrossWorkspaces(t *testing.T) {
 	}
 	_ = json.Unmarshal(rrBGSwitch.Body.Bytes(), &bgPendingResp)
 	for _, tm := range bgPendingResp.Teams {
-		if tm.WorkspaceID != bgB {
+		if !tm.AllowedIn(bgB) {
 			t.Fatalf("bg pending response leaked foreign team %+v", tm)
 		}
 	}
@@ -404,7 +405,7 @@ func TestCreateWorkspaceClonesStarterTeam(t *testing.T) {
 		t.Fatalf("expected 1 cloned team in new workspace, got %d", len(clonedTeams))
 	}
 	cloned := clonedTeams[0]
-	if cloned.ID != newBoard.ActiveTeamID || cloned.WorkspaceID != newBoard.ID {
+	if cloned.ID != newBoard.ActiveTeamID || !reflect.DeepEqual(cloned.AllowedWorkspaceIDs, []string{newBoard.ID}) {
 		t.Fatalf("cloned team ownership mismatch: %+v", cloned)
 	}
 	if len(cloned.Members) != len(origTeam.Members) {

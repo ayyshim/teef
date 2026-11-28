@@ -23,6 +23,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
+import { isTeamAllowed } from '../lib/teamScope';
 import { AgentTeam, Board } from '../types/board';
 import { StudioTab } from './StudioModal';
 import { ExplorerTab } from './FilesExplorerModal';
@@ -171,7 +172,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
                 <div className="space-y-0.5 max-h-60 overflow-y-auto">
                   {activeBoards.map((board) => {
-                    const team = teams.find((t) => t.id === board.activeTeamId && t.workspaceId === board.id);
+                    const team = teams.find((t) => t.id === board.activeTeamId && isTeamAllowed(t, board.id));
                     const dirs = board.mountedDirectories?.length ?? 0;
                     return (
                       <button

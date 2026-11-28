@@ -204,7 +204,7 @@ func filterTeamsForBoard(teams []domain.AgentTeam, boardID string) []domain.Agen
 	}
 	out := make([]domain.AgentTeam, 0, len(teams))
 	for _, t := range teams {
-		if t.WorkspaceID == "" || t.WorkspaceID == boardID {
+		if t.AllowedIn(boardID) {
 			out = append(out, t)
 		}
 	}

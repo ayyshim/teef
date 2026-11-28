@@ -1,14 +1,39 @@
 package domain
 
-// TeamsForWorkspace returns a new slice of teams owned by workspaceID, in snapshot order.
+// AllowedIn reports whether the team is available in workspaceID: global teams
+// (no AllowedWorkspaceIDs) are available everywhere, others only where listed.
+func (t AgentTeam) AllowedIn(workspaceID string) bool {
+	if workspaceID == "" {
+		return false
+	}
+	if len(t.AllowedWorkspaceIDs) == 0 {
+		return true
+	}
+	for _, id := range t.AllowedWorkspaceIDs {
+		if id == workspaceID {
+			return true
+		}
+	}
+	return false
+}
+
+// TeamAllowedIn reports whether teamID exists and is allowed in workspaceID.
+func (s WorkspaceSnapshot) TeamAllowedIn(teamID, workspaceID string) bool {
+	for _, t := range s.Teams {
+		if t.ID == teamID {
+			return t.AllowedIn(workspaceID)
+		}
+	}
+	return false
+}
+
+// TeamsForWorkspace returns a new slice of the teams allowed in workspaceID (including global
+// teams), in snapshot order. It never returns every team: an empty workspaceID yields none.
 // Nested slices are shared with the snapshot, so callers must treat the returned elements as read-only.
 func (s WorkspaceSnapshot) TeamsForWorkspace(workspaceID string) []AgentTeam {
 	out := make([]AgentTeam, 0)
-	if workspaceID == "" {
-		return out
-	}
 	for _, t := range s.Teams {
-		if t.WorkspaceID == workspaceID {
+		if t.AllowedIn(workspaceID) {
 			out = append(out, t)
 		}
 	}
@@ -99,7 +124,7 @@ func CloneSkill(sk Skill) Skill {
 	return cp
 }
 
-// ReplaceTeams overwrites existing teams in the snapshot by ID while preserving each stored WorkspaceID.
+// ReplaceTeams overwrites existing teams in the snapshot by ID while preserving each stored AllowedWorkspaceIDs.
 // Unknown team IDs are ignored. It never appends and never deletes.
 func (s *WorkspaceSnapshot) ReplaceTeams(updated []AgentTeam) {
 	if len(updated) == 0 {
@@ -111,7 +136,7 @@ func (s *WorkspaceSnapshot) ReplaceTeams(updated []AgentTeam) {
 	}
 	for i := range s.Teams {
 		if next, ok := byID[s.Teams[i].ID]; ok {
-			next.WorkspaceID = s.Teams[i].WorkspaceID
+			next.AllowedWorkspaceIDs = s.Teams[i].AllowedWorkspaceIDs
 			s.Teams[i] = next
 		}
 	}
@@ -154,5 +179,6 @@ func CloneTeam(t AgentTeam) AgentTeam {
 	} else {
 		cp.Guardrails = []string{}
 	}
+	cp.AllowedWorkspaceIDs = append([]string{}, t.AllowedWorkspaceIDs...)
 	return cp
 }

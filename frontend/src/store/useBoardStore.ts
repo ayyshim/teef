@@ -16,6 +16,7 @@ import {
   stepBoardSimulation,
 } from '../engine/simulator';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
+import { mergeWorkspaceTeams, teamsForWorkspace } from '../lib/teamScope';
 import {
   applyLayoutPositionsToBoard,
   cancelActiveTidyAnimation,
@@ -81,23 +82,12 @@ function uid(prefix: string): string {
 function normalizeTeam(t: AgentTeam): AgentTeam {
   return {
     ...t,
-    workspaceId: t.workspaceId ?? '',
     members: Array.isArray(t.members)
       ? t.members.map((m) => ({ ...m, skillIds: Array.isArray(m.skillIds) ? m.skillIds : [] }))
       : [],
     guardrails: Array.isArray(t.guardrails) ? t.guardrails : [],
+    allowedWorkspaceIds: Array.isArray(t.allowedWorkspaceIds) ? t.allowedWorkspaceIds : [],
   };
-}
-
-function mergeWorkspaceTeams(
-  all: AgentTeam[],
-  workspaceId: string,
-  scoped: AgentTeam[]
-): AgentTeam[] {
-  return [
-    ...all.filter((t) => t.workspaceId !== workspaceId),
-    ...scoped.map((t) => normalizeTeam({ ...t, workspaceId: t.workspaceId || workspaceId })),
-  ];
 }
 
 function normalizeNode(n: CanvasNode): CanvasNode {
@@ -215,7 +205,7 @@ export function useBoardStore() {
   const orchestratorThinkingSteps = activeBoard?.orchestratorThinkingSteps ?? [];
 
   const workspaceTeams = useMemo(
-    () => (activeBoard ? teams.filter((t) => t.workspaceId === activeBoard.id) : []),
+    () => (activeBoard ? teamsForWorkspace(teams, activeBoard.id) : []),
     [teams, activeBoard?.id]
   );
 
@@ -564,7 +554,7 @@ export function useBoardStore() {
             return saved ? { ...b, viewport: saved } : b;
           })
         );
-        setTeams((prev) => prev.filter((t) => t.workspaceId === boardId));
+        setTeams((prev) => teamsForWorkspace(prev, boardId));
       }
       switchToBoard(boardId);
       const switchSeq = workspaceSwitchSeqRef.current;
@@ -597,7 +587,7 @@ export function useBoardStore() {
           .then(async (fresh) => {
             const scoped = await hubApi.listWorkspaceTeams(fresh.id).catch(() => null);
             if (Array.isArray(scoped)) {
-              setTeams((prev) => mergeWorkspaceTeams(prev, fresh.id, scoped));
+              setTeams((prev) => mergeWorkspaceTeams(prev, fresh.id, scoped.map(normalizeTeam)));
             }
             setBoards((prev) =>
               prev.some((b) => b.id === fresh.id) ? prev : [...prev, normalizeBoard(fresh)]
@@ -619,7 +609,7 @@ export function useBoardStore() {
         const clonedTeam: AgentTeam = {
           ...activeTeam,
           id: uid('team'),
-          workspaceId: fresh.id,
+          allowedWorkspaceIds: [fresh.id],
           members: activeTeam.members.map((m) => ({
             ...m,
             id: uid('mem'),
@@ -982,7 +972,7 @@ export function useBoardStore() {
             replaceBoard(res.board);
             if (Array.isArray(res.teams)) {
               const scopedBoardId = res.board?.id || targetBoardId;
-              setTeams((prev) => mergeWorkspaceTeams(prev, scopedBoardId, res.teams));
+              setTeams((prev) => mergeWorkspaceTeams(prev, scopedBoardId, res.teams.map(normalizeTeam)));
             }
             if (activeBoardIdRef.current === targetBoardId) {
               if (res.toast?.title) pushToast(res.toast.title, res.toast.detail, res.toast.tone);
@@ -1025,7 +1015,7 @@ export function useBoardStore() {
         setBoards((prevBoards) => {
           const target = prevBoards.find((b) => b.id === targetBoardId);
           if (!target) return prevBoards;
-          const scopedTeams = teams.filter((t) => t.workspaceId === target.id);
+          const scopedTeams = teamsForWorkspace(teams, target.id);
           const res = processOrchestratorMessage(target, trimmed, scopedTeams, personas, skills, devices, options);
           targetFocus = res.focusNodeId;
           nextTeams = res.updatedTeams;
@@ -1041,7 +1031,7 @@ export function useBoardStore() {
 
         if (nextTeams) {
           const updated = nextTeams;
-          setTeams((prev) => mergeWorkspaceTeams(prev, targetBoardId, updated));
+          setTeams((prev) => mergeWorkspaceTeams(prev, targetBoardId, updated.map(normalizeTeam)));
         }
         adjustLocalThinking(targetBoardId, -1);
         if (activeBoardIdRef.current === targetBoardId) {
@@ -1418,20 +1408,22 @@ export function useBoardStore() {
         void hubApi
           .saveTeam(workspaceId, team)
           .then((saved) => {
-            const normalized = normalizeTeam({
-              ...saved,
-              workspaceId: saved.workspaceId || workspaceId,
-            });
+            const normalized = normalizeTeam(saved);
             setTeams((prev) =>
               prev.some((t) => t.id === normalized.id)
                 ? prev.map((t) => (t.id === normalized.id ? normalized : t))
                 : [normalized, ...prev]
             );
             if (activateImmediately) {
-              void hubApi.setActiveTeam(workspaceId, normalized.id).then((b) => {
-                replaceBoard(b);
-                pushToast('Active team updated', normalized.name, 'success');
-              });
+              void hubApi
+                .setActiveTeam(workspaceId, normalized.id)
+                .then((b) => {
+                  replaceBoard(b);
+                  pushToast('Active team updated', normalized.name, 'success');
+                })
+                .catch(() => {
+                  pushToast('Team saved', `${normalized.name} is not allowed in this workspace`, 'warning');
+                });
             } else {
               pushToast('Team saved', `${normalized.name} · ${normalized.members.length} members`, 'success');
             }
@@ -1445,7 +1437,7 @@ export function useBoardStore() {
           });
         return;
       }
-      const created: AgentTeam = { ...team, id: team.id ?? uid('team'), workspaceId };
+      const created: AgentTeam = { ...team, id: team.id ?? uid('team') };
       setTeams((prev) => (team.id ? prev.map((t) => (t.id === created.id ? created : t)) : [created, ...prev]));
       if (activateImmediately) activateTeamOnBoard(created.id, created.name);
     },
@@ -1457,7 +1449,7 @@ export function useBoardStore() {
       if (workspaceTeams.length <= 1) return;
       const workspaceId = activeBoard.id;
       if (hubConnected) void hubApi.deleteTeam(workspaceId, teamId);
-      setTeams((prev) => prev.filter((t) => !(t.id === teamId && t.workspaceId === workspaceId)));
+      setTeams((prev) => prev.filter((t) => t.id !== teamId));
       setBoards((prev) =>
         prev.map((b) =>
           b.id === workspaceId && b.activeTeamId === teamId
@@ -1627,7 +1619,7 @@ export function useBoardStore() {
             const importedTeams: AgentTeam[] = (parsed.teams as AgentTeam[]).map((t) => {
               const newId = uid('team');
               idMap.set(t.id, newId);
-              return normalizeTeam({ ...t, id: newId, workspaceId: importedId });
+              return normalizeTeam({ ...t, id: newId, allowedWorkspaceIds: [importedId] });
             });
             nextActiveTeamId = idMap.get(boardData.activeTeamId) ?? '';
             setTeams((prev) => [...prev, ...importedTeams]);
