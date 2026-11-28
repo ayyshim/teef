@@ -106,11 +106,59 @@ body,
   animation: focusPulseRing 1.2s cubic-bezier(0.16, 1, 0.3, 1) 2;
 }
 
+/* Shimmer for actively working pods in the minimap */
+@keyframes minimapShimmer {
+  0%, 100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes minimapGlow {
+  0%, 100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes minimapSweep {
+  0% {
+    transform: translateX(-130%);
+  }
+  100% {
+    transform: translateX(160%);
+  }
+}
+
+.animate-minimap-shimmer {
+  animation: minimapShimmer 1.6s ease-in-out infinite;
+}
+
+.animate-minimap-glow {
+  animation: minimapGlow 1.6s ease-in-out infinite;
+}
+
+.animate-minimap-sweep {
+  transform-box: fill-box;
+  animation: minimapSweep 1.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-wire-flow,
   .animate-heat-pulse,
-  .node-focus-ring {
+  .node-focus-ring,
+  .animate-minimap-shimmer,
+  .animate-minimap-glow,
+  .animate-minimap-sweep {
     animation: none;
+  }
+
+  .animate-minimap-sweep {
+    opacity: 0;
   }
 }
 

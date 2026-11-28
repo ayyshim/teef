@@ -283,29 +283,96 @@ export const MinimapControls: React.FC<MinimapControlsProps> = ({
           }}
           className="rounded-lg bg-[#F7F6F3] dark:bg-[#0F1218] cursor-crosshair block"
         >
-          {nodes.map((node) => {
+          <defs>
+            <linearGradient id="minimap-pod-shimmer" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0" />
+              <stop offset="50%" stopColor="#FFFFFF" stopOpacity="0.8" />
+              <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+            </linearGradient>
+            {nodes.map((node, idx) => {
+              const isWorking =
+                node.type === 'agent' &&
+                (node.status === 'running' || node.status === 'revising');
+              if (!isWorking) return null;
+              const x = (node.x - bounds.minX) * scale;
+              const y = (node.y - bounds.minY) * scale;
+              const w = Math.max(4, node.width * scale);
+              const h = Math.max(4, node.height * scale);
+              return (
+                <clipPath key={`clip-${node.id}`} id={`minimap-pod-clip-${idx}`}>
+                  <rect x={x} y={y} width={w} height={h} rx={2} />
+                </clipPath>
+              );
+            })}
+          </defs>
+
+          {nodes.map((node, idx) => {
             const x = (node.x - bounds.minX) * scale;
             const y = (node.y - bounds.minY) * scale;
             const w = Math.max(4, node.width * scale);
             const h = Math.max(4, node.height * scale);
+            const isWorking =
+              node.type === 'agent' &&
+              (node.status === 'running' || node.status === 'revising');
             const fill =
               node.type === 'frame'
                 ? 'rgba(148,163,184,0.18)'
                 : node.type === 'goal'
                   ? '#E05A47'
-                  : node.type === 'agent' && node.status === 'needs_you'
-                    ? '#EF4444'
-                    : node.type === 'agent' && node.status === 'revising'
-                      ? '#F97316'
-                      : node.type === 'agent' && node.status === 'running'
-                        ? '#2563EB'
-                        : node.type === 'agent' && node.status === 'done'
-                          ? '#16A34A'
-                          : node.type === 'diff'
+                  : node.type === 'agent' && node.status === 'error'
+                    ? '#DC2626'
+                    : node.type === 'agent' && node.status === 'stuck'
+                      ? '#EA580C'
+                      : node.type === 'agent' && node.status === 'needs_you'
+                        ? '#EF4444'
+                        : node.type === 'agent' && node.status === 'revising'
+                          ? '#F97316'
+                          : node.type === 'agent' && node.status === 'running'
                             ? '#2563EB'
-                            : node.type === 'sticky'
-                              ? '#EAB308'
-                              : '#64748B';
+                            : node.type === 'agent' && (node.status === 'done' || node.status === 'approved')
+                              ? '#16A34A'
+                              : node.type === 'diff'
+                                ? '#2563EB'
+                                : node.type === 'sticky'
+                                  ? '#EAB308'
+                                  : '#64748B';
+            if (isWorking) {
+              return (
+                <g key={node.id}>
+                  <rect
+                    x={x - 1.5}
+                    y={y - 1.5}
+                    width={w + 3}
+                    height={h + 3}
+                    rx={3}
+                    fill="none"
+                    stroke={fill}
+                    strokeWidth={1.3}
+                    className="animate-minimap-glow"
+                  />
+                  <rect
+                    x={x}
+                    y={y}
+                    width={w}
+                    height={h}
+                    rx={2}
+                    fill={fill}
+                    fillOpacity={0.92}
+                    className="animate-minimap-shimmer"
+                  />
+                  <g clipPath={`url(#minimap-pod-clip-${idx})`}>
+                    <rect
+                      x={x}
+                      y={y}
+                      width={Math.max(6, w * 0.9)}
+                      height={h}
+                      fill="url(#minimap-pod-shimmer)"
+                      className="animate-minimap-sweep"
+                    />
+                  </g>
+                </g>
+              );
+            }
             return (
               <rect
                 key={node.id}
