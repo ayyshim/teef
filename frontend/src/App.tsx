@@ -336,8 +336,7 @@ export default function App() {
         onResetPresets={store.resetPresets}
         onToggleSimulation={store.toggleSimulation}
         onTidyLayout={() => {
-          store.tidyLayout();
-          window.setTimeout(() => fitView(), 60);
+          store.tidyLayout(canvasSize);
         }}
         onExportJson={store.exportBoardJson}
         onImportJson={store.importBoardJson}

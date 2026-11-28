@@ -7,7 +7,6 @@ import {
 } from '../data/ideCatalog';
 import { createBlankBoard, createInitialBoards } from '../data/presets';
 import {
-  autoTidyBoard,
   closeGoalOnBoard,
   isNodeInsideFrame,
   nowLabel,
@@ -17,6 +16,7 @@ import {
   stepBoardSimulation,
 } from '../engine/simulator';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
+import { applyLayoutPositionsToBoard, runResponsiveTidy } from '../lib/tidy';
 import {
   AgentTeam,
   Board,
@@ -1259,17 +1259,46 @@ export function useBoardStore() {
     [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]
   );
 
-  const tidyLayout = useCallback(() => {
-    if (hubConnected) {
-      void hubApi.tidyWorkspace(activeBoard.id).then((b) => {
-        replaceBoard(b);
-        pushToast('Workspace auto-tidied', 'Aligned frames, agent pods, and output cards');
+  const tidyLayout = useCallback(
+    (viewportSize?: { width: number; height: number }) => {
+      const targetBoard = activeBoardRef.current;
+      let seq = 0;
+      runResponsiveTidy({
+        board: targetBoard,
+        viewportSize,
+        onRecordHistory: (before) => {
+          setHistory((h) => ({
+            past: [...h.past.slice(-(MAX_HISTORY - 1)), before],
+            future: [],
+          }));
+        },
+        onStart: (boardId) => {
+          seq = ++layoutCommitSeqRef.current;
+          inFlightLayoutBoardIdRef.current = boardId;
+        },
+        onApplyFrame: (positions, viewport) => {
+          updateActiveBoard((b) => {
+            if (b.id !== targetBoard.id) return b;
+            saveViewport(b.id, viewport);
+            return { ...applyLayoutPositionsToBoard(b, positions, viewport), updatedAt: nowLabel() };
+          }, false);
+        },
+        onComplete: (boardId, finalNodes) => {
+          if (hubConnected) {
+            void hubApi.batchNodes(boardId, finalNodes).finally(() => {
+              if (layoutCommitSeqRef.current === seq) {
+                inFlightLayoutBoardIdRef.current = null;
+              }
+            });
+          } else if (layoutCommitSeqRef.current === seq) {
+            inFlightLayoutBoardIdRef.current = null;
+          }
+          pushToast('Workspace auto-tidied', 'Aligned goal frames, dependency lanes, and cards');
+        },
       });
-      return;
-    }
-    updateActiveBoard((b) => autoTidyBoard(b));
-    pushToast('Workspace auto-tidied', 'Aligned frames, agent pods, and output cards');
-  }, [activeBoard.id, hubConnected, pushToast, replaceBoard, updateActiveBoard]);
+    },
+    [hubConnected, pushToast, updateActiveBoard]
+  );
 
   const exportBoardJson = useCallback(() => {
     const bundle = { schemaVersion: 4, board: activeBoard, devices, teams, personas, skills };
