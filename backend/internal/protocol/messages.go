@@ -123,7 +123,9 @@ type DispatchJobPayload struct {
 	BrowserTools bool `json:"-"`
 	// PinnedSystemPrompt is the system prompt of the session's first run, reused on resume so
 	// the session keeps the same prompt; set on the device, never sent.
-	PinnedSystemPrompt  string              `json:"-"`
+	PinnedSystemPrompt string `json:"-"`
+	// AskTool is set on the device when the job's CLI gets the ask_operator tool; never sent.
+	AskTool             bool                `json:"-"`
 	JobID               string              `json:"jobId"`
 	WorkspaceID         string              `json:"workspaceId"`
 	NodeID              string              `json:"nodeId"`
@@ -173,6 +175,10 @@ type GateResolvedPayload struct {
 	Action      string `json:"action"` // approve | deny | answer
 	Resolution  string `json:"resolution"`
 	PinToMemory bool   `json:"pinToMemory"`
+	// Question is the gate's question, and ResumeJob the pod's current context: teefd resumes
+	// the pod with the answer when its run is no longer waiting for one.
+	Question  string              `json:"question,omitempty"`
+	ResumeJob *DispatchJobPayload `json:"resumeJob,omitempty"`
 }
 
 type TerminalLinePayload struct {

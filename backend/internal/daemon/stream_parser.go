@@ -47,8 +47,15 @@ func AssembleSystemPrompt(job protocol.DispatchJobPayload) string {
 	case "full_auto":
 		b.WriteString("- Autonomy (Full Auto): You are authorized to read/edit files and run local builds, tests, and shell commands end-to-end without stopping for routine approvals.\n")
 	default:
-		b.WriteString("- Autonomy (Autonomous Execution, Escalate Important Decisions Only): You are ALREADY authorized to read/write files and run local build, lint, test, and inspection commands inside this workspace — NEVER stop or ask permission for normal file edits or local shell commands. ONLY stop and ask the Operator (prefix with `QUESTION: `) for genuinely important decisions: irreversible/destructive actions (e.g. git push, deleting data/secrets, production deploys), major architectural/API breaking changes, or ambiguous product trade-offs.\n")
+		b.WriteString("- Autonomy (Autonomous Execution, Escalate Important Decisions Only): You are ALREADY authorized to read/write files and run local build, lint, test, and inspection commands inside this workspace — never stop or ask permission for normal file edits or local shell commands.\n")
 	}
+	const decisions = "unclear requirements or product trade-offs, conflicting instructions, another session or agent working on the same files, irreversible or destructive actions (git push, deleting data or secrets, production deploys), or breaking API or architecture changes"
+	if job.AskTool {
+		b.WriteString("- Ask the Operator with the ask_operator tool when a decision is theirs: " + decisions + ". It puts your question in their Inbox and waits for the answer, and your work continues afterwards. Don't guess on these, and don't ask about routine edits, builds or tests.\n")
+	} else {
+		b.WriteString("- Ask the Operator when a decision is theirs: " + decisions + ". Write the question on its own line starting with `QUESTION: `. Don't ask about routine edits, builds or tests.\n")
+	}
+	b.WriteString("- If you finish while a decision is still open, end your final message with a line starting `QUESTION: `. Teef puts it in the Operator's Inbox and resumes you with the answer.\n")
 	b.WriteString("- If Owned File Scope or Sibling Agents are listed, strictly respect file boundaries and do not edit files owned by sibling agents.\n")
 	b.WriteString("- When planned steps are listed, emit a brief `[STEP N DONE]` marker (1-based) as you complete each milestone.\n")
 	b.WriteString("- End with a crisp Summary covering: what changed, files modified, verification run, and any handoff notes for teammates.\n")
