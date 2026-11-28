@@ -105,7 +105,7 @@ func TestChromeDriverEndToEnd(t *testing.T) {
 		case frames <- f:
 		default:
 		}
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("screencast: %v", err)
 	}
 	// Operator keystrokes go through Input; they also make the page repaint.
@@ -154,5 +154,166 @@ func TestChromeDriverEndToEnd(t *testing.T) {
 	}
 	if _, err := d.Page(ctx); err != errBrowserGone {
 		t.Fatalf("page after close = %v, want errBrowserGone", err)
+	}
+}
+
+const popupOpener = `<!doctype html><html><head><title>Opener</title></head><body>
+<p id="status">waiting</p>
+<a id="blank" href="/popup" target="_blank">blank</a>
+<button id="open" onclick="window.__w=window.open('/popup','signin','width=480,height=600')">open</button>
+<script>window.addEventListener('message',function(e){document.getElementById('status').textContent='popup said: '+e.data})</script>
+</body></html>`
+
+const popupPage = `<!doctype html><html><head><title>Popup</title></head><body>
+<input id="code"><button id="ok" onclick="if(window.opener)window.opener.postMessage('signed-in:'+document.getElementById('code').value,'*');window.close()">ok</button>
+<button id="nested" onclick="window.open('/nested')">nested</button>
+</body></html>`
+
+const nestedPage = `<!doctype html><html><head><title>Nested</title></head><body><button id="close" onclick="window.close()">close</button></body></html>`
+
+func waitPage(t *testing.T, d Driver, title string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		p, err := d.Page(context.Background())
+		if err == nil && p.Title == title {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("page = %+v, %v; want title %q", p, err, title)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestChromeDriverFollowsPopups(t *testing.T) {
+	bin := realChromium(t)
+	mux := http.NewServeMux()
+	page := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	mux.HandleFunc("/", page(popupOpener))
+	mux.HandleFunc("/popup", page(popupPage))
+	mux.HandleFunc("/nested", page(nestedPage))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx := context.Background()
+	d, err := NewChromeDriver(ctx, bin, filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer d.Close()
+
+	frames := make(chan protocol.BrowserFramePayload, 64)
+	changes := make(chan struct{}, 16)
+	if err := d.StartScreencast(func(f protocol.BrowserFramePayload) {
+		select {
+		case frames <- f:
+		default:
+		}
+	}, func() {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	}); err != nil {
+		t.Fatalf("screencast: %v", err)
+	}
+	drain := func() {
+		for {
+			select {
+			case <-frames:
+			default:
+				return
+			}
+		}
+	}
+	frameAfterSwitch := func(what string) {
+		t.Helper()
+		drain()
+		// A repaint makes Chromium send a frame from the tab being cast.
+		_, _ = d.Eval(ctx, "document.body.style.background='#'+Math.floor(Math.random()*0xffffff).toString(16)")
+		select {
+		case <-frames:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no screencast frame after %s", what)
+		}
+	}
+
+	if _, err := d.Navigate(ctx, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sel := range []string{"#open", "#blank"} {
+		if err := d.Click(ctx, sel); err != nil {
+			t.Fatalf("click %s: %v", sel, err)
+		}
+		waitPage(t, d, "Popup")
+		select {
+		case <-changes:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: no tab-change callback", sel)
+		}
+		if err := d.Type(ctx, "#code", "42", true); err != nil {
+			t.Fatalf("%s: type in popup: %v", sel, err)
+		}
+		frameAfterSwitch("popup " + sel)
+		// The popup closes itself; the browser must survive and the opener is back.
+		if err := d.Click(ctx, "#ok"); err != nil {
+			t.Fatalf("%s: click in popup: %v", sel, err)
+		}
+		waitPage(t, d, "Opener")
+		if !d.Alive() {
+			t.Fatalf("%s: browser marked dead after the popup closed", sel)
+		}
+		frameAfterSwitch("popup close " + sel)
+		if sel == "#open" {
+			// window.open keeps window.opener, so the sign-in handoff works.
+			if txt, err := d.Text(ctx, "#status"); err != nil || txt != "popup said: signed-in:42" {
+				t.Fatalf("opener status = %q, %v", txt, err)
+			}
+		}
+	}
+
+	// A popup opened by a popup is adopted; closing it returns to the first popup.
+	if err := d.Click(ctx, "#open"); err != nil {
+		t.Fatal(err)
+	}
+	waitPage(t, d, "Popup")
+	if err := d.Click(ctx, "#nested"); err != nil {
+		t.Fatal(err)
+	}
+	waitPage(t, d, "Nested")
+	if err := d.Click(ctx, "#close"); err != nil {
+		t.Fatalf("close nested: %v", err)
+	}
+	waitPage(t, d, "Popup")
+	if err := d.Click(ctx, "#ok"); err != nil {
+		t.Fatal(err)
+	}
+	waitPage(t, d, "Opener")
+
+	// Operator takeover input reaches the popup too.
+	if err := d.Click(ctx, "#open"); err != nil {
+		t.Fatal(err)
+	}
+	waitPage(t, d, "Popup")
+	if _, err := d.Eval(ctx, "document.getElementById('code').focus()"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []protocol.BrowserInput{
+		{Type: "keyDown", Key: "z", Code: "KeyZ", Text: "z"},
+		{Type: "keyUp", Key: "z", Code: "KeyZ"},
+	} {
+		if err := d.Input(ctx, ev); err != nil {
+			t.Fatalf("input %s: %v", ev.Type, err)
+		}
+	}
+	if v, err := d.Eval(ctx, "document.getElementById('code').value"); err != nil || string(v) != `"z"` {
+		t.Fatalf("popup value after takeover keys = %s, %v", v, err)
 	}
 }

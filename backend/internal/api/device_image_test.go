@@ -162,7 +162,7 @@ func TestDeviceImageServesSharedFolderImage(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got, v)
 		}
 	}
-	if !strings.HasPrefix(resp.Header.Get("Content-Disposition"), `inline; filename="shot.png"`) {
+	if !strings.HasPrefix(resp.Header.Get("Content-Disposition"), `inline; filename=shot.png`) {
 		t.Errorf("Content-Disposition = %q", resp.Header.Get("Content-Disposition"))
 	}
 
@@ -182,8 +182,8 @@ func TestDeviceImageErrors(t *testing.T) {
 	data := testPNG(t, 0)
 	_ = os.WriteFile(filepath.Join(e.outside, "secret.png"), data, 0o644)
 	_ = os.WriteFile(filepath.Join(e.root, "fake.png"), []byte("plain text"), 0o644)
-	_ = os.WriteFile(filepath.Join(e.root, "note.txt"), []byte("hi"), 0o644)
-	_ = os.WriteFile(filepath.Join(e.root, "big.png"), testPNG(t, daemon.MaxImageBytes), 0o644)
+	_ = os.WriteFile(filepath.Join(e.root, "bin.txt"), append([]byte{0, 1, 2}, make([]byte, 64)...), 0o644)
+	_ = os.WriteFile(filepath.Join(e.root, "big.png"), testPNG(t, 20<<20), 0o644)
 	_ = os.Symlink(filepath.Join(e.outside, "secret.png"), filepath.Join(e.root, "link.png"))
 
 	tests := []struct {
@@ -198,7 +198,7 @@ func TestDeviceImageErrors(t *testing.T) {
 		{"traversal", e.url(e.root + "/../secret/secret.png"), http.StatusForbidden},
 		{"outside root", e.url(filepath.Join(e.outside, "secret.png")), http.StatusForbidden},
 		{"symlink escape", e.url(filepath.Join(e.root, "link.png")), http.StatusForbidden},
-		{"non image extension", e.url(filepath.Join(e.root, "note.txt")), http.StatusUnsupportedMediaType},
+		{"binary renamed txt", e.url(filepath.Join(e.root, "bin.txt")), http.StatusUnsupportedMediaType},
 		{"text renamed png", e.url(filepath.Join(e.root, "fake.png")), http.StatusUnsupportedMediaType},
 		{"oversize", e.url(filepath.Join(e.root, "big.png")), http.StatusRequestEntityTooLarge},
 		{"missing file", e.url(filepath.Join(e.root, "gone.png")), http.StatusNotFound},

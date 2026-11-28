@@ -29,7 +29,8 @@ const mcpInstructions = `This is the Operator-visible browser that Teef manages 
 - Use these tools for all web browsing and screenshots, even when your task names Playwright, Puppeteer, Selenium or Chrome. Do not install or launch another browser for that work; only the project's own automated test suite may use one.
 - screenshot saves a PNG when you pass path (full_page captures the whole page); viewport sets the page size, e.g. 1440x900.
 - Call request_help with a clear reason whenever a human is needed: a login or SSO page, CAPTCHA, 2FA or SMS code, payment, consent, or anything you can't or shouldn't do yourself. It waits until the Operator takes over, acts and hands control back, then tells you the current page. Never ask for passwords or codes in chat.
-- While the Operator is in control, other browser tools fail; wait for request_help to return.`
+- While the Operator is in control, other browser tools fail; wait for request_help to return.
+- When a page opens a popup or new tab, your tools and the live view switch to it; when it closes you are back on the previous page.`
 
 // jobBinding ties an MCP token to the pod whose browser it may drive.
 type jobBinding struct {

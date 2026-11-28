@@ -21,6 +21,10 @@ describe('imageNode helpers', () => {
     );
   });
 
+  it('adds the download flag to the raw URL', () => {
+    assert.equal(imageRawUrl('d', '/a.zip', true), '/api/devices/d/files/raw?path=%2Fa.zip&download=1');
+  });
+
   it('accepts only allowlisted extensions, case-insensitively', () => {
     assert.equal(isImagePath('/x/a.PNG'), true);
     assert.equal(isImagePath('/x/a.webp'), true);

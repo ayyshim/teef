@@ -81,7 +81,7 @@ type AIMemoryPlan struct {
 type AIDecision struct {
 	Reply     string           `json:"reply"`
 	IntentTag string           `json:"intentTag,omitempty"`
-	Action    string           `json:"action"` // chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | clear_memory | close_goal | disband_goal | disband_task | clear_canvas | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky | create_image
+	Action    string           `json:"action"` // chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | clear_memory | close_goal | disband_goal | disband_task | clear_canvas | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky | create_media | create_image
 	Goal      *AIGoalPlan      `json:"goal,omitempty"`
 	Task      *AITaskPlan      `json:"task,omitempty"`
 	Steer     *AISteerPlan     `json:"steer,omitempty"`
@@ -485,7 +485,7 @@ CRITICAL DECISION RULES:
      * Paired teefd devices ALREADY grant agents non-interactive file-write and local shell execution rights inside authorized shared folders (for Claude Code, Antigravity CLI, Codex, etc.). NEVER ask the Operator to enable/grant shell or file-write permissions for a CLI. Agents execute everything locally autonomously and only escalate genuinely important product, architectural, or irreversible decisions (such as git push, destructive deletes, breaking API changes, or production deploys).
    - CANVAS & CLEANUP CONTROL:
      * When asked to "clear canvas", "wipe board", "clean up finished pods", or remove multiple independent task pods, ALWAYS act directly using "clear_canvas" (clears all goals, agent pods — including standalone task pods — diffs, frames, and stickies; keeps Shared Team Memory unless targetId="include_memory") or "disband_task" (accepts a single targetId, "all", "done", or targetIds: ["id-1", "id-2"]).
-     * To show screenshots or other images from a shared folder on the canvas, use "create_image" with "targetIds" set to the image files (@device>/abs/path, or an absolute path inside a shared folder; png, jpg, gif or webp only, at most 12). Set "targetId" to a frame title to place them in that frame (created if missing).
+     * To show files from a shared folder on the canvas, use "create_media" with "targetIds" set to the files (@device>/abs/path, or an absolute path inside a shared folder; at most 12). Images, SVG, video, audio, PDF and text/code render inline; any other file shows as a file card. Set "targetId" to a frame title to place them in that frame (created if missing). "create_image" is an older name for the same action.
      * When asked to remove or clear notes from Shared Team Memory, use "clear_memory" (targetId="" clears all memory entries; targetId="<phrase>" removes matching entries).
    - TIME ESTIMATION:
      * When proposing a plan ("intentTag": "Plan") or dispatching ("dispatch_goal" / "dispatch_task"), ALWAYS include realistic "estimatedSeconds" per task (typically 60-180s for focused audits/docs/edits, 180-420s for multi-file features/refactors/tests, factoring in CLI model & effort) and total goal "estimatedSeconds" (parallel max + overhead, or sequential sum), and mention the ETA in your reply.
@@ -496,7 +496,7 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
 {
   "reply": "Your clear, helpful response to the Operator.",
   "intentTag": "Chat | Plan | Goal | Task | Steering | Team | Memory | Control | Workspace | Archive | Disband",
-  "action": "chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | clear_memory | close_goal | disband_goal | disband_task | clear_canvas | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky | create_image",
+  "action": "chat | dispatch_goal | dispatch_task | steer_pods | add_member | switch_team | pin_memory | clear_memory | close_goal | disband_goal | disband_task | clear_canvas | approve_all | pause_pods | resume_pods | tidy_board | create_frame | create_sticky | create_media | create_image",
   "goal": {
     "title": "Short goal title (only for dispatch_goal)",
     "estimatedSeconds": 240,
@@ -540,8 +540,8 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
     "category": "Decision | Convention | Constraint",
     "text": "Rule to pin to Shared Team Memory (only for pin_memory)"
   },
-  "targetId": "Optional target name/id (team name for switch_team, id of the status=plan goal to revise for dispatch_goal, goal id/title for close/disband_goal, agent name/id/'all'/'done' for disband_task, 'include_memory' for clear_canvas, phrase or empty for clear_memory, title for create_frame, text for create_sticky, optional frame title to place images in for create_image)",
-  "targetIds": ["Optional list of multiple node/pod ids or member names for disband_task; for create_image, image files as @device>/abs/path or an absolute path inside a shared folder"]
+  "targetId": "Optional target name/id (team name for switch_team, id of the status=plan goal to revise for dispatch_goal, goal id/title for close/disband_goal, agent name/id/'all'/'done' for disband_task, 'include_memory' for clear_canvas, phrase or empty for clear_memory, title for create_frame, text for create_sticky, optional frame title to place files in for create_media/create_image)",
+  "targetIds": ["Optional list of multiple node/pod ids or member names for disband_task; for create_media/create_image, files as @device>/abs/path or an absolute path inside a shared folder"]
 }`)
 	if extra := strings.TrimSpace(cfg.CustomSystemPrompt); extra != "" {
 		sys.WriteString("\n\nOPERATOR CUSTOM INSTRUCTIONS:\n")
@@ -959,7 +959,7 @@ func normalizeAIAction(action string) string {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "chat", "dispatch_goal", "dispatch_task", "steer_pods", "add_member",
 		"switch_team", "pin_memory", "clear_memory", "close_goal", "disband_goal", "disband_task", "clear_canvas",
-		"approve_all", "pause_pods", "resume_pods", "tidy_board", "create_frame", "create_sticky", "create_image":
+		"approve_all", "pause_pods", "resume_pods", "tidy_board", "create_frame", "create_sticky", "create_media", "create_image":
 		return strings.ToLower(strings.TrimSpace(action))
 	default:
 		return "chat"
@@ -986,7 +986,7 @@ func defaultIntentTag(action string) string {
 		return "Approval"
 	case "pause_pods", "resume_pods":
 		return "Control"
-	case "clear_canvas", "tidy_board", "create_frame", "create_sticky", "create_image":
+	case "clear_canvas", "tidy_board", "create_frame", "create_sticky", "create_media", "create_image":
 		return "Workspace"
 	default:
 		return "Chat"

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { ImageNode } from '../../types/board';
+import type { MediaNode } from '../../types/board';
 import { layoutBoard } from './layout.ts';
 
 // Run: node --test src/lib/tidy/layout.image.test.ts
 
-function image(id: string, extra: Partial<ImageNode> = {}): ImageNode {
+function image(id: string, extra: Partial<MediaNode> = {}): MediaNode {
   return {
     id,
-    type: 'image',
+    type: 'media',
+    mediaKind: 'image',
     deviceId: 'dev-1',
     filePath: `/shots/${id}.png`,
     x: 0,
@@ -20,7 +21,7 @@ function image(id: string, extra: Partial<ImageNode> = {}): ImageNode {
   };
 }
 
-describe('tidy layout with image nodes', () => {
+describe('tidy layout with media nodes', () => {
   it('places every image without overlap', () => {
     const nodes = [image('a'), image('b'), image('c'), image('d')];
     const { positions } = layoutBoard(nodes, { width: 1000, height: 800, zoom: 1 });

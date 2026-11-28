@@ -22,7 +22,7 @@ func applyImages(board domain.Board, targetID string, ids ...string) Result {
 func imageNodes(b domain.Board) []domain.CanvasNode {
 	var out []domain.CanvasNode
 	for _, n := range b.Nodes {
-		if n.Type == "image" {
+		if n.Type == "media" || n.Type == "image" {
 			out = append(out, n)
 		}
 	}
@@ -40,8 +40,6 @@ func TestCreateImageResolvesBareAndDevicePaths(t *testing.T) {
 		"/etc/passwd.png",               // outside every shared folder
 		"/shots/../etc/x.png",           // cleans to outside
 		"/shots-evil/x.png",             // segment-boundary prefix trap
-		"/shots/notes.txt",              // not an image
-		"/shots/v.svg",                  // svg never allowed
 		"relative/a.png",                // not absolute
 		"@nobody>/shots/a.png",          // unknown device
 		"@mac-studio>/srv/shared/b.png", // device does not share it
@@ -60,10 +58,10 @@ func TestCreateImageResolvesBareAndDevicePaths(t *testing.T) {
 		}
 	}
 	reply := lastReply(res.Board)
-	if got := strings.Count(reply.Text, "skipped"); got != 9 {
-		t.Fatalf("reply lists %d skipped paths, want 9:\n%s", got, reply.Text)
+	if got := strings.Count(reply.Text, "skipped"); got != 7 {
+		t.Fatalf("reply lists %d skipped paths, want 7:\n%s", got, reply.Text)
 	}
-	if len(reply.Actions) != 2 || reply.Actions[0].Label != "a.png" || res.FocusNodeID != imgs[0].ID || res.ToastTitle != "Images added" {
+	if len(reply.Actions) != 2 || reply.Actions[0].Label != "a.png" || res.FocusNodeID != imgs[0].ID || res.ToastTitle != "Added to canvas" {
 		t.Fatalf("bad result: actions=%+v focus=%q toast=%q", reply.Actions, res.FocusNodeID, res.ToastTitle)
 	}
 	// No frame: the grid sits right of existing content at y=60.
@@ -107,7 +105,7 @@ func TestCreateImageLimitsToTwelve(t *testing.T) {
 	if len(imgs) != 12 {
 		t.Fatalf("want 12 images, got %d", len(imgs))
 	}
-	if !strings.Contains(lastReply(res.Board).Text, "dropped 1 images") {
+	if !strings.Contains(lastReply(res.Board).Text, "dropped 1 files") {
 		t.Fatalf("reply should note dropped extras: %q", lastReply(res.Board).Text)
 	}
 	// 3 columns: the 4th image starts a new row.
@@ -179,5 +177,50 @@ func TestCreateImageCreatesMissingFrame(t *testing.T) {
 func TestNormalizeCreateImageAction(t *testing.T) {
 	if normalizeAIAction(" Create_Image ") != "create_image" || defaultIntentTag("create_image") != "Workspace" {
 		t.Fatal("create_image is not wired into normalizeAIAction/defaultIntentTag")
+	}
+}
+
+func TestCreateMediaAcceptsEveryKind(t *testing.T) {
+	files := map[string]string{
+		"/shots/a.png": "image", "/shots/v.svg": "svg", "/shots/c.mp4": "video", "/shots/d.mp3": "audio",
+		"/shots/e.pdf": "pdf", "/shots/notes.txt": "text", "/shots/Makefile": "file", "/shots/blob.bin": "file",
+	}
+	var ids []string
+	for p := range files {
+		ids = append(ids, p)
+	}
+	res := ApplyAIDecision(domain.Board{ID: "ws"}, "show files", AIDecision{Action: "create_media", TargetIDs: ids, Reply: "Added."},
+		nil, nil, nil, imageTestDevices(), Options{})
+	nodes := imageNodes(res.Board)
+	if len(nodes) != len(files) {
+		t.Fatalf("want %d media nodes, got %d: %s", len(files), len(nodes), lastReply(res.Board).Text)
+	}
+	for _, n := range nodes {
+		if n.Type != "media" || n.MediaKind != files[n.FilePath] || n.Width != 360 || n.Height != 280 {
+			t.Errorf("%s: %+v", n.FilePath, n)
+		}
+	}
+	// Even a non-media file must still live inside a shared folder.
+	res = ApplyAIDecision(domain.Board{ID: "ws"}, "x", AIDecision{Action: "create_media", TargetIDs: []string{"/etc/passwd", "/shots/../etc/hosts.txt"}, Reply: "x"},
+		nil, nil, nil, imageTestDevices(), Options{})
+	if len(imageNodes(res.Board)) != 0 {
+		t.Fatal("files outside shared folders were added")
+	}
+}
+
+func TestCreateMediaDedupesAgainstMediaNodes(t *testing.T) {
+	board := domain.Board{ID: "ws", Nodes: []domain.CanvasNode{
+		{ID: "media-old", Type: "media", MediaKind: "video", DeviceID: "dev-a", FilePath: "/shots/c.mp4", Width: 360, Height: 280},
+	}}
+	res := ApplyAIDecision(board, "x", AIDecision{Action: "create_media", TargetIDs: []string{"/shots/c.mp4"}, Reply: "x"},
+		nil, nil, nil, imageTestDevices(), Options{})
+	if len(imageNodes(res.Board)) != 1 || lastReply(res.Board).Actions[0].NodeID != "media-old" {
+		t.Fatalf("duplicate media node created: %+v", res.Board.Nodes)
+	}
+}
+
+func TestNormalizeCreateMediaAction(t *testing.T) {
+	if normalizeAIAction(" Create_Media ") != "create_media" || defaultIntentTag("create_media") != "Workspace" {
+		t.Fatal("create_media is not wired into normalizeAIAction/defaultIntentTag")
 	}
 }

@@ -281,6 +281,9 @@ type CanvasNode struct {
 	OwnedPaths       []string       `json:"ownedPaths,omitempty"`
 	ModifiedFiles    []string       `json:"modifiedFiles,omitempty"`
 
+	// Media fields (type "media"); MediaKind is stamped by the hub from FilePath.
+	MediaKind string `json:"mediaKind,omitempty"`
+
 	// Diff fields
 	FilePath      string        `json:"filePath,omitempty"`
 	Language      string        `json:"language,omitempty"`

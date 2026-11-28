@@ -34,6 +34,17 @@ func isNonInteractiveCLI(a CLIAdapter) bool {
 	}
 }
 
+// claudeIsolationArgs keep agent CLIs out of Claude Code's cross-session messaging on this
+// machine: a pod cannot list or message other pods or the Operator's own sessions, and no
+// session can push messages into a pod. (Only --bare would also hide it from listings, but
+// bare mode drops the Operator's login, so the session stays listed yet unreachable.)
+var claudeIsolationArgs = []string{
+	"--disallowedTools", "ListAgents", "SendMessage",
+	"--settings", claudeRefuseInbound,
+}
+
+const claudeRefuseInbound = `{"crossSessionInbound":"refuse"}`
+
 func adapterBinaryName(a CLIAdapter) string {
 	ga, ok := a.(*genericCLIAdapter)
 	if !ok {
@@ -122,6 +133,7 @@ func (a *genericCLIAdapter) BuildCommand(ctx context.Context, workDir string, jo
 			"--strict-mcp-config",
 			"--no-chrome",
 		)
+		args = append(args, claudeIsolationArgs...)
 		if job.Model != "" {
 			args = append(args, "--model", job.Model)
 		}

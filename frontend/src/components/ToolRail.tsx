@@ -3,7 +3,7 @@ import {
   BookOpen,
   Frame,
   Hand,
-  ImagePlus,
+  FilePlus,
   MessageSquareText,
   MousePointer2,
   Redo2,
@@ -16,7 +16,7 @@ interface ToolRailProps {
   activeTool: ToolMode;
   canUndo: boolean;
   canRedo: boolean;
-  /** Opening the image picker needs a connected hub to serve the file. */
+  /** Opening the file picker needs a connected hub to serve the file. */
   addImageEnabled: boolean;
   onSelectTool: (tool: ToolMode) => void;
   onAddImage: () => void;
@@ -91,13 +91,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           type="button"
           onClick={onAddImage}
           disabled={!addImageEnabled}
-          title={addImageEnabled ? 'Add image from a shared folder' : 'Connect to the hub to add images'}
-          aria-label="Add image"
+          title={addImageEnabled ? 'Add a file from a shared folder' : 'Connect to the hub to add files'}
+          aria-label="Add file"
           className="group relative w-10 h-10 rounded-lg inline-flex items-center justify-center text-[#5B6270] dark:text-[#94A0B8] hover:bg-[#F2F0EB] dark:hover:bg-[#232A38] hover:text-[#14171F] dark:hover:text-[#F1F4F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E05A47]/50 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
         >
-          <ImagePlus className="w-4 h-4" />
+          <FilePlus className="w-4 h-4" />
           <span className="pointer-events-none absolute left-12 px-2.5 py-1 rounded-md bg-[#14171F] dark:bg-[#F1F4F9] text-white dark:text-[#0F1218] text-xs font-medium whitespace-nowrap opacity-0 translate-x-[-4px] group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 shadow-md z-50">
-            Add image
+            Add file
           </span>
         </button>
         <div className="h-px bg-[#ECEAE3] dark:bg-[#242C3B] my-1" />
