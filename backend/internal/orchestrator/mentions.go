@@ -12,14 +12,14 @@ import (
 
 var (
 	reDevicePathMention = regexp.MustCompile(`@([A-Za-z0-9._-]+)>([^\s,;()\[\]{}"']+)`)
-	reEntityMention     = regexp.MustCompile(`(?:^|[\s(\[{"',;])@([tnoagTNOAG]):([A-Za-z0-9_-]+)`)
+	reEntityMention     = regexp.MustCompile(`(?:^|[\s(\[{"',;])@([tnoagiTNOAGI]):([A-Za-z0-9_-]+)`)
 )
 
-// EntityMention represents a parsed `@t:ID`, `@n:ID`, `@o:ID`, `@a:ID`, or `@g:ID` mention in operator chat.
+// EntityMention represents a parsed `@t:ID`, `@n:ID`, `@o:ID`, `@a:ID`, `@g:ID`, or `@i:ID` mention in operator chat.
 type EntityMention struct {
 	Raw     string
-	Prefix  string // t | n | o | a | g
-	Kind    string // task | note | output | attachment | goal
+	Prefix  string // t | n | o | a | g | i
+	Kind    string // task | note | output | attachment | goal | approval
 	QueryID string
 	Found   bool
 	NodeID  string
@@ -200,6 +200,12 @@ func ExtractEntityMentions(text string, board domain.Board) []EntityMention {
 	return out
 }
 
+// attachmentInWorkspace reports whether an attachment belongs to the board's workspace.
+// Attachments without a workspace stamp are legacy and treated as owned by the board that holds them.
+func attachmentInWorkspace(a domain.Attachment, board domain.Board) bool {
+	return a.WorkspaceID == "" || a.WorkspaceID == board.ID
+}
+
 func resolveEntityMention(prefix, qid string, board domain.Board) EntityMention {
 	raw := "@" + prefix + ":" + qid
 	em := EntityMention{Raw: raw, Prefix: prefix, QueryID: qid}
@@ -277,13 +283,18 @@ func resolveEntityMention(prefix, qid string, board domain.Board) EntityMention 
 
 	case "a":
 		em.Kind = "attachment"
+		foreign := make(map[string]bool)
 		for _, a := range board.Attachments {
+			if !attachmentInWorkspace(a, board) {
+				foreign[a.ID] = true
+				continue
+			}
 			if matchEntityID(qid, a.ShortID, a.ID, "a") {
 				return populateAttachmentMention(em, a, board.Nodes)
 			}
 		}
 		for _, n := range board.Nodes {
-			if n.Type == "attachment" && matchEntityID(qid, n.ShortID, n.ID, "a") {
+			if n.Type == "attachment" && !foreign[n.AttachmentID] && matchEntityID(qid, n.ShortID, n.ID, "a") {
 				em.Found = true
 				em.NodeID = n.ID
 				em.ShortID = n.ShortID
@@ -304,9 +315,33 @@ func resolveEntityMention(prefix, qid string, board domain.Board) EntityMention 
 		}
 		for _, ag := range board.ArchivedGoals {
 			for _, a := range ag.Attachments {
-				if matchEntityID(qid, a.ShortID, a.ID, "a") {
+				if attachmentInWorkspace(a, board) && matchEntityID(qid, a.ShortID, a.ID, "a") {
 					return populateAttachmentMention(em, a, nil)
 				}
+			}
+		}
+
+	case "i":
+		em.Kind = "approval"
+		for _, it := range board.InboxItems {
+			if matchEntityID(qid, it.ShortID, it.ID, "i") {
+				em.Found = true
+				em.NodeID = it.NodeID
+				em.ShortID = it.ShortID
+				em.Title = it.Title
+				var b strings.Builder
+				fmt.Fprintf(&b, "Approval %q from %s | Kind: %s | Status: %s\n", it.Title, it.AgentName, it.Kind, it.Status)
+				if it.Detail != "" {
+					fmt.Fprintf(&b, "Detail: %s\n", it.Detail)
+				}
+				if it.CommandPreview != "" {
+					fmt.Fprintf(&b, "Command: %s\n", it.CommandPreview)
+				}
+				if it.Resolution != "" {
+					fmt.Fprintf(&b, "Resolution: %s\n", it.Resolution)
+				}
+				em.Content = truncateMentionText(b.String(), 4000)
+				return em
 			}
 		}
 
@@ -450,7 +485,7 @@ func populateGoalMention(em EntityMention, n domain.CanvasNode) EntityMention {
 	return em
 }
 
-// FormatEntityMentionsContext formats resolved @t:ID/@n:ID/@o:ID/@a:ID/@g:ID entities for LLM or agent prompt injection.
+// FormatEntityMentionsContext formats resolved @t:ID/@n:ID/@o:ID/@a:ID/@g:ID/@i:ID entities for LLM or agent prompt injection.
 func FormatEntityMentionsContext(mentions []EntityMention) string {
 	if len(mentions) == 0 {
 		return ""

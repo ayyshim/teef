@@ -6,7 +6,9 @@ interface ChatMarkdownProps {
   isOperator?: boolean;
 }
 
-const MENTION_PATTERN = '@([A-Za-z0-9._-]+)>([^\\s,;()[\\]{}"\'`]+)';
+const ENTITY_MENTION_PATTERN = '@([gtnoaGTNOA]):([A-Za-z0-9_-]+)';
+const DEVICE_MENTION_PATTERN = '@([A-Za-z0-9._-]+)>([^\\s,;()[\\]{}"\'`]+)';
+const COMBINED_MENTION_PATTERN = `${DEVICE_MENTION_PATTERN}|${ENTITY_MENTION_PATTERN}`;
 
 function compactMentionPath(rawPath: string): string {
   const parts = rawPath.split('/').filter(Boolean);
@@ -20,11 +22,45 @@ function renderMentionsInPlainText(
   keyPrefix: string
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const mentionRegex = new RegExp(MENTION_PATTERN, 'g');
+  const mentionRegex = new RegExp(COMBINED_MENTION_PATTERN, 'g');
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   while ((match = mentionRegex.exec(text)) !== null) {
     const start = match.index;
+
+    // Entity mention: @g:id, @t:id, @n:id, @o:id, @a:id
+    if (match[3] && match[4]) {
+      const prefix = match[3].toLowerCase();
+      let rawId = match[4];
+      let trailing = '';
+      while (rawId.length > 0 && /[.,?!:;]/.test(rawId[rawId.length - 1])) {
+        trailing = rawId[rawId.length - 1] + trailing;
+        rawId = rawId.slice(0, -1);
+      }
+      if (!rawId) continue;
+
+      if (start > lastIdx) {
+        nodes.push(text.slice(lastIdx, start));
+      }
+      const tag = `@${prefix}:${rawId.toLowerCase()}`;
+      nodes.push(
+        <span
+          key={`${keyPrefix}-em-${start}`}
+          title={tag}
+          className={`inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md font-mono text-[11px] align-baseline ${
+            isOperator
+              ? 'bg-white/15 dark:bg-[#0F1218]/15 text-white dark:text-[#0F1218]'
+              : 'bg-[#2563EB]/10 text-[#1D4ED8] dark:text-[#93C5FD] border border-[#2563EB]/25'
+          }`}
+        >
+          {tag}
+        </span>
+      );
+      if (trailing) nodes.push(trailing);
+      lastIdx = match.index + match[0].length;
+      continue;
+    }
+
     const handle = match[1];
     let rawPath = match[2];
     let trailing = '';

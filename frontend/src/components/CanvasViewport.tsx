@@ -22,6 +22,7 @@ import { AgentNodeView } from './nodes/AgentNodeView';
 import { DiffNodeView } from './nodes/DiffNodeView';
 import { MemoryNodeView } from './nodes/MemoryNodeView';
 import { STICKY_SWATCHES, StickyNodeView } from './nodes/StickyNodeView';
+import { AttachmentNodeView } from './nodes/AttachmentNodeView';
 import { MemberAvatar } from './MemberAvatar';
 
 interface CanvasViewportProps {
@@ -1155,6 +1156,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                   node={node}
                   selected={isSelected}
                   onUpdate={(patch) => onUpdateNode(node.id, patch)}
+                />
+              )}
+
+              {node.type === 'attachment' && (
+                <AttachmentNodeView
+                  node={node}
+                  selected={isSelected}
                 />
               )}
             </div>

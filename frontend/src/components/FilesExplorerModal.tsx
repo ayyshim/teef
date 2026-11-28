@@ -35,7 +35,9 @@ import {
   GoalNode,
 } from '../types/board';
 import { outputKind, prefersDiff } from '../lib/output/registry';
+import { formatMentionTag, getShortId } from '../lib/shortId';
 import { OutputPreview } from './output';
+import { ShortIdBadge } from './ShortIdBadge';
 
 export type ExplorerTab = 'goals' | 'outputs' | 'tasks' | 'timeline' | 'messages';
 type GroupByMode = 'folder' | 'author' | 'status';
@@ -503,10 +505,13 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
                       >
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-mono text-[11px] text-[#2563EB] dark:text-[#60A5FA]">
-                              {goal.status === 'complete' ? 'Ready to close' : 'In progress'} · {goal.targetBranch}
-                            </span>
-                            <span className="font-mono-tabular text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <ShortIdBadge tag={formatMentionTag('g', getShortId(goal, 'goal'))} />
+                              <span className="font-mono text-[11px] text-[#2563EB] dark:text-[#60A5FA] truncate">
+                                {goal.status === 'complete' ? 'Ready to close' : 'In progress'} · {goal.targetBranch}
+                              </span>
+                            </div>
+                            <span className="font-mono-tabular text-[11px] text-[#5B6270] dark:text-[#94A0B8] shrink-0">
                               {doneCount}/{goalTasks.length} pods done
                             </span>
                           </div>
@@ -575,8 +580,9 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="space-y-1 min-w-0">
-                          <div className="flex items-center gap-2 text-xs text-[#16A34A] dark:text-[#4ADE80]">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#16A34A] dark:text-[#4ADE80]">
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <ShortIdBadge tag={formatMentionTag('g', getShortId(arch.goal, 'goal'))} />
                             <span className="font-medium">Closed {arch.closedAt}</span>
                             <span className="text-[#8D93A0]">·</span>
                             <span className="text-[#5B6270] dark:text-[#94A0B8]">{arch.teamName}</span>
@@ -849,6 +855,7 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
                           <h4 className="font-mono text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9] truncate">
                             {activeOutputItem.diff.filePath}
                           </h4>
+                          <ShortIdBadge tag={formatMentionTag('o', getShortId(activeOutputItem.diff, 'diff'))} />
                           {activeOutputItem.archived && (
                             <span className="text-[11px] text-[#8D93A0] font-medium">
                               · From closed goal
@@ -1113,6 +1120,7 @@ export const FilesExplorerModal: React.FC<FilesExplorerModalProps> = ({
                               <span className="text-xs font-semibold text-[#14171F] dark:text-[#F1F4F9]">
                                 {agent.title}
                               </span>
+                              <ShortIdBadge tag={formatMentionTag('t', getShortId(agent, 'agent'))} />
                               <span className={`text-[11px] font-medium ${meta.text}`}>
                                 · {meta.label}
                               </span>

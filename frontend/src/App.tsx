@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBoardStore } from './store/useBoardStore';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
@@ -37,6 +37,23 @@ export default function App() {
   const [securityOpen, setSecurityOpen] = useState(false);
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 1080, height: 800 });
+  const focusTimerRef = useRef<number | null>(null);
+
+  // Reset all workspace-scoped UI selections, modals, and drafts when switching workspaces
+  useEffect(() => {
+    setActiveTool('select');
+    setSelectedIds([]);
+    setFocusedNodeId(null);
+    setInspectedDiffId(null);
+    setInspectedAgentId(null);
+    setChatSeedText('');
+    setWorkspaceSettingsOpen(false);
+    setExplorerOpen(false);
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, [activeBoard.id]);
 
   const openInboxCount = useMemo(
     () => (activeBoard.inboxItems ?? []).filter((i) => i.status === 'open').length,
@@ -132,8 +149,12 @@ export default function App() {
       });
       setSelectedIds([nodeId]);
       setFocusedNodeId(nodeId);
-      window.setTimeout(() => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = window.setTimeout(() => {
         setFocusedNodeId((cur) => (cur === nodeId ? null : cur));
+        focusTimerRef.current = null;
       }, 2200);
     },
     [activeBoard.nodes, activeBoard.viewport.zoom, canvasSize, store]
@@ -370,6 +391,7 @@ export default function App() {
 
         {/* Infinite Canvas Viewport */}
         <CanvasViewport
+          key={activeBoard.id}
           board={activeBoard}
           activeTeam={store.activeTeam}
           personas={store.personas}
@@ -435,6 +457,7 @@ export default function App() {
 
         {/* Right Collapsible Orchestrator Chat, Needs You Inbox & Feed Drawer */}
         <WorkspaceDrawer
+          key={activeBoard.id}
           open={drawerOpen}
           activeTab={drawerTab}
           board={activeBoard}
@@ -467,6 +490,7 @@ export default function App() {
 
       {/* Hub Studio Modal: Client Devices & Dirs, Teams, Personas, Skills */}
       <StudioModal
+        key={activeBoard.id}
         open={studioOpen}
         initialTab={studioTab}
         workspaceId={activeBoard.id}
@@ -496,6 +520,7 @@ export default function App() {
 
       {/* Remote Agent Pod CLI Session Inspector */}
       <AgentInspectorModal
+        key={activeBoard.id}
         agent={inspectedAgent}
         skills={store.skills}
         onClose={() => setInspectedAgentId(null)}
@@ -508,6 +533,7 @@ export default function App() {
 
       {/* Unified Workspace Explorer, History & Agent Activity Timeline */}
       <FilesExplorerModal
+        key={activeBoard.id}
         open={explorerOpen}
         initialTab={explorerTab}
         board={activeBoard}
@@ -524,6 +550,7 @@ export default function App() {
 
       {/* Expanded Code Diff Review Modal */}
       <DiffModal
+        key={activeBoard.id}
         diff={inspectedDiff}
         nodes={activeBoard.nodes}
         onClose={() => setInspectedDiffId(null)}

@@ -233,8 +233,19 @@ export const hubApi = {
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   // Full state & workspaces
-  getState: () => request<WorkspaceSnapshot>('/api/state'),
-  resetPresets: () => request<WorkspaceSnapshot>('/api/reset-presets', { method: 'POST' }),
+  getState: (workspaceId?: string) =>
+    request<WorkspaceSnapshot>(
+      workspaceId
+        ? `/api/state?workspaceId=${encodeURIComponent(workspaceId)}`
+        : '/api/state'
+    ),
+  resetPresets: (workspaceId?: string) =>
+    request<WorkspaceSnapshot>(
+      workspaceId
+        ? `/api/workspaces/${encodeURIComponent(workspaceId)}/reset-presets`
+        : '/api/reset-presets',
+      { method: 'POST' }
+    ),
   createWorkspace: (name: string, starterTeamId?: string) =>
     request<Board>('/api/workspaces', {
       method: 'POST',
@@ -434,30 +445,43 @@ export function connectWorkspaceWS(
     if (closed) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}`;
-    ws = new WebSocket(url);
+    const socket = new WebSocket(url);
+    ws = socket;
 
-    ws.onmessage = (evt) => {
+    socket.onmessage = (evt) => {
+      if (closed || ws !== socket) return;
       try {
         const parsed = JSON.parse(String(evt.data)) as BrowserWSEvent;
+        if (parsed.workspaceId && parsed.workspaceId !== workspaceId) return;
         onEvent(parsed);
       } catch {
         // ignore malformed frames
       }
     };
-    ws.onclose = () => {
-      if (!closed) {
-        timer = window.setTimeout(connect, 2500);
-      }
+    socket.onclose = () => {
+      if (closed || ws !== socket) return;
+      timer = window.setTimeout(connect, 2500);
     };
-    ws.onerror = () => {
-      ws?.close();
+    socket.onerror = () => {
+      if (closed || ws !== socket) return;
+      socket.close();
     };
   };
 
   connect();
   return () => {
     closed = true;
-    if (timer) window.clearTimeout(timer);
-    ws?.close();
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+    if (ws) {
+      const stale = ws;
+      ws = null;
+      stale.onmessage = null;
+      stale.onclose = null;
+      stale.onerror = null;
+      stale.close();
+    }
   };
 }

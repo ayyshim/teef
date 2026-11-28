@@ -313,9 +313,14 @@ func TestTeamsDoNotLeakAcrossWorkspaces(t *testing.T) {
 	if impTeams[0].Members[0].ID != teamA.Members[0].ID {
 		t.Fatalf("expected imported team to keep member ID %q, got %q", teamA.Members[0].ID, impTeams[0].Members[0].ID)
 	}
-	// Workspace A and B teams untouched.
-	if len(impResp.Snapshot.TeamsForWorkspace(wsA)) != 1 || len(impResp.Snapshot.TeamsForWorkspace(wsB)) != 1 {
+	// Workspace A and B teams untouched (and not leaked into the imported workspace's scoped snapshot).
+	fullAfterImp := st.Snapshot()
+	if len(fullAfterImp.TeamsForWorkspace(wsA)) != 1 || len(fullAfterImp.TeamsForWorkspace(wsB)) != 1 {
 		t.Fatalf("import touched existing workspaces' teams: wsA=%d wsB=%d",
+			len(fullAfterImp.TeamsForWorkspace(wsA)), len(fullAfterImp.TeamsForWorkspace(wsB)))
+	}
+	if len(impResp.Snapshot.TeamsForWorkspace(wsA)) != 0 || len(impResp.Snapshot.TeamsForWorkspace(wsB)) != 0 {
+		t.Fatalf("import response leaked foreign teams into scoped snapshot: wsA=%d wsB=%d",
 			len(impResp.Snapshot.TeamsForWorkspace(wsA)), len(impResp.Snapshot.TeamsForWorkspace(wsB)))
 	}
 

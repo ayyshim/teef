@@ -1,6 +1,6 @@
 export type ToolMode = 'select' | 'hand' | 'sticky' | 'frame' | 'memory';
 
-export type NodeType = 'frame' | 'goal' | 'agent' | 'diff' | 'memory' | 'sticky';
+export type NodeType = 'frame' | 'goal' | 'agent' | 'diff' | 'memory' | 'sticky' | 'attachment';
 
 export type StickyColor = 'butter' | 'mint' | 'sky' | 'blush' | 'sand';
 
@@ -142,6 +142,7 @@ export type DiffReviewStatus = 'pending' | 'approved' | 'changes_requested';
 
 export interface BaseNode {
   id: string;
+  shortId?: string;
   type: NodeType;
   x: number;
   y: number;
@@ -249,6 +250,7 @@ export interface DiffNode extends BaseNode {
 
 export interface MemoryEntry {
   id: string;
+  shortId?: string;
   text: string;
   source: string;
   category: 'Decision' | 'Constraint' | 'Convention';
@@ -268,13 +270,48 @@ export interface StickyNode extends BaseNode {
   author: string;
 }
 
+export interface Attachment {
+  id: string;
+  shortId?: string;
+  workspaceId: string;
+  goalId?: string;
+  podId?: string;
+  messageId?: string;
+  source: 'orchestrator_chat' | 'agent_chat' | 'canvas' | string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath?: string;
+  downloadUrl: string;
+  extractedText?: string;
+  textTruncated?: boolean;
+  uploadedBy?: string;
+  createdAt: string;
+}
+
+export interface AttachmentNode extends BaseNode {
+  type: 'attachment';
+  title: string;
+  attachmentId?: string;
+  filePath?: string;
+  summary?: string;
+  text?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  downloadUrl?: string;
+  goalId?: string;
+  podId?: string;
+  author?: string;
+}
+
 export type CanvasNode =
   | FrameNode
   | GoalNode
   | AgentNode
   | DiffNode
   | MemoryNode
-  | StickyNode;
+  | StickyNode
+  | AttachmentNode;
 
 export type EdgeKind = 'dependency' | 'produces' | 'context';
 
@@ -347,6 +384,7 @@ export interface ChatMessage {
     | 'Error';
   actions?: ChatActionRef[];
   thinkingSteps?: string[];
+  attachmentIds?: string[];
 }
 
 export interface ArchivedGoal {
@@ -357,6 +395,7 @@ export interface ArchivedGoal {
   summaryNote: string;
   tasks: AgentNode[];
   outputs: DiffNode[];
+  attachments?: Attachment[];
   edges: CanvasEdge[];
   frame?: FrameNode;
   frames?: FrameNode[];
@@ -384,6 +423,7 @@ export interface Board {
   inboxItems: InboxItem[];
   activities: ActivityItem[];
   chatMessages: ChatMessage[];
+  attachments?: Attachment[];
   archivedGoals?: ArchivedGoal[];
   orchestratorThinking?: boolean;
   orchestratorThinkingSteps?: string[];

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { BookOpen, Plus, X } from 'lucide-react';
 import { MemoryEntry, MemoryNode } from '../../types/board';
+import { formatMentionTag, getMemoryEntryMentionTag, getShortId } from '../../lib/shortId';
+import { ShortIdBadge } from '../ShortIdBadge';
 
 interface MemoryNodeViewProps {
   node: MemoryNode;
@@ -43,9 +45,12 @@ export const MemoryNodeView: React.FC<MemoryNodeViewProps> = ({
             {node.title}
           </h4>
         </div>
-        <span className="text-[11px] font-mono-tabular text-[#5B6270] dark:text-[#94A0B8] whitespace-nowrap">
-          {node.entries.length} pinned
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <ShortIdBadge tag={formatMentionTag('n', getShortId(node, 'memory'))} />
+          <span className="text-[11px] font-mono-tabular text-[#5B6270] dark:text-[#94A0B8] whitespace-nowrap">
+            {node.entries.length} pinned
+          </span>
+        </div>
       </div>
 
       {/* Memory Entries */}
@@ -61,10 +66,11 @@ export const MemoryNodeView: React.FC<MemoryNodeViewProps> = ({
           node.entries.map((entry) => (
             <div key={entry.id} className="py-2 group flex items-start justify-between gap-2">
               <div className="space-y-0.5 min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
                   <span className="font-medium text-[#0F766E] dark:text-[#5EEAD4]">
                     {entry.category}
                   </span>
+                  <ShortIdBadge tag={getMemoryEntryMentionTag(entry)} />
                   <span aria-hidden="true">·</span>
                   <span>{entry.source}</span>
                   <span aria-hidden="true">·</span>

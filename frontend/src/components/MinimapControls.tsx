@@ -337,7 +337,9 @@ export const MinimapControls: React.FC<MinimapControlsProps> = ({
                                 ? '#2563EB'
                                 : node.type === 'sticky'
                                   ? '#EAB308'
-                                  : '#64748B';
+                                  : node.type === 'attachment'
+                                    ? '#7C3AED'
+                                    : '#64748B';
             if (isWorking) {
               return (
                 <g key={node.id}>

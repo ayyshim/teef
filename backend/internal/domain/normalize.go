@@ -80,6 +80,7 @@ func (s *WorkspaceSnapshot) Normalize() {
 		}
 		s.Boards[i].MountedDirectories = cleaned
 	}
+	s.BackfillShortIDs()
 }
 
 func (b *Board) Normalize() {
@@ -107,6 +108,13 @@ func (b *Board) Normalize() {
 	if b.Attachments == nil {
 		b.Attachments = []Attachment{}
 	}
+	if b.ID != "" {
+		for i := range b.Attachments {
+			if b.Attachments[i].WorkspaceID == "" {
+				b.Attachments[i].WorkspaceID = b.ID
+			}
+		}
+	}
 	if b.ArchivedGoals == nil {
 		b.ArchivedGoals = []ArchivedGoal{}
 	}
@@ -127,6 +135,13 @@ func (b *Board) Normalize() {
 		}
 		if ag.Attachments == nil {
 			ag.Attachments = []Attachment{}
+		}
+		if b.ID != "" {
+			for j := range ag.Attachments {
+				if ag.Attachments[j].WorkspaceID == "" {
+					ag.Attachments[j].WorkspaceID = b.ID
+				}
+			}
 		}
 		if ag.Edges == nil {
 			ag.Edges = []CanvasEdge{}

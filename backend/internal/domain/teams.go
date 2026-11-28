@@ -15,6 +15,90 @@ func (s WorkspaceSnapshot) TeamsForWorkspace(workspaceID string) []AgentTeam {
 	return out
 }
 
+// PersonasForWorkspace returns global preset personas (WorkspaceID == "") plus personas owned by workspaceID.
+func (s WorkspaceSnapshot) PersonasForWorkspace(workspaceID string) []PersonaProfile {
+	out := make([]PersonaProfile, 0, len(s.Personas))
+	for _, p := range s.Personas {
+		if p.WorkspaceID == "" || (workspaceID != "" && p.WorkspaceID == workspaceID) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// SkillsForWorkspace returns global preset skills (WorkspaceID == "") plus skills owned by workspaceID.
+func (s WorkspaceSnapshot) SkillsForWorkspace(workspaceID string) []Skill {
+	out := make([]Skill, 0, len(s.Skills))
+	for _, sk := range s.Skills {
+		if sk.WorkspaceID == "" || (workspaceID != "" && sk.WorkspaceID == workspaceID) {
+			out = append(out, sk)
+		}
+	}
+	return out
+}
+
+// WorkspaceSummary strips all workspace-private content (nodes, edges, chat, attachments,
+// inbox, activities, archived goals, mounts, active team) and preserves only navigation metadata.
+func WorkspaceSummary(b Board) Board {
+	zoom := b.Viewport.Zoom
+	if zoom <= 0 {
+		zoom = 0.85
+	}
+	return Board{
+		ID:                 b.ID,
+		Name:               b.Name,
+		Subtitle:           b.Subtitle,
+		Logo:               b.Logo,
+		Archived:           b.Archived,
+		Viewport:           ViewportState{X: 0, Y: 0, Zoom: zoom},
+		MountedDirectories: []MountedDirectory{},
+		Nodes:              []CanvasNode{},
+		Edges:              []CanvasEdge{},
+		InboxItems:         []InboxItem{},
+		Activities:         []ActivityItem{},
+		ChatMessages:       []ChatMessage{},
+		Attachments:        []Attachment{},
+		ArchivedGoals:      []ArchivedGoal{},
+		UpdatedAt:          b.UpdatedAt,
+	}
+}
+
+// ClonePersona returns a deep copy of p.
+func ClonePersona(p PersonaProfile) PersonaProfile {
+	cp := p
+	if p.RecommendedSkillIDs != nil {
+		cp.RecommendedSkillIDs = make([]string, len(p.RecommendedSkillIDs))
+		copy(cp.RecommendedSkillIDs, p.RecommendedSkillIDs)
+	} else {
+		cp.RecommendedSkillIDs = []string{}
+	}
+	return cp
+}
+
+// CloneSkill returns a deep copy of sk.
+func CloneSkill(sk Skill) Skill {
+	cp := sk
+	if sk.Triggers != nil {
+		cp.Triggers = make([]string, len(sk.Triggers))
+		copy(cp.Triggers, sk.Triggers)
+	} else {
+		cp.Triggers = []string{}
+	}
+	if sk.ChecklistSteps != nil {
+		cp.ChecklistSteps = make([]string, len(sk.ChecklistSteps))
+		copy(cp.ChecklistSteps, sk.ChecklistSteps)
+	} else {
+		cp.ChecklistSteps = []string{}
+	}
+	if sk.AllowedTools != nil {
+		cp.AllowedTools = make([]string, len(sk.AllowedTools))
+		copy(cp.AllowedTools, sk.AllowedTools)
+	} else {
+		cp.AllowedTools = []string{}
+	}
+	return cp
+}
+
 // ReplaceTeams overwrites existing teams in the snapshot by ID while preserving each stored WorkspaceID.
 // Unknown team IDs are ignored. It never appends and never deletes.
 func (s *WorkspaceSnapshot) ReplaceTeams(updated []AgentTeam) {

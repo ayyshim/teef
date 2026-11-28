@@ -16,7 +16,11 @@ import {
   stepBoardSimulation,
 } from '../engine/simulator';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
-import { applyLayoutPositionsToBoard, runResponsiveTidy } from '../lib/tidy';
+import {
+  applyLayoutPositionsToBoard,
+  cancelActiveTidyAnimation,
+  runResponsiveTidy,
+} from '../lib/tidy';
 import {
   AgentTeam,
   Board,
@@ -122,6 +126,21 @@ function normalizeNode(n: CanvasNode): CanvasNode {
   return n;
 }
 
+function stripBoardToSummary(b: Board): Board {
+  return {
+    ...b,
+    nodes: [],
+    edges: [],
+    inboxItems: [],
+    activities: [],
+    chatMessages: [],
+    attachments: [],
+    archivedGoals: [],
+    orchestratorThinking: false,
+    orchestratorThinkingSteps: [],
+  };
+}
+
 function normalizeBoard(b: Board): Board {
   return {
     ...b,
@@ -134,12 +153,14 @@ function normalizeBoard(b: Board): Board {
     inboxItems: Array.isArray(b.inboxItems) ? b.inboxItems : [],
     activities: Array.isArray(b.activities) ? b.activities : [],
     chatMessages: Array.isArray(b.chatMessages) ? b.chatMessages : [],
+    attachments: Array.isArray(b.attachments) ? b.attachments : [],
     archivedGoals: Array.isArray(b.archivedGoals)
       ? b.archivedGoals.map((a) => ({
           ...a,
           goal: normalizeNode(a.goal) as typeof a.goal,
           tasks: Array.isArray(a.tasks) ? a.tasks.map((t) => normalizeNode(t) as typeof t) : [],
           outputs: Array.isArray(a.outputs) ? a.outputs.map((o) => normalizeNode(o) as typeof o) : [],
+          attachments: Array.isArray(a.attachments) ? a.attachments : [],
           edges: Array.isArray(a.edges) ? a.edges : [],
           frames: Array.isArray(a.frames) ? a.frames : [],
           activities: Array.isArray(a.activities) ? a.activities : [],
@@ -157,7 +178,7 @@ export function useBoardStore() {
   const [personas, setPersonas] = useState<PersonaProfile[]>(INITIAL_PERSONAS);
   const [teams, setTeams] = useState<AgentTeam[]>(INITIAL_TEAMS);
   const [devices, setDevices] = useState<ClientDevice[]>(INITIAL_DEVICES);
-  const [localOrchestratorThinking, setLocalOrchestratorThinking] = useState(false);
+  const [localThinkingByBoard, setLocalThinkingByBoard] = useState<Record<string, number>>({});
 
   const [hubConnected, setHubConnected] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
@@ -189,7 +210,8 @@ export function useBoardStore() {
   );
 
   const orchestratorThinking =
-    localOrchestratorThinking || Boolean(activeBoard?.orchestratorThinking);
+    (localThinkingByBoard[activeBoard?.id ?? ''] ?? 0) > 0 ||
+    Boolean(activeBoard?.orchestratorThinking);
   const orchestratorThinkingSteps = activeBoard?.orchestratorThinkingSteps ?? [];
 
   const workspaceTeams = useMemo(
@@ -205,6 +227,9 @@ export function useBoardStore() {
     [workspaceTeams, activeBoard?.activeTeamId]
   );
 
+  const activeBoardIdRef = useRef<string>(activeBoardId);
+  activeBoardIdRef.current = activeBoardId;
+  const workspaceSwitchSeqRef = useRef(0);
   const dragSnapshotRef = useRef<Board | null>(null);
   const inFlightLayoutBoardIdRef = useRef<string | null>(null);
   const layoutCommitSeqRef = useRef(0);
@@ -214,6 +239,43 @@ export function useBoardStore() {
   const nodeEditSeqRef = useRef(0);
   const viewportSaveTimerRef = useRef<number | null>(null);
   const hasLoadedHubRef = useRef(false);
+
+  const resetWorkspaceTransientState = useCallback(() => {
+    workspaceSwitchSeqRef.current += 1;
+    dragSnapshotRef.current = null;
+    inFlightLayoutBoardIdRef.current = null;
+    layoutCommitSeqRef.current += 1;
+    pendingNodeEditsRef.current.clear();
+    nodeEditSeqRef.current += 1;
+    if (viewportSaveTimerRef.current !== null) {
+      window.clearTimeout(viewportSaveTimerRef.current);
+      viewportSaveTimerRef.current = null;
+    }
+    cancelActiveTidyAnimation();
+    setHistory({ past: [], future: [] });
+  }, []);
+
+  const switchToBoard = useCallback(
+    (boardId: string) => {
+      resetWorkspaceTransientState();
+      activeBoardIdRef.current = boardId;
+      setActiveBoardId(boardId);
+    },
+    [resetWorkspaceTransientState]
+  );
+
+  const adjustLocalThinking = useCallback((boardId: string, delta: 1 | -1) => {
+    setLocalThinkingByBoard((prev) => {
+      const nextCount = Math.max(0, (prev[boardId] ?? 0) + delta);
+      if (nextCount === 0) {
+        if (!(boardId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[boardId];
+        return copy;
+      }
+      return { ...prev, [boardId]: nextCount };
+    });
+  }, []);
 
   const mergeServerBoard = useCallback((incoming: Board, prev?: Board): Board => {
     const clean = normalizeBoard(incoming);
@@ -345,18 +407,28 @@ export function useBoardStore() {
   const canConnectWS = hubConnected && (!authStatus.authRequired || authStatus.authenticated);
   useEffect(() => {
     if (!canConnectWS || !activeBoardId) return;
-    return connectWorkspaceWS(activeBoardId, (ev) => {
+    const subscribedBoardId = activeBoardId;
+    return connectWorkspaceWS(subscribedBoardId, (ev) => {
+      if (activeBoardIdRef.current !== subscribedBoardId) return;
+      if (ev.workspaceId && ev.workspaceId !== subscribedBoardId) return;
       if (ev.type === 'SNAPSHOT' || ev.type === 'DEVICE_STATUS') {
         applySnapshot(ev.payload as WorkspaceSnapshot);
         return;
       }
-      if (ev.type === 'TERMINAL_LINE') {
+      if (ev.type === 'TERMINAL_LINE' || ev.type === 'ATTACHMENT_ADDED') {
         const p = ev.payload as { board?: Board };
-        if (p?.board) replaceBoard(p.board);
+        if (p?.board && p.board.id === subscribedBoardId) {
+          replaceBoard(p.board);
+        }
         return;
       }
       const maybeBoard = ev.payload as Board | undefined;
-      if (maybeBoard && typeof maybeBoard.id === 'string' && Array.isArray(maybeBoard.nodes)) {
+      if (
+        maybeBoard &&
+        typeof maybeBoard.id === 'string' &&
+        maybeBoard.id === subscribedBoardId &&
+        Array.isArray(maybeBoard.nodes)
+      ) {
         replaceBoard(maybeBoard);
       }
     });
@@ -428,6 +500,7 @@ export function useBoardStore() {
     setHistory((h) => {
       if (h.past.length === 0) return h;
       const previous = h.past[h.past.length - 1];
+      if (previous.id !== activeBoardId) return { past: [], future: [] };
       const nextPast = h.past.slice(0, -1);
       setBoards((prevBoards) =>
         prevBoards.map((b) => (b.id === activeBoardId ? previous : b))
@@ -446,6 +519,7 @@ export function useBoardStore() {
     setHistory((h) => {
       if (h.future.length === 0) return h;
       const nextBoard = h.future[0];
+      if (nextBoard.id !== activeBoardId) return { past: [], future: [] };
       const remaining = h.future.slice(1);
       setBoards((prevBoards) =>
         prevBoards.map((b) => (b.id === activeBoardId ? nextBoard : b))
@@ -480,22 +554,33 @@ export function useBoardStore() {
 
   const selectBoard = useCallback(
     (boardId: string) => {
-      setActiveBoardId(boardId);
-      setHistory({ past: [], future: [] });
+      if (hubConnected) {
+        // Scrub prior workspace data from memory immediately so nothing from the old workspace can render or leak.
+        setBoards((prev) =>
+          prev.map((b) => (b.id === boardId ? b : stripBoardToSummary(b)))
+        );
+        setTeams((prev) => prev.filter((t) => t.workspaceId === boardId));
+      }
+      switchToBoard(boardId);
+      const switchSeq = workspaceSwitchSeqRef.current;
       if (hubConnected) {
         void hubApi
-          .listWorkspaceTeams(boardId)
-          .then((scoped) => {
-            if (Array.isArray(scoped)) {
-              setTeams((prev) => mergeWorkspaceTeams(prev, boardId, scoped));
+          .getState(boardId)
+          .then((snap) => {
+            if (
+              workspaceSwitchSeqRef.current !== switchSeq ||
+              activeBoardIdRef.current !== boardId
+            ) {
+              return;
             }
+            applySnapshot(snap);
           })
           .catch(() => {
-            // ignore transient fetch errors; WS snapshot will sync
+            // ignore transient fetch errors; the workspace socket sends a scoped snapshot on connect
           });
       }
     },
-    [hubConnected]
+    [applySnapshot, hubConnected, switchToBoard]
   );
 
   const createNewBoard = useCallback(
@@ -512,8 +597,7 @@ export function useBoardStore() {
             setBoards((prev) =>
               prev.some((b) => b.id === fresh.id) ? prev : [...prev, normalizeBoard(fresh)]
             );
-            setActiveBoardId(fresh.id);
-            setHistory({ past: [], future: [] });
+            switchToBoard(fresh.id);
             pushToast('Created new workspace', fresh.name, 'success');
           })
           .catch((err) => {
@@ -542,32 +626,38 @@ export function useBoardStore() {
         setTeams((prev) => [...prev, clonedTeam]);
       }
       setBoards((prev) => [...prev, fresh]);
-      setActiveBoardId(fresh.id);
-      setHistory({ past: [], future: [] });
+      switchToBoard(fresh.id);
       pushToast('Created new workspace', fresh.name, 'success');
     },
-    [activeTeam, hubConnected, pushToast]
+    [activeTeam, hubConnected, pushToast, switchToBoard]
   );
 
   const resetPresets = useCallback(() => {
     if (hubConnected) {
-      void hubApi.resetPresets().then((snap) => {
+      // Outside sim mode the button reads "Reset workspace", so only the active workspace is reset.
+      const scopedId = authStatus.simMode ? undefined : activeBoardIdRef.current;
+      void hubApi.resetPresets(scopedId).then((snap) => {
+        resetWorkspaceTransientState();
+        setLocalThinkingByBoard({});
         applySnapshot(snap, true);
-        setHistory({ past: [], future: [] });
-        pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
+        if (scopedId) {
+          pushToast('Workspace reset', 'Other workspaces are untouched');
+        } else {
+          pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
+        }
       });
       return;
     }
     const presets = createInitialBoards();
     setBoards(presets);
-    setActiveBoardId(presets[0].id);
     setSkills(INITIAL_SKILLS);
     setPersonas(INITIAL_PERSONAS);
     setTeams(INITIAL_TEAMS);
     setDevices(INITIAL_DEVICES);
-    setHistory({ past: [], future: [] });
+    setLocalThinkingByBoard({});
+    switchToBoard(presets[0].id);
     pushToast('Workspaces reset', 'Restored Legal, Film, and Engineering presets & Library');
-  }, [applySnapshot, hubConnected, pushToast]);
+  }, [applySnapshot, authStatus.simMode, hubConnected, pushToast, resetWorkspaceTransientState, switchToBoard]);
 
   const updateWorkspaceSettings = useCallback(
     (
@@ -577,6 +667,9 @@ export function useBoardStore() {
       if (hubConnected) {
         void hubApi.patchWorkspace(workspaceId, patch).then((res) => {
           if (res.snapshot) {
+            if (patch.archived === true && workspaceId === activeBoardIdRef.current) {
+              resetWorkspaceTransientState();
+            }
             applySnapshot(res.snapshot);
           } else if (res.board) {
             replaceBoard(res.board);
@@ -584,7 +677,7 @@ export function useBoardStore() {
           if (patch.archived === true) {
             pushToast('Workspace archived', res.board?.name, 'default');
           } else if (patch.archived === false) {
-            setActiveBoardId(workspaceId);
+            switchToBoard(workspaceId);
             pushToast('Workspace restored', res.board?.name, 'success');
           } else {
             pushToast('Workspace settings saved', res.board?.name, 'success');
@@ -608,12 +701,12 @@ export function useBoardStore() {
         if (patch.archived === true && !next.some((b) => !b.archived)) {
           const fresh = createBlankBoard('Main Workspace', '');
           next.push(fresh);
-          setActiveBoardId(fresh.id);
+          switchToBoard(fresh.id);
         } else if (patch.archived === true && workspaceId === activeBoardId) {
           const fallback = next.find((b) => !b.archived);
-          if (fallback) setActiveBoardId(fallback.id);
+          if (fallback) switchToBoard(fallback.id);
         } else if (patch.archived === false) {
-          setActiveBoardId(workspaceId);
+          switchToBoard(workspaceId);
         }
         return next;
       });
@@ -627,7 +720,7 @@ export function useBoardStore() {
         patch.archived === true ? 'default' : 'success'
       );
     },
-    [activeBoardId, applySnapshot, hubConnected, pushToast, replaceBoard]
+    [activeBoardId, applySnapshot, hubConnected, pushToast, replaceBoard, resetWorkspaceTransientState, switchToBoard]
   );
 
   const toggleSimulation = useCallback(() => {
@@ -875,7 +968,7 @@ export function useBoardStore() {
           }),
           false
         );
-        setLocalOrchestratorThinking(true);
+        adjustLocalThinking(targetBoardId, 1);
         void hubApi
           .sendOrchestratorMessage(targetBoardId, trimmed, options)
           .then((res) => {
@@ -884,9 +977,15 @@ export function useBoardStore() {
               const scopedBoardId = res.board?.id || targetBoardId;
               setTeams((prev) => mergeWorkspaceTeams(prev, scopedBoardId, res.teams));
             }
-            if (res.toast?.title) pushToast(res.toast.title, res.toast.detail, res.toast.tone);
-            if (res.focusNodeId && onFocusNode) {
-              window.setTimeout(() => onFocusNode(res.focusNodeId!), 80);
+            if (activeBoardIdRef.current === targetBoardId) {
+              if (res.toast?.title) pushToast(res.toast.title, res.toast.detail, res.toast.tone);
+              if (res.focusNodeId && onFocusNode) {
+                window.setTimeout(() => {
+                  if (activeBoardIdRef.current === targetBoardId) {
+                    onFocusNode(res.focusNodeId!);
+                  }
+                }, 80);
+              }
             }
           })
           .catch((err) => {
@@ -902,41 +1001,55 @@ export function useBoardStore() {
                   : b
               )
             );
-            pushToast('Orchestrator error', err instanceof Error ? err.message : 'Request failed', 'warning');
+            if (activeBoardIdRef.current === targetBoardId) {
+              pushToast('Orchestrator error', err instanceof Error ? err.message : 'Request failed', 'warning');
+            }
           })
-          .finally(() => setLocalOrchestratorThinking(false));
+          .finally(() => adjustLocalThinking(targetBoardId, -1));
         return;
       }
 
-      setLocalOrchestratorThinking(true);
+      adjustLocalThinking(targetBoardId, 1);
       window.setTimeout(() => {
         let targetFocus: string | undefined;
         let nextTeams: AgentTeam[] | undefined;
-        let processedBoardId = targetBoardId;
         let resultToast: { title: string; detail?: string; tone?: ToastMessage['tone'] } | undefined;
 
-        updateActiveBoard((b) => {
-          processedBoardId = b.id;
-          const scopedTeams = teams.filter((t) => t.workspaceId === b.id);
-          const res = processOrchestratorMessage(b, trimmed, scopedTeams, personas, skills, devices, options);
+        setBoards((prevBoards) => {
+          const target = prevBoards.find((b) => b.id === targetBoardId);
+          if (!target) return prevBoards;
+          const scopedTeams = teams.filter((t) => t.workspaceId === target.id);
+          const res = processOrchestratorMessage(target, trimmed, scopedTeams, personas, skills, devices, options);
           targetFocus = res.focusNodeId;
           nextTeams = res.updatedTeams;
           resultToast = res.toast;
-          return res.board;
+          if (activeBoardIdRef.current === targetBoardId) {
+            setHistory((h) => ({
+              past: [...h.past.slice(-(MAX_HISTORY - 1)), target],
+              future: [],
+            }));
+          }
+          return prevBoards.map((b) => (b.id === targetBoardId ? res.board : b));
         });
 
         if (nextTeams) {
           const updated = nextTeams;
-          setTeams((prev) => mergeWorkspaceTeams(prev, processedBoardId, updated));
+          setTeams((prev) => mergeWorkspaceTeams(prev, targetBoardId, updated));
         }
-        if (resultToast) pushToast(resultToast.title, resultToast.detail, resultToast.tone);
-        setLocalOrchestratorThinking(false);
-        if (targetFocus && onFocusNode) {
-          window.setTimeout(() => onFocusNode(targetFocus!), 80);
+        adjustLocalThinking(targetBoardId, -1);
+        if (activeBoardIdRef.current === targetBoardId) {
+          if (resultToast) pushToast(resultToast.title, resultToast.detail, resultToast.tone);
+          if (targetFocus && onFocusNode) {
+            window.setTimeout(() => {
+              if (activeBoardIdRef.current === targetBoardId) {
+                onFocusNode(targetFocus!);
+              }
+            }, 80);
+          }
         }
       }, 320);
     },
-    [activeBoard.id, devices, hubConnected, personas, pushToast, replaceBoard, skills, teams, updateActiveBoard]
+    [activeBoard.id, adjustLocalThinking, devices, hubConnected, personas, pushToast, replaceBoard, skills, teams, updateActiveBoard]
   );
 
   const closeGoal = useCallback(
@@ -1475,7 +1588,7 @@ export function useBoardStore() {
           if (hubConnected) {
             void hubApi.importWorkspace(parsed).then(({ board, snapshot }) => {
               applySnapshot(snapshot);
-              setActiveBoardId(board.id);
+              switchToBoard(board.id);
               pushToast('Workspace imported', board.name, 'success');
             });
             return;
@@ -1500,7 +1613,7 @@ export function useBoardStore() {
             updatedAt: nowLabel(),
           };
           setBoards((prev) => [...prev, imported]);
-          setActiveBoardId(imported.id);
+          switchToBoard(imported.id);
           pushToast('Workspace imported', imported.name, 'success');
         } catch (err) {
           pushToast('Import failed', err instanceof Error ? err.message : 'Invalid JSON', 'warning');
@@ -1508,7 +1621,7 @@ export function useBoardStore() {
       };
       reader.readAsText(file);
     },
-    [applySnapshot, hubConnected, pushToast]
+    [applySnapshot, hubConnected, pushToast, switchToBoard]
   );
 
   return {

@@ -14,18 +14,28 @@ Every `AgentTeam` is strictly owned by one workspace (`workspaceId`).
 - `PUT /api/workspaces/{id}/teams/{teamId}` — Updates a team owned by `{id}` (`404` if foreign).
 - `DELETE /api/workspaces/{id}/teams/{teamId}` — Deletes a team owned by `{id}` (`404` if foreign).
 - `POST /api/workspaces/{id}/active-team` — `{ "teamId": "..." }` (`404` if team is not owned by `{id}`).
-- `GET /api/state?workspaceId={id}` — Optional `workspaceId` filter returns `teams` scoped strictly to `{id}` (`404` if unknown workspace). Without `workspaceId`, returns the full snapshot with every team tagged with its `workspaceId`.
+- `GET /api/state?workspaceId={id}` — Returns a snapshot scoped to workspace `{id}` (defaults to the default workspace when omitted; `404` if unknown). `teams` contains only teams owned by `{id}`. `personas` and `skills` contain the global library (entries without a `workspaceId`) plus entries owned by `{id}`. `boards` holds the full board for `{id}` and a summary (no nodes, chat, inbox or attachments) for every other workspace.
+- Persona and skill lists (`/api/workspaces/{id}/personas|skills`) follow the same rule: global library plus entries owned by `{id}`.
+- `POST /api/workspaces/{id}/reset-presets` — Clears workspace `{id}` (canvas, chat, inbox, attachments, and personas/skills it owns) while keeping its name, logo and teams. Other workspaces are untouched. The UI's "Reset workspace" uses this route outside sim mode. `POST /api/reset-presets` still resets the whole hub.
+
+### WebSocket isolation
+- Browser sockets subscribe to one workspace room; events (`SNAPSHOT`, `CHAT_MESSAGE`, `NODE_*`, ...) are delivered only to the room matching the event's `workspaceId`.
+- Global events such as `DEVICE_STATUS` are fanned out per room with a snapshot scoped to that room's workspace (`Hub.BroadcastScoped`), never a full cross-workspace snapshot.
+- Device frames (`JOB_*`, `TERMINAL_LINE`, `STEP_PROGRESS`, `GATE_REQUESTED`, `DIFF_PRODUCED`) must carry `workspaceId` and `nodeId`; frames whose node does not exist on that workspace's board are dropped.
 
 ---
 
 ## 2. Stable Entity Short IDs & Operator Mentions
 
-Every goal, task (`agent`), note (`sticky`, `memory`, `MemoryEntry`), output (`diff`), and `Attachment` receives a stable 4-char lowercase base36 `shortId` (e.g. `"k7m2"`), preserved across reloads.
+Every workspace (`Board`), goal, task (`agent`), planned task, note (`sticky`, `memory`, `MemoryEntry`), output (`diff`), `Attachment`, approval (`InboxItem`), chat message (`ChatMessage`), team, persona and skill receives a stable 4-char lowercase base36 `shortId` (e.g. `"k7m2"`), preserved across reloads.
 
 ### Model additions
 - `CanvasNode.shortId?: string`
 - `MemoryEntry.shortId?: string`
 - `Attachment.shortId?: string` (matches its canvas node `type: "attachment"` `shortId`)
+- `Board.shortId?`, `InboxItem.shortId?`, `ChatMessage.shortId?`, `PlannedTask.shortId?`, `AgentTeam.shortId?`, `PersonaProfile.shortId?`, `Skill.shortId?`
+
+Short IDs are derived deterministically from the entity ID, unique within their workspace, and backfilled for existing data on load and after every mutation. Existing short IDs are never changed.
 
 ### Orchestrator Chat Mention Syntax
 Supported tokens in `POST /api/workspaces/{id}/orchestrator/messages`:
@@ -34,8 +44,12 @@ Supported tokens in `POST /api/workspaces/{id}/orchestrator/messages`:
 - `@o:<shortId>` — Output / diff card (injects clean file content + open review comments)
 - `@a:<shortId>` — Attachment (injects extracted text where available, or file path + metadata)
 - `@g:<shortId>` — Goal (injects prompt, plan, and close-review summary)
+- `@i:<shortId>` — Approval / inbox item (injects title, detail, command preview, status, resolution)
 
 Lookup is case-insensitive and also accepts full entity IDs as fallback.
+
+### Workspace scoping of mentions
+Mentions are resolved only against the board of the workspace in the request path (`{id}`), including its archived goals. A short or full ID belonging to another workspace is reported as `[Not found on this workspace]` and no foreign content is injected. Attachments stamped with a different `workspaceId` are skipped even if they appear on the board.
 
 ---
 

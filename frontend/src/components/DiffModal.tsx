@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { Check, CheckCircle2, FileCode2, RotateCcw, Send, X } from 'lucide-react';
 import { CanvasNode, DiffNode } from '../types/board';
 import { outputKind, prefersDiff } from '../lib/output/registry';
+import { formatMentionTag, getShortId } from '../lib/shortId';
 import { OutputPreview } from './output';
+import { ShortIdBadge } from './ShortIdBadge';
 
 interface DiffModalProps {
   diff: DiffNode | null;
@@ -67,6 +69,7 @@ export const DiffModal: React.FC<DiffModalProps> = ({
               <h3 className="font-mono text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9] truncate">
                 {diff.filePath}
               </h3>
+              <ShortIdBadge tag={formatMentionTag('o', getShortId(diff, 'diff'))} />
             </div>
             <div className="flex items-center gap-2 text-xs text-[#5B6270] dark:text-[#94A0B8]">
               <span>Authored by {diff.authorAgent}</span>
