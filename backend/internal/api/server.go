@@ -145,6 +145,10 @@ func (s *Server) registerRoutes() {
 
 	// Attachments
 	s.mux.HandleFunc("POST /api/workspaces/{id}/attachments", s.requireAuth(s.handleUploadAttachment))
+	s.mux.HandleFunc("GET /api/workspaces/{id}/browser", s.requireAuth(s.handleListBrowserSessions))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/browser/{podId}/takeover", s.requireAuth(s.handleBrowserControl("takeover")))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/browser/{podId}/handback", s.requireAuth(s.handleBrowserControl("handback")))
+	s.mux.HandleFunc("POST /api/workspaces/{id}/browser/{podId}/input", s.requireAuth(s.handleBrowserInput))
 	s.mux.HandleFunc("GET /api/workspaces/{id}/attachments", s.requireAuth(s.handleListAttachments))
 	s.mux.HandleFunc("GET /api/workspaces/{id}/attachments/{attachmentId}", s.requireAuth(s.handleGetAttachment))
 	s.mux.HandleFunc("GET /api/workspaces/{id}/attachments/{attachmentId}/content", s.requireAuth(s.handleDownloadAttachment))

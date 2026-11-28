@@ -32,6 +32,8 @@ type Scheduler struct {
 	actMu           sync.Mutex
 	podLastActivity map[string]time.Time
 
+	browser browserRelay
+
 	orphanMu      sync.Mutex
 	orphanCancels map[string]time.Time // jobID -> last cancel sent
 }
@@ -448,6 +450,16 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 		return
 	}
 	switch frame.Type {
+	case protocol.FrameBrowserState:
+		var st protocol.BrowserStatus
+		if json.Unmarshal(frame.Payload, &st) == nil {
+			s.onBrowserState(deviceID, frame.WorkspaceID, frame.NodeID, st)
+		}
+	case protocol.FrameBrowserFrame:
+		var f protocol.BrowserFramePayload
+		if json.Unmarshal(frame.Payload, &f) == nil {
+			s.onBrowserFrame(frame.WorkspaceID, frame.NodeID, f)
+		}
 	case protocol.FrameDeviceHello, protocol.FrameDeviceHeartbeat:
 		var hello protocol.DeviceHelloPayload
 		if err := json.Unmarshal(frame.Payload, &hello); err != nil {
@@ -913,6 +925,7 @@ func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFram
 
 // HandleDeviceDisconnect pauses active pods for the disconnected device and creates an offline gate.
 func (s *Scheduler) HandleDeviceDisconnect(deviceID string) {
+	s.browserDeviceGone(deviceID)
 	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
 		devName := deviceID
 		for i := range snap.Devices {
@@ -1072,6 +1085,10 @@ func (s *Scheduler) checkPodHealth() {
 					n.ElapsedSeconds += 5
 					changed = true
 
+					// A pod waiting on the operator in its browser is quiet, not stuck.
+					if s.browserHoldsPod(board.ID, n.ID) {
+						s.touchPod(n.ID)
+					}
 					lastAct, ok := s.lastPodActivity(n.ID)
 					if !ok {
 						s.touchPod(n.ID)
