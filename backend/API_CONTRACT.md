@@ -197,3 +197,35 @@ When all pods of an `orchestrating` goal finish, the backend transitions `goal.s
   "priority": 100
 }
 ```
+
+---
+
+## 6. Managed Browser (Native Browser for Pods)
+
+Each Claude Code pod gets its own Chromium, run by **teefd** on the pod's device and visible on the canvas. The Operator can take it over whenever the agent asks for help (or at any time) and hand it back.
+
+### On the device (teefd)
+- **Chromium:** Chrome for Testing *headless-shell*, downloaded on first use into `~/.teef/browser/chromium` (next to `device.json`) and re-verified by checksum on start. It is never compiled into teefd. `TEEF_CHROMIUM_PATH` points at an existing Chromium instead; `TEEF_BROWSER=off` turns the feature off.
+- **Sessions:** one per pod (keyed by the pod's node id), each with a throwaway profile under `~/.teef/browser/profiles/<podId>` that is deleted on close. A session starts on the agent's first browser action, survives steering relaunches of the CLI, restarts after a crash on the next action, and closes when the job ends or after 10 minutes without use (never while the Operator is involved).
+- **Agent tools:** teefd serves an MCP server on `127.0.0.1` and passes each Claude Code job `--mcp-config` with a per-job bearer token, which only reaches that pod's browser. Tools (`mcp__teef-browser__*`): `navigate` (http/https only), `click`, `type`, `read` (text or HTML), `screenshot`, `eval`, `status`, and `request_help {reason, kind}`, which blocks until the Operator hands back (up to 30 minutes), then returns the current page. Other agent tools fail while the Operator has been asked or is in control. Other CLIs run without the browser.
+- **States:** `starting` → `agent` → `awaiting_operator` (agent asked) → `operator` (Operator in control) → `agent`; also `error` (e.g. Chromium could not start) and `closed`.
+
+### Hub endpoints
+All return the web session shape below; errors are `{ "error": "..." }`.
+- `GET /api/workspaces/{id}/browser` — `{ "sessions": BrowserSession[] }` for the workspace's open sessions.
+- `POST /api/workspaces/{id}/browser/{podId}/takeover` — Operator takes control (from `agent_active` or `awaiting_operator`).
+- `POST /api/workspaces/{id}/browser/{podId}/handback` — Returns control to the agent and releases its pending `request_help`.
+- `POST /api/workspaces/{id}/browser/{podId}/input` — One input event while `operator_active` (`204`): `{ "kind": "mouse", "action": "move"|"down"|"up", "x", "y", "button"? }`, `{ "kind": "scroll", "x", "y", "deltaX", "deltaY" }` or `{ "kind": "key", "action": "down"|"up", "key", "code", "text"?, "shift"?, "ctrl"?, "alt"?, "meta"? }`. Coordinates are viewport pixels.
+- Status codes: `404` no session for the pod in that workspace, `503` the device is offline, `409` the device refused (e.g. input while the agent is in control).
+
+### Shapes & WebSocket events
+- `BrowserSession`: `{ podId, state: "starting"|"agent_active"|"awaiting_operator"|"operator_active"|"closed"|"error", url, title?, reason?, error?, viewportWidth, viewportHeight, updatedAt? }`.
+- `BROWSER_SESSION` — payload `BrowserSession`, sent to the workspace room on every state or page change.
+- `BROWSER_FRAME` — payload `{ podId, data (base64 JPEG), mime, width, height }`, the live view (at most ~10 frames/s, only when the page repaints).
+- While a session is `awaiting_operator`, its pod's `waitingOn` reads `Browser needs you: <reason>`, and the health check does not mark the quiet pod as stuck.
+
+### Device protocol
+teefd → hub: `BROWSER_STATE` (`protocol.BrowserStatus`) and `BROWSER_FRAME`. Hub → teefd: `BROWSER_CONTROL` `{action: "status"|"takeover"|"handback"}` (answered by `BROWSER_CONTROL_RES`) and `BROWSER_INPUT` (CDP-style `protocol.BrowserInput`). The hub translates between these and the web shapes, and only accepts sessions for pods on the workspace's board.
+
+### Tests
+Unit tests run by default. Opt-in tests drive real software: `TEEF_BROWSER_E2E=1` runs the driver against a downloaded Chromium (`TEEF_BROWSER_CACHE` sets the cache dir), and adding `TEEF_BROWSER_CLAUDE_E2E=1` runs a real Claude Code session against the tools and the full hub → teefd → Chromium flow (`TestBrowserFullStack`).

@@ -152,8 +152,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           role="alert"
           className="px-2.5 py-1.5 rounded-lg bg-[#FFFBEB] dark:bg-[#261E11] border border-[#D97706]/40 text-[11px] text-[#B45309] dark:text-[#FCD34D]"
         >
-          <span className="font-semibold">Auth wall: </span>
-          {session.reason || 'The agent needs you to sign in or verify.'}
+          <span className="font-semibold">Needs you: </span>
+          {session.reason || 'The agent asked you to take over this page.'}
         </div>
       )}
 
