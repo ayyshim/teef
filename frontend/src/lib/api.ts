@@ -168,6 +168,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function browserAction(id: string, agentId: string, action: 'takeover' | 'handback' | 'decline', body: object = {}) {
+  return request<{ board: Board }>(
+    `/api/workspaces/${encodeURIComponent(id)}/tasks/${encodeURIComponent(agentId)}/browser/${action}`,
+    { method: 'POST', body: JSON.stringify(body) }
+  );
+}
+
 export const hubApi = {
   // Initial Hub Setup & Settings
   setupStatus: () =>
@@ -354,6 +361,13 @@ export const hubApi = {
     ),
   reopenArchive: (id: string, archiveId: string) =>
     request<Board>(`/api/workspaces/${id}/archives/${archiveId}/reopen`, { method: 'POST' }),
+
+  // Browser handoff: the Operator takes over a pod's browser, hands it back (optional note), or declines.
+  browserTakeover: (id: string, agentId: string) => browserAction(id, agentId, 'takeover'),
+  browserHandBack: (id: string, agentId: string, note?: string) =>
+    browserAction(id, agentId, 'handback', { note }),
+  browserDecline: (id: string, agentId: string, note?: string) =>
+    browserAction(id, agentId, 'decline', { note }),
 
   // Inbox & Diffs
   resolveInbox: (
