@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBoardStore } from './store/useBoardStore';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
-import { isOperatorEditableType } from './lib/imageNode';
+import { ImagePickerModal } from './components/ImagePickerModal';
+import { IMAGE_DEFAULT_SIZE, isOperatorEditableType } from './lib/imageNode';
 import { CanvasViewport } from './components/CanvasViewport';
 import { DrawerTab, WorkspaceDrawer } from './components/WorkspaceDrawer';
 import { MinimapControls } from './components/MinimapControls';
@@ -38,6 +39,7 @@ export default function App() {
   const [securityOpen, setSecurityOpen] = useState(false);
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 1080, height: 800 });
+  const [imagePickerOpen, setImagePickerOpen] = useState(false);
   const focusTimerRef = useRef<number | null>(null);
 
   // Reset all workspace-scoped UI selections, modals, and drafts when switching workspaces
@@ -384,7 +386,9 @@ export default function App() {
           activeTool={activeTool}
           canUndo={store.canUndo}
           canRedo={store.canRedo}
+          addImageEnabled={store.hubConnected}
           onSelectTool={setActiveTool}
+          onAddImage={() => setImagePickerOpen(true)}
           onOpenOrchestrator={() => openOrchestratorChat()}
           onUndo={store.undo}
           onRedo={store.redo}
@@ -534,6 +538,18 @@ export default function App() {
           setDrawerOpen(true);
           setDrawerTab('orchestrator');
           store.sendOrchestratorMessage(msg, focusNode);
+        }}
+      />
+
+      <ImagePickerModal
+        open={imagePickerOpen}
+        devices={store.devices}
+        onClose={() => setImagePickerOpen(false)}
+        onPick={(deviceId, filePath) => {
+          const vp = activeBoard.viewport;
+          const x = Math.round((canvasSize.width / 2 - vp.x) / vp.zoom - IMAGE_DEFAULT_SIZE.width / 2);
+          const y = Math.round((canvasSize.height / 2 - vp.y) / vp.zoom - IMAGE_DEFAULT_SIZE.height / 2);
+          store.addImageNode(deviceId, filePath, x, y);
         }}
       />
 
