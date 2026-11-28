@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -129,5 +132,35 @@ func TestMCPAttachKeepsTokenAcrossRelaunch(t *testing.T) {
 	c, _ := s.Attach("job-2", "ws-1", "pod-2")
 	if c == a {
 		t.Fatal("two jobs share a token")
+	}
+}
+
+func TestMCPScreenshotToFileAndViewport(t *testing.T) {
+	_, url, token := attachTest(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shots", "01-login.png")
+
+	_, res := mcpCall(t, url, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"screenshot","arguments":{"path":`+strconv.Quote(path)+`,"full_page":true}}}`)
+	r := res["result"].(map[string]any)
+	content := r["content"].([]any)
+	text := content[0].(map[string]any)["text"].(string)
+	if r["isError"] != false || len(content) != 1 || !strings.Contains(text, "Saved screenshot (2x1) to "+path) {
+		t.Fatalf("screenshot to file = %v", r)
+	}
+	if raw, err := os.ReadFile(path); err != nil || !bytes.HasPrefix(raw, []byte("\x89PNG")) {
+		t.Fatalf("saved file: %d bytes, %v", len(raw), err)
+	}
+	_, rel := mcpCall(t, url, token, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"screenshot","arguments":{"path":"shots/x.png"}}}`)
+	if rel["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("relative path accepted: %v", rel)
+	}
+
+	_, vp := mcpCall(t, url, token, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"viewport","arguments":{"width":1440,"height":900}}}`)
+	if r := vp["result"].(map[string]any); r["isError"] != false {
+		t.Fatalf("viewport = %v", r)
+	}
+	_, bad := mcpCall(t, url, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"viewport","arguments":{"width":10,"height":900}}}`)
+	if bad["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("tiny viewport accepted: %v", bad)
 	}
 }
