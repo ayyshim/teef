@@ -23,8 +23,8 @@ const (
 	EventGoalDisbanded   = "GOAL_DISBANDED"
 	EventHeatmapTick     = "HEATMAP_TICK"
 	EventAttachmentAdded = "ATTACHMENT_ADDED"
-	EventBrowserState    = "BROWSER_STATE"
-	EventBrowserFrame    = "BROWSER_FRAME"
+	EventBrowserSession  = "BROWSER_SESSION" // hub -> web: a pod's browser session changed
+	EventBrowserFrame    = "BROWSER_FRAME"   // hub -> web: live view frame
 )
 
 // Device Daemon WebSocket frame types.
@@ -247,10 +247,12 @@ type OrchestratorAskResPayload struct {
 
 // Browser session states (see browser.State).
 const (
+	BrowserStateStarting         = "starting"
 	BrowserStateAgent            = "agent"
 	BrowserStateAwaitingOperator = "awaiting_operator"
 	BrowserStateOperator         = "operator"
 	BrowserStateClosed           = "closed"
+	BrowserStateError            = "error"
 )
 
 // BrowserStatus describes one managed-browser session (one per pod).
@@ -260,6 +262,7 @@ type BrowserStatus struct {
 	NodeID      string    `json:"nodeId"`
 	State       string    `json:"state"`
 	Reason      string    `json:"reason,omitempty"` // why the agent asked for help
+	Error       string    `json:"error,omitempty"`  // set in the error state
 	URL         string    `json:"url,omitempty"`
 	Title       string    `json:"title,omitempty"`
 	Watching    bool      `json:"watching"`
@@ -298,5 +301,6 @@ type BrowserInput struct {
 	Key        string  `json:"key,omitempty"`
 	Code       string  `json:"code,omitempty"`
 	Text       string  `json:"text,omitempty"`
+	KeyCode    int     `json:"keyCode,omitempty"`   // Windows virtual key code, needed for keys like Backspace
 	Modifiers  int     `json:"modifiers,omitempty"` // bitmask: 1 alt, 2 ctrl, 4 meta, 8 shift
 }
