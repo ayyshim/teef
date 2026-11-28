@@ -133,3 +133,18 @@ func TestEnsureHonorsPathOverride(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }
+
+// TestEnsureRealDownload fetches the pinned build from Google. Opt-in only.
+func TestEnsureRealDownload(t *testing.T) {
+	if os.Getenv("TEEF_BROWSER_E2E") == "" {
+		t.Skip("set TEEF_BROWSER_E2E=1 to download the real Chromium build")
+	}
+	m := NewManager(t.TempDir())
+	path, err := m.Ensure(context.Background())
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode()&0o111 == 0 {
+		t.Fatalf("binary not executable: %v", err)
+	}
+}
