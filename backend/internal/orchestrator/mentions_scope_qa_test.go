@@ -112,9 +112,8 @@ func TestQAForeignStampedAttachmentSkipped(t *testing.T) {
 	}
 }
 
-// Product bug: the attachment canvas-node fallback in resolveEntityMention
-// (mentions.go, `case "a"` node loop) skips attachmentInWorkspace, so a foreign
-// attachment that has a canvas node on this board still resolves by its short ID.
+// The attachment canvas-node fallback in resolveEntityMention must not resolve
+// a foreign-stamped attachment through its canvas node on this board.
 func TestQAForeignAttachmentNodeFallbackSkipped(t *testing.T) {
 	board := domain.Board{
 		ID:          "ws-a",
@@ -125,6 +124,6 @@ func TestQAForeignAttachmentNodeFallbackSkipped(t *testing.T) {
 	}
 	ms := ExtractEntityMentions("@a:af01", board)
 	if ms[0].Found {
-		t.Skipf("KNOWN BUG: foreign attachment resolves via canvas node fallback: %q", ms[0].Content)
+		t.Fatalf("foreign attachment resolved via canvas node fallback: %q", ms[0].Content)
 	}
 }

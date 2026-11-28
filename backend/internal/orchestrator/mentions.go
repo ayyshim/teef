@@ -283,13 +283,18 @@ func resolveEntityMention(prefix, qid string, board domain.Board) EntityMention 
 
 	case "a":
 		em.Kind = "attachment"
+		foreign := make(map[string]bool)
 		for _, a := range board.Attachments {
-			if attachmentInWorkspace(a, board) && matchEntityID(qid, a.ShortID, a.ID, "a") {
+			if !attachmentInWorkspace(a, board) {
+				foreign[a.ID] = true
+				continue
+			}
+			if matchEntityID(qid, a.ShortID, a.ID, "a") {
 				return populateAttachmentMention(em, a, board.Nodes)
 			}
 		}
 		for _, n := range board.Nodes {
-			if n.Type == "attachment" && matchEntityID(qid, n.ShortID, n.ID, "a") {
+			if n.Type == "attachment" && !foreign[n.AttachmentID] && matchEntityID(qid, n.ShortID, n.ID, "a") {
 				em.Found = true
 				em.NodeID = n.ID
 				em.ShortID = n.ShortID
