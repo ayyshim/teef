@@ -928,6 +928,8 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
+		// Custom skills and personas get fresh IDs, so every reference to them is remapped below.
+		skillIDs := make(map[string]string, len(body.Skills))
 		for _, sk := range body.Skills {
 			if sk.IsPreset && sk.WorkspaceID == "" {
 				continue
@@ -937,8 +939,12 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 			cp.ShortID = ""
 			cp.WorkspaceID = imported.ID
 			cp.IsPreset = false
+			if sk.ID != "" {
+				skillIDs[sk.ID] = cp.ID
+			}
 			snap.Skills = append(snap.Skills, cp)
 		}
+		personaIDs := make(map[string]string, len(body.Personas))
 		for _, p := range body.Personas {
 			if p.IsPreset && p.WorkspaceID == "" {
 				continue
@@ -948,6 +954,10 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 			cp.ShortID = ""
 			cp.WorkspaceID = imported.ID
 			cp.IsPreset = false
+			remapIDs(cp.RecommendedSkillIDs, skillIDs)
+			if p.ID != "" {
+				personaIDs[p.ID] = cp.ID
+			}
 			snap.Personas = append(snap.Personas, cp)
 		}
 		idMap := make(map[string]string, len(body.Teams))
@@ -960,7 +970,23 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 			if oldID != "" {
 				idMap[oldID] = cp.ID
 			}
+			for i := range cp.Members {
+				cp.Members[i].PersonaID = remapID(cp.Members[i].PersonaID, personaIDs)
+				remapIDs(cp.Members[i].SkillIDs, skillIDs)
+			}
 			snap.Teams = append(snap.Teams, cp)
+		}
+		remapPod := func(n *domain.CanvasNode) {
+			n.PersonaID = remapID(n.PersonaID, personaIDs)
+			remapIDs(n.EquippedSkillIDs, skillIDs)
+		}
+		for i := range imported.Nodes {
+			remapPod(&imported.Nodes[i])
+		}
+		for i := range imported.ArchivedGoals {
+			for j := range imported.ArchivedGoals[i].Tasks {
+				remapPod(&imported.ArchivedGoals[i].Tasks[j])
+			}
 		}
 		if imported.ActiveTeamID != "" {
 			if mapped, ok := idMap[imported.ActiveTeamID]; ok {
@@ -976,6 +1002,20 @@ func (s *Server) handleImportWorkspace(w http.ResponseWriter, r *http.Request) {
 	s.broadcastAllScoped(protocol.EventSnapshot)
 	scopedSnap, _ := s.store.SnapshotForWorkspace(imported.ID)
 	writeJSON(w, http.StatusCreated, map[string]any{"board": imported, "snapshot": scopedSnap})
+}
+
+// remapID returns the new ID for a remapped id, or id unchanged.
+func remapID(id string, m map[string]string) string {
+	if v, ok := m[id]; ok {
+		return v
+	}
+	return id
+}
+
+func remapIDs(ids []string, m map[string]string) {
+	for i, id := range ids {
+		ids[i] = remapID(id, m)
+	}
 }
 
 // --- Orchestrator & Goal Lifecycle ---
