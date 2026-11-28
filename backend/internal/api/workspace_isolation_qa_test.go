@@ -276,3 +276,33 @@ func TestQAWorkspaceIsolationUnknownWorkspaceSocket(t *testing.T) {
 		t.Fatalf("ws for unknown workspace: want 404, got %d", rr.Code)
 	}
 }
+
+func TestQAOrchestratorMessageScopesMentionsAndRefs(t *testing.T) {
+	f := newIsoFixture(t)
+	base := "/api/workspaces/" + f.wsA + "/orchestrator/messages"
+
+	// Explicit goal / attachment refs from B are rejected before any mutation.
+	for _, body := range []map[string]any{
+		{"text": "hi", "goalId": "b-goal"},
+		{"text": "hi", "goalId": f.bShort["goal"]},
+		{"text": "hi", "attachmentIds": []string{"b-att"}},
+		{"text": "hi", "attachmentIds": []string{f.bShort["att"]}},
+	} {
+		if rr := doReq(f.h, http.MethodPost, base, body); rr.Code != http.StatusNotFound {
+			t.Errorf("POST %v: want 404, got %d %s", body, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Inline mentions of B's short IDs never pull B content into A's chat.
+	text := "What about @t:" + f.bShort["agent"] + " @n:" + f.bShort["sticky"] + " @o:" + f.bShort["diff"] +
+		" @a:" + f.bShort["att"] + " @i:" + f.bShort["inbox"] + " @g:" + f.bShort["goal"] + "?"
+	rr := doReq(f.h, http.MethodPost, base, map[string]any{"text": text})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("orchestrator message: %d %s", rr.Code, rr.Body.String())
+	}
+	a, _ := f.st.GetBoard(f.wsA)
+	raw, _ := json.Marshal(a)
+	if strings.Contains(string(raw), "SECRET-B") {
+		t.Fatalf("workspace A board now contains B content after mentioning B short IDs")
+	}
+}
