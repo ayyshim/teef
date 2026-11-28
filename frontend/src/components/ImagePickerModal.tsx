@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ImagePlus, Loader2, Search, X } from 'lucide-react';
+import { FilePlus, Loader2, Search, X } from 'lucide-react';
 import { ClientDevice } from '../types/board';
 import { DeviceFileEntry, hubApi } from '../lib/api';
-import { imageBaseName, isImagePath } from '../lib/imageNode';
+import { imageBaseName } from '../lib/imageNode';
 
 interface ImagePickerModalProps {
   open: boolean;
@@ -78,7 +78,7 @@ export const ImagePickerModal: React.FC<ImagePickerModalProps> = ({
         .listDeviceFiles(deviceId, query.trim(), 200)
         .then((res) => {
           if (seq !== seqRef.current) return;
-          setFiles((res.entries ?? []).filter((f) => !f.isDir && isImagePath(f.path)));
+          setFiles((res.entries ?? []).filter((f) => !f.isDir));
           setError(res.error ?? '');
           setLoading(false);
         })
@@ -95,7 +95,7 @@ export const ImagePickerModal: React.FC<ImagePickerModalProps> = ({
   if (!open) return null;
 
   const typed = query.trim();
-  const manualPath = looksAbsolute(typed) && isImagePath(typed) ? typed : '';
+  const manualPath = looksAbsolute(typed) ? typed : '';
   const pick = (path: string) => {
     if (!deviceId) return;
     onPick(deviceId, path);
@@ -110,16 +110,16 @@ export const ImagePickerModal: React.FC<ImagePickerModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Add image"
+        aria-label="Add file"
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
         className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#141821] border border-[#E5E2D9] dark:border-[#283040] shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-3.5 border-b border-[#ECEAE3] dark:border-[#232A38] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <ImagePlus className="w-4 h-4 text-[#E05A47]" />
+            <FilePlus className="w-4 h-4 text-[#E05A47]" />
             <h2 className="font-display text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9]">
-              Add image
+              Add file
             </h2>
           </div>
           <button
@@ -155,7 +155,7 @@ export const ImagePickerModal: React.FC<ImagePickerModalProps> = ({
 
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-[#5B6270] dark:text-[#94A0B8]">
-                Image in a shared folder
+                File in a shared folder
               </span>
               <div className="relative">
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8A91A0]" />
@@ -176,7 +176,7 @@ export const ImagePickerModal: React.FC<ImagePickerModalProps> = ({
             </label>
 
             <ul
-              aria-label="Matching images"
+              aria-label="Matching files"
               aria-busy={loading}
               className="max-h-64 overflow-y-auto rounded-lg border border-[#ECEAE3] dark:border-[#232A38] divide-y divide-[#ECEAE3] dark:divide-[#232A38]"
             >
@@ -222,9 +222,9 @@ export const ImagePickerModal: React.FC<ImagePickerModalProps> = ({
                       {error}
                     </span>
                   ) : typed ? (
-                    'No matching images (PNG, JPEG, GIF, WebP)'
+                    'No matching files'
                   ) : (
-                    'No images found. Type to search.'
+                    'No files found. Type to search.'
                   )}
                 </li>
               )}
