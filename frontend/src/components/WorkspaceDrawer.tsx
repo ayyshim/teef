@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   BookOpen,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -19,13 +20,16 @@ import {
   Hourglass,
   Inbox,
   Laptop,
+  Layers,
   Loader2,
   MessageSquareText,
+  Paperclip,
   Reply,
   Search,
   Send,
   ShieldAlert,
   Sparkles,
+  StickyNote,
   Terminal,
   UserPlus,
   X,
@@ -33,9 +37,17 @@ import {
 import { computeContextAwareSuggestions } from '../engine/simulator';
 import { DeviceFileEntry, hubApi } from '../lib/api';
 import {
+  buildMentionSuggestions,
+  getDeviceHandle,
+  matchDeviceByHandle,
+  MentionSuggestionItem,
+  parseActiveChatMention,
+} from '../lib/mentions';
+import {
   formatMentionTag,
   getAttachmentMentionTag,
   getShortId,
+  MentionPrefix,
 } from '../lib/shortId';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ShortIdBadge } from './ShortIdBadge';
@@ -99,10 +111,6 @@ interface WorkspaceDrawerProps {
 
 type ChatFilterMode = 'all' | 'threads' | 'standalone';
 
-type ActiveMention =
-  | { stage: 'device'; start: number; end: number; query: string }
-  | { stage: 'path'; start: number; end: number; deviceHandle: string; pathQuery: string };
-
 interface DismissedSuggestionsState {
   hidden: boolean;
   agentIds: string[];
@@ -115,44 +123,19 @@ const EMPTY_DISMISSED: DismissedSuggestionsState = {
   actionIds: [],
 };
 
-function getDeviceHandle(dev: ClientDevice): string {
-  if (dev.name && !/\s/.test(dev.name)) return dev.name;
-  if (dev.hostname && !/\s/.test(dev.hostname)) return dev.hostname;
-  return (dev.name || dev.id).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-|-$/g, '') || dev.id;
-}
-
-function matchDeviceByHandle(handle: string, devices: ClientDevice[]): ClientDevice | undefined {
-  const h = handle.trim().toLowerCase();
-  if (!h) return undefined;
-  return devices.find(
-    (d) =>
-      getDeviceHandle(d).toLowerCase() === h ||
-      d.name.toLowerCase() === h ||
-      d.hostname.toLowerCase() === h ||
-      d.id.toLowerCase() === h
-  );
-}
-
-function parseActiveMention(text: string, cursor: number): ActiveMention | null {
-  const safeCursor = Math.max(0, Math.min(cursor, text.length));
-  let start = safeCursor;
-  while (start > 0 && !/\s/.test(text[start - 1])) {
-    start--;
+function renderMentionKindIcon(prefix: MentionPrefix) {
+  switch (prefix) {
+    case 'g':
+      return <Layers className="w-3.5 h-3.5 text-[#E05A47] shrink-0" />;
+    case 't':
+      return <Bot className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />;
+    case 'n':
+      return <StickyNote className="w-3.5 h-3.5 text-[#D97706] dark:text-[#FBBF24] shrink-0" />;
+    case 'o':
+      return <FileCode2 className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" />;
+    case 'a':
+      return <Paperclip className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#A78BFA] shrink-0" />;
   }
-  const token = text.slice(start, safeCursor);
-  if (!token.startsWith('@')) return null;
-  const body = token.slice(1);
-  const gtIdx = body.indexOf('>');
-  if (gtIdx === -1) {
-    return { stage: 'device', start, end: safeCursor, query: body };
-  }
-  return {
-    stage: 'path',
-    start,
-    end: safeCursor,
-    deviceHandle: body.slice(0, gtIdx),
-    pathQuery: body.slice(gtIdx + 1),
-  };
 }
 
 function loadDismissedSuggestions(boardId: string): DismissedSuggestionsState {
@@ -243,6 +226,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const [quickMemory, setQuickMemory] = useState('');
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
+  const mentionListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setDismissedSuggestions(loadDismissedSuggestions(board.id));
@@ -346,7 +330,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   }, [open, activeTab, board.id, replyingToId]);
 
   const activeMention = useMemo(() => {
-    const parsed = parseActiveMention(chatInput, chatCursor);
+    const parsed = parseActiveChatMention(chatInput, chatCursor);
     if (!parsed) return null;
     const rawTok = chatInput.slice(parsed.start, parsed.end);
     if (mentionDismissedToken === rawTok) return null;
@@ -358,34 +342,24 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     return matchDeviceByHandle(activeMention.deviceHandle, devices);
   }, [activeMention, devices]);
 
-  const mentionDeviceOptions = useMemo(() => {
-    if (!activeMention || activeMention.stage !== 'device') return [];
-    const q = activeMention.query.trim().toLowerCase();
-    return [...devices]
-      .filter((d) => {
-        if (!q) return true;
-        return (
-          d.name.toLowerCase().includes(q) ||
-          d.hostname.toLowerCase().includes(q) ||
-          getDeviceHandle(d).toLowerCase().includes(q) ||
-          d.os.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const aOn = a.status === 'offline' ? 1 : 0;
-        const bOn = b.status === 'offline' ? 1 : 0;
-        if (aOn !== bOn) return aOn - bOn;
-        return a.name.localeCompare(b.name);
-      });
-  }, [activeMention, devices]);
+  const mentionOptions = useMemo(() => {
+    if (!activeMention || activeMention.stage !== 'mention') return [];
+    return buildMentionSuggestions(activeMention, board, devices);
+  }, [activeMention, board, devices]);
 
   useEffect(() => {
     setMentionIndex(0);
   }, [
     activeMention?.stage,
-    activeMention?.stage === 'device' ? activeMention.query : activeMention?.deviceHandle,
+    activeMention?.stage === 'mention' ? activeMention.query : activeMention?.deviceHandle,
     activeMention?.stage === 'path' ? activeMention.pathQuery : '',
   ]);
+
+  useEffect(() => {
+    if (!activeMention) return;
+    const activeEl = mentionListRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [mentionIndex, activeMention?.stage]);
 
   useEffect(() => {
     if (!activeMention || activeMention.stage !== 'path' || !matchedMentionDevice) {
@@ -514,8 +488,12 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     });
   };
 
-  const handleSelectMentionDevice = (dev: ClientDevice) => {
-    replaceActiveMention(`@${getDeviceHandle(dev)}>`);
+  const handleSelectMentionSuggestion = (item: MentionSuggestionItem) => {
+    if (item.kind === 'entity') {
+      replaceActiveMention(`${item.entity.tag} `);
+    } else {
+      replaceActiveMention(`@${item.handle}>`);
+    }
   };
 
   const handleSelectMentionEntry = (entry: DeviceFileEntry, forceFinish = false) => {
@@ -1373,34 +1351,76 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           </div>
           )}
 
-          {/* Orchestrator Chat Composer with @device>/path Autocomplete */}
+          {/* Orchestrator Chat Composer with @entity & @device>/path Autocomplete */}
           <form onSubmit={handleChatSubmit} className="relative p-3 bg-white dark:bg-[#141821] space-y-1.5">
             {activeMention && (
-              <div className="absolute left-3 right-3 bottom-full mb-1.5 z-40 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] shadow-xl overflow-hidden">
-                {activeMention.stage === 'device' ? (
+              <div
+                role="listbox"
+                aria-label="Mention workspace entity or device"
+                className="absolute left-3 right-3 bottom-full mb-1.5 z-40 rounded-xl bg-white dark:bg-[#171B24] border border-[#E5E2D9] dark:border-[#283040] shadow-xl overflow-hidden"
+              >
+                {activeMention.stage === 'mention' ? (
                   <>
-                    <div className="px-3 py-1.5 border-b border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F6] dark:bg-[#11151E] flex items-center justify-between text-[10.5px] text-[#5B6270] dark:text-[#94A0B8]">
-                      <span>Mention device → <code className="font-mono">@device&gt;/path</code></span>
-                      <span className="font-mono text-[10px] opacity-75">↑↓ · Enter</span>
+                    <div className="px-3 py-1.5 border-b border-[#ECEAE3] dark:border-[#232A38] bg-[#FAF9F6] dark:bg-[#11151E] flex items-center justify-between gap-2 text-[10.5px] text-[#5B6270] dark:text-[#94A0B8]">
+                      <span className="truncate">
+                        Mention <code className="font-mono">@g:</code> <code className="font-mono">@t:</code> <code className="font-mono">@n:</code> <code className="font-mono">@o:</code> <code className="font-mono">@a:</code> or <code className="font-mono">@device&gt;</code>
+                      </span>
+                      <span className="font-mono text-[10px] opacity-75 shrink-0">↑↓ · Enter</span>
                     </div>
-                    {mentionDeviceOptions.length === 0 ? (
+                    {mentionOptions.length === 0 ? (
                       <div className="px-3 py-3 text-xs text-[#8D93A0]">
-                        {devices.length === 0
-                          ? 'No paired devices yet. Pair one in Studio → Devices.'
-                          : `No devices match "@${activeMention.query}".`}
+                        No items in this workspace match &ldquo;@{activeMention.query}&rdquo;.
                       </div>
                     ) : (
-                      <div className="max-h-48 overflow-y-auto py-1">
-                        {mentionDeviceOptions.map((dev, idx) => {
+                      <div ref={mentionListRef} className="max-h-56 overflow-y-auto py-1">
+                        {mentionOptions.map((item, idx) => {
                           const selected = idx === mentionIndex;
+                          if (item.kind === 'entity') {
+                            const { entity } = item;
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleSelectMentionSuggestion(item);
+                                }}
+                                onMouseEnter={() => setMentionIndex(idx)}
+                                className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                                  selected
+                                    ? 'bg-[#E05A47]/12 text-[#14171F] dark:text-[#F1F4F9]'
+                                    : 'text-[#2D3340] dark:text-[#CBD5E1] hover:bg-[#F7F6F3] dark:hover:bg-[#1E2430]'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  {renderMentionKindIcon(entity.prefix)}
+                                  <span className="px-1.5 py-0.5 rounded bg-[#F2F0EB] dark:bg-[#232A38] font-mono text-[10.5px] font-medium text-[#14171F] dark:text-[#F1F4F9] shrink-0">
+                                    {entity.tag}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-medium truncate">{entity.title}</div>
+                                    <div className="text-[10px] text-[#8D93A0] truncate">
+                                      {entity.subtitle}
+                                    </div>
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          }
+
+                          const { device: dev, handle } = item;
                           const isOnline = dev.status !== 'offline';
                           return (
                             <button
-                              key={dev.id}
+                              key={item.key}
                               type="button"
+                              role="option"
+                              aria-selected={selected}
                               onMouseDown={(e) => {
                                 e.preventDefault();
-                                handleSelectMentionDevice(dev);
+                                handleSelectMentionSuggestion(item);
                               }}
                               onMouseEnter={() => setMentionIndex(idx)}
                               className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer ${
@@ -1412,7 +1432,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                               <div className="flex items-center gap-2 min-w-0">
                                 <Laptop className="w-3.5 h-3.5 text-[#E05A47] shrink-0" />
                                 <span className="font-mono font-medium truncate">
-                                  @{getDeviceHandle(dev)}&gt;
+                                  @{handle}&gt;
                                 </span>
                                 <span className="text-[10.5px] text-[#8D93A0] truncate">
                                   {dev.os} · {dev.directories.length} folder{dev.directories.length === 1 ? '' : 's'}
@@ -1562,8 +1582,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                 onKeyDown={(e) => {
                   if (activeMention) {
                     const count =
-                      activeMention.stage === 'device'
-                        ? mentionDeviceOptions.length
+                      activeMention.stage === 'mention'
+                        ? mentionOptions.length
                         : mentionFiles.length;
                     if (e.key === 'Escape') {
                       e.preventDefault();
@@ -1579,9 +1599,9 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                     }
                     if (count > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
                       e.preventDefault();
-                      if (activeMention.stage === 'device') {
-                        const dev = mentionDeviceOptions[mentionIndex] ?? mentionDeviceOptions[0];
-                        if (dev) handleSelectMentionDevice(dev);
+                      if (activeMention.stage === 'mention') {
+                        const item = mentionOptions[mentionIndex] ?? mentionOptions[0];
+                        if (item) handleSelectMentionSuggestion(item);
                       } else {
                         const entry = mentionFiles[mentionIndex] ?? mentionFiles[0];
                         if (entry) handleSelectMentionEntry(entry, false);
@@ -1594,7 +1614,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                     handleChatSubmit();
                   }
                 }}
-                placeholder="Type @device>/path to mention files, ask a question, or steer pods..."
+                placeholder="Type @ to mention @g:/@t:/@n:/@o:/@a: or @device>/path, ask a question, or steer pods..."
                 className="flex-1 resize-none bg-transparent text-xs leading-relaxed text-[#14171F] dark:text-[#F1F4F9] outline-none placeholder:text-[#8D93A0]"
               />
               <button
@@ -1608,7 +1628,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             </div>
             <div className="flex items-center justify-between gap-2 text-[11px] text-[#8D93A0] dark:text-[#636F85]">
               <span className="truncate">
-                Use <code className="font-mono">@device&gt;/path</code> to reference shared files · Questions reply threaded.
+                Type <code className="font-mono">@</code> to reference workspace items or <code className="font-mono">@device&gt;/path</code>.
               </span>
               {hasAnyRawSuggestions && !showSuggestionsBar && hasDismissedAny && (
                 <button
