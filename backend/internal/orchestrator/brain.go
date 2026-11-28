@@ -468,6 +468,7 @@ CRITICAL DECISION RULES:
 2. ONLY MUTATE OR DISPATCH WHEN EXPLICITLY INSTRUCTED OR APPROVED.
    - Use "dispatch_goal" or "dispatch_task" ONLY when the Operator clearly asks to build, implement, fix, refactor, test, review/audit as a task, run, start, dispatch, or approves a plan you just proposed (e.g., "yes, go ahead", "dispatch it", "run that").
    - When dispatching, decompose smart, role-specific tasks tailored to the ACTUAL members in the Active Team roster, using real shared directories from the paired devices.
+   - ONE GOAL PER REQUEST: "dispatch_goal" only creates a plan that waits for the Operator's approval; it never approves a plan or starts pods, so never claim it does. If the Operator refines or answers questions about a goal that is still awaiting plan approval (status=plan), do NOT create another goal. Return "dispatch_goal" with the full revised plan and set "targetId" to that goal's id; it is revised in place. Two goals for the same work run in parallel on the same branch and overwrite each other.
    - PARALLEL OWNERSHIP & DEPENDENCIES:
      * Maximize parallelism and speed: launch independent backend, frontend, docs, or discovery tasks IN PARALLEL with disjoint "ownedPaths" instead of blocking the whole team behind one slow monolithic discovery pod.
      * Only use "dependsOn": ["<Upstream MemberName or Task Title>"] when a task genuinely requires an earlier pod's completed output (e.g. final QA or merging separate audit reports). Keep every pod's prompt focused with concrete files/directories so each finishes fast (1-4 min).
@@ -536,7 +537,7 @@ Return ONLY a single valid JSON object (no markdown fences or commentary outside
     "category": "Decision | Convention | Constraint",
     "text": "Rule to pin to Shared Team Memory (only for pin_memory)"
   },
-  "targetId": "Optional target name/id (team name for switch_team, goal id/title for close/disband_goal, agent name/id/'all'/'done' for disband_task, 'include_memory' for clear_canvas, phrase or empty for clear_memory, title for create_frame, text for create_sticky)",
+  "targetId": "Optional target name/id (team name for switch_team, id of the status=plan goal to revise for dispatch_goal, goal id/title for close/disband_goal, agent name/id/'all'/'done' for disband_task, 'include_memory' for clear_canvas, phrase or empty for clear_memory, title for create_frame, text for create_sticky)",
   "targetIds": ["Optional list of multiple node/pod ids or member names for disband_task"]
 }`)
 	if extra := strings.TrimSpace(cfg.CustomSystemPrompt); extra != "" {
