@@ -405,10 +405,13 @@ type SuggestedAgentProfile struct {
 }
 
 type ContextActionSuggestion struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Prompt string `json:"prompt"`
-	Kind   string `json:"kind"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Prompt     string `json:"prompt"`
+	Kind       string `json:"kind"`                 // approval | decision | followup | inquiry | steer | unblock | close | disband
+	ActionType string `json:"actionType,omitempty"` // chat | approve_plan | approve_close | resolve_gate
+	TargetID   string `json:"targetId,omitempty"`
+	Priority   int    `json:"priority,omitempty"`
 }
 
 type SuggestionsResponse struct {
