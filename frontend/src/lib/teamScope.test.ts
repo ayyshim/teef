@@ -39,4 +39,18 @@ describe('team workspace scoping', () => {
     assert.equal(resolveActiveTeamId(teams, 'ws-1', 'two'), '');
     assert.equal(resolveActiveTeamId([], 'ws-1', ''), '');
   });
+
+  it('treats a null allowed list from JSON as all workspaces', () => {
+    assert.equal(isTeamAllowed({ allowedWorkspaceIds: null as unknown as string[] }, 'ws-1'), true);
+  });
+
+  it('reflects an edited allowed list immediately', () => {
+    const before = [team('t', ['ws-1']), team('all', [])];
+    assert.deepEqual(teamsForWorkspace(before, 'ws-2').map((t) => t.id), ['all']);
+    const widened = before.map((t) => (t.id === 't' ? { ...t, allowedWorkspaceIds: ['ws-1', 'ws-2'] } : t));
+    assert.deepEqual(teamsForWorkspace(widened, 'ws-2').map((t) => t.id), ['t', 'all']);
+    const narrowed = widened.map((t) => (t.id === 't' ? { ...t, allowedWorkspaceIds: ['ws-2'] } : t));
+    assert.deepEqual(teamsForWorkspace(narrowed, 'ws-1').map((t) => t.id), ['all']);
+    assert.equal(resolveActiveTeamId(narrowed, 'ws-1', 't'), 'all');
+  });
 });
