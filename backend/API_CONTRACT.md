@@ -6,15 +6,18 @@ This document covers the new and updated backend endpoints, models, and WebSocke
 
 ## 1. Workspace-Scoped Teams
 
-Every `AgentTeam` is strictly owned by one workspace (`workspaceId`).
+Every `AgentTeam` carries `allowedWorkspaceIds: string[]`, the workspaces it is available in. An **empty list means a global team**, visible in every workspace. The legacy single-owner `workspaceId` is no longer part of the model: on load, a team with a legacy `workspaceId` and no list is migrated to `allowedWorkspaceIds: [workspaceId]` (teams without one stay global) and the field is dropped. Whenever a workspace is given, only teams allowed in it plus global teams are returned; all teams are never returned.
 
-- `GET /api/workspaces/{id}/teams` — Lists teams owned by workspace `{id}` (`404` if workspace missing).
-- `GET /api/workspaces/{id}/teams/{teamId}` — Returns a single team (`404` if missing or owned by another workspace).
-- `POST /api/workspaces/{id}/teams` — Creates a team scoped to `{id}` (`404` if referencing a foreign team ID).
-- `PUT /api/workspaces/{id}/teams/{teamId}` — Updates a team owned by `{id}` (`404` if foreign).
-- `DELETE /api/workspaces/{id}/teams/{teamId}` — Deletes a team owned by `{id}` (`404` if foreign).
-- `POST /api/workspaces/{id}/active-team` — `{ "teamId": "..." }` (`404` if team is not owned by `{id}`).
-- `GET /api/state?workspaceId={id}` — Returns a snapshot scoped to workspace `{id}` (defaults to the default workspace when omitted; `404` if unknown). `teams` contains only teams owned by `{id}`. `personas` and `skills` contain the global library (entries without a `workspaceId`) plus entries owned by `{id}`. `boards` holds the full board for `{id}` and a summary (no nodes, chat, inbox or attachments) for every other workspace.
+- `GET /api/workspaces/{id}/teams` — Lists teams allowed in `{id}` plus global teams (`404` if workspace missing).
+- `GET /api/workspaces/{id}/teams/{teamId}` — Returns a single team (`404` if missing or not allowed in `{id}`).
+- `POST /api/workspaces/{id}/teams` — Creates a team. `allowedWorkspaceIds` omitted defaults to `[{id}]`; `[]` creates a global team. Every entry must be an existing workspace (`400` `allowed workspace "<id>" not found` otherwise; `404` if `{id}` is missing or the body names an existing team not allowed in `{id}`).
+- `PUT /api/workspaces/{id}/teams/{teamId}` — Updates a team allowed in `{id}` (`404` otherwise). `allowedWorkspaceIds` omitted keeps the stored list; a provided list (including `[]`) replaces it, with the same validation. A board whose active team is no longer allowed in it has its `activeTeamId` cleared.
+- `DELETE /api/workspaces/{id}/teams/{teamId}` — Deletes a team allowed in `{id}` (`404` otherwise). The team is removed for every workspace and cleared as the active team of any board using it.
+- `POST /api/workspaces/{id}/active-team` — `{ "teamId": "..." }` (`404` if the team is not allowed in `{id}`; the board is left unchanged).
+- Legacy unscoped routes (`/api/teams...`) take the workspace from `?workspaceId=` (`400` if unknown) and default to the default workspace on create; a body `workspaceId` is ignored.
+- Deleting a workspace removes it from every team's list. A team that was restricted to only that workspace is deleted instead of becoming global.
+- Creating a workspace with `starterTeamId` still clones that team into the new workspace (`allowedWorkspaceIds: [newId]`). Importing a workspace bundle scopes its teams to the imported workspace.
+- `GET /api/state?workspaceId={id}` — Returns a snapshot scoped to workspace `{id}` (defaults to the default workspace when omitted; `404` if unknown). `teams` contains only teams allowed in `{id}` plus global teams. `personas` and `skills` contain the global library (entries without a `workspaceId`) plus entries owned by `{id}`. `boards` holds the full board for `{id}` and a summary (no nodes, chat, inbox or attachments) for every other workspace.
 - Persona and skill lists (`/api/workspaces/{id}/personas|skills`) follow the same rule: global library plus entries owned by `{id}`.
 - `POST /api/workspaces/{id}/reset-presets` — Clears workspace `{id}` (canvas, chat, inbox, attachments, and personas/skills it owns) while keeping its name, logo and teams. Other workspaces are untouched. The UI's "Reset workspace" uses this route outside sim mode. `POST /api/reset-presets` still resets the whole hub.
 
@@ -94,7 +97,7 @@ Mentions are resolved only against the board of the workspace in the request pat
 - Download (`/content`): always sent with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`; only PDFs, plain text/markdown and png/jpeg/gif/webp render `inline`, everything else (e.g. HTML, SVG) is forced to `attachment`.
 
 ### Team scoping
-`GET /api/state`, `GET /api/workspaces/{id}/teams` and the browser WebSocket (initial snapshot and `SNAPSHOT` broadcasts) contain only teams whose `workspaceId` equals the workspace in the request or room. Teams with no `workspaceId` are never returned. Covered by `team_scope*_test.go` and `workspace_isolation_qa_test.go`.
+`GET /api/state`, `GET /api/workspaces/{id}/teams` and the browser WebSocket (initial snapshot and `SNAPSHOT` broadcasts) contain only teams allowed in the workspace of the request or room (its `allowedWorkspaceIds` contains it) plus global teams (empty `allowedWorkspaceIds`). Covered by `team_allowed_workspaces_test.go`, `team_scope*_test.go` and `workspace_isolation_qa_test.go`.
 
 ---
 
