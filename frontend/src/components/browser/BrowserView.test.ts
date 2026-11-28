@@ -63,4 +63,19 @@ describe('BrowserView states', () => {
   it('falls back to about:blank when there is no URL yet', () => {
     assert.match(render({ url: '' }), /about:blank/);
   });
+
+  it('sizes the surface from the frame, falling back to the session size', () => {
+    const html = (width?: number, height?: number) =>
+      renderToStaticMarkup(
+        React.createElement(BrowserView, {
+          session: base,
+          frame: { podId: 'p1', data: 'AAAA', width, height },
+          onTakeover: () => undefined,
+          onHandBack: () => undefined,
+          onInput: () => undefined,
+        })
+      );
+    assert.match(html(480, 600), /aspect-ratio:480 \/ 600/);
+    assert.match(html(), /aspect-ratio:1280 \/ 800/);
+  });
 });

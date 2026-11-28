@@ -46,7 +46,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const inputRef = useRef(onInput);
   inputRef.current = onInput;
   const operating = status.controller === 'operator';
-  const viewport = { width: session.viewportWidth, height: session.viewportHeight };
+  // The frame carries the size of the image on screen; session size can be stale after a viewport change or popup.
+  const viewport = {
+    width: frame?.width || session.viewportWidth,
+    height: frame?.height || session.viewportHeight,
+  };
 
   // Wheel must be non-passive so page scroll stays with the remote browser.
   useEffect(() => {
