@@ -119,6 +119,8 @@ type AttachmentContext struct {
 }
 
 type DispatchJobPayload struct {
+	// BrowserTools is set on the device when the job's CLI gets the managed browser; never sent.
+	BrowserTools        bool                `json:"-"`
 	JobID               string              `json:"jobId"`
 	WorkspaceID         string              `json:"workspaceId"`
 	NodeID              string              `json:"nodeId"`

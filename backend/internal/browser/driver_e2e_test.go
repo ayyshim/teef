@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -79,9 +80,23 @@ func TestChromeDriverEndToEnd(t *testing.T) {
 	if html, err := d.DOM(ctx, "#out"); err != nil || !bytes.Contains([]byte(html), []byte("hello teef")) {
 		t.Fatalf("dom = %q, %v", html, err)
 	}
-	png, err := d.Screenshot(ctx)
-	if err != nil || !bytes.HasPrefix(png, []byte("\x89PNG")) {
-		t.Fatalf("screenshot: %d bytes, %v", len(png), err)
+	shot, err := d.Screenshot(ctx, false)
+	if err != nil || !bytes.HasPrefix(shot, []byte("\x89PNG")) {
+		t.Fatalf("screenshot: %d bytes, %v", len(shot), err)
+	}
+	if err := d.SetViewport(ctx, 1440, 900); err != nil {
+		t.Fatalf("viewport: %v", err)
+	}
+	shot, err = d.Screenshot(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := png.DecodeConfig(bytes.NewReader(shot)); err != nil || cfg.Width != 1440 || cfg.Height != 900 {
+		t.Fatalf("viewport screenshot = %+v, %v; want 1440x900", cfg, err)
+	}
+	full, err := d.Screenshot(ctx, true)
+	if err != nil || !bytes.HasPrefix(full, []byte("\x89PNG")) {
+		t.Fatalf("full-page screenshot is not a PNG: %d bytes, %v", len(full), err)
 	}
 
 	frames := make(chan protocol.BrowserFramePayload, 16)

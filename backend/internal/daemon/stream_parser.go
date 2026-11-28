@@ -51,6 +51,9 @@ func AssembleSystemPrompt(job protocol.DispatchJobPayload) string {
 	b.WriteString("- If Owned File Scope or Sibling Agents are listed, strictly respect file boundaries and do not edit files owned by sibling agents.\n")
 	b.WriteString("- When planned steps are listed, emit a brief `[STEP N DONE]` marker (1-based) as you complete each milestone.\n")
 	b.WriteString("- End with a crisp Summary covering: what changed, files modified, verification run, and any handoff notes for teammates.\n")
+	if job.BrowserTools {
+		b.WriteString("- Browser: for any web browsing, checking a running web app, or screenshots, use the teef-browser tools (the Operator watches this browser live and can take over). This applies even when the task names Playwright, Puppeteer, Selenium or Chrome: do not install or launch another browser for that work. Save screenshots with the screenshot tool's path, set sizes with its viewport tool, and call request_help when a human is needed. Writing or running the project's own automated test suite is the only exception. If a teef-browser tool truly cannot do a step, say why in your Summary.\n")
+	}
 	return strings.TrimSpace(b.String())
 }
 

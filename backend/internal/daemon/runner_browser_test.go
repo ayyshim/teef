@@ -92,7 +92,18 @@ func TestRunnerAttachesBrowserToolsToClaudeJobs(t *testing.T) {
 	if args[len(args)-1] != "MCP_TOOL_TIMEOUT="+browserToolTimeout {
 		t.Fatalf("MCP_TOOL_TIMEOUT not set: %q", args[len(args)-1])
 	}
+	if !strings.Contains(string(raw), "use the teef-browser tools") || !strings.Contains(string(raw), "even when the task names Playwright") {
+		t.Fatal("Claude Code system prompt lacks the browser-first rule")
+	}
 	if tools.attached[0] != "job-b1|ws-1|pod-b1" || tools.detached[0] != "job-b1" {
 		t.Fatalf("attach=%v detach=%v", tools.attached, tools.detached)
+	}
+}
+
+func TestSystemPromptBrowserRuleOnlyWithTools(t *testing.T) {
+	with := AssembleSystemPrompt(protocol.DispatchJobPayload{AgentName: "Maya", BrowserTools: true})
+	without := AssembleSystemPrompt(protocol.DispatchJobPayload{AgentName: "Maya"})
+	if !strings.Contains(with, "teef-browser") || strings.Contains(without, "teef-browser") {
+		t.Fatalf("browser rule: with=%v without=%v", strings.Contains(with, "teef-browser"), strings.Contains(without, "teef-browser"))
 	}
 }
