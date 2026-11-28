@@ -60,12 +60,12 @@
 .output-markdown li > :is(ul, ol) {
   margin: 0.25em 0 0;
 }
-.output-markdown li:has(> input[type='checkbox']) {
+.output-markdown li:has(> input[type='checkbox'], > p > input[type='checkbox']) {
   list-style: none;
-  margin-left: -1.3em;
 }
+/* The checkbox hangs where the bullet was, so task text lines up with other list items. */
 .output-markdown input[type='checkbox'] {
-  margin-right: 0.45em;
+  margin: 0 0.35em 0 -1.3em;
   vertical-align: -0.1em;
   accent-color: #e05a47;
 }
