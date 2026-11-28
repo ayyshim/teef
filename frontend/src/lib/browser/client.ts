@@ -3,6 +3,7 @@ import type { BrowserInput, BrowserSession } from '../../types/browser';
 // Typed client for the browser takeover API. Endpoints are a stub guess
 // until backend/API_CONTRACT.md documents them.
 export interface BrowserClient {
+  list(): Promise<BrowserSession[]>;
   takeover(podId: string): Promise<BrowserSession>;
   handBack(podId: string): Promise<BrowserSession>;
   sendInput(podId: string, input: BrowserInput): Promise<void>;
@@ -37,6 +38,12 @@ export function createBrowserClient(
   };
 
   return {
+    list: async () => {
+      const res = await fetcher(`/api/workspaces/${encodeURIComponent(workspaceId)}/browser`);
+      if (!res.ok) return [];
+      const data = (await res.json()) as { sessions?: BrowserSession[] };
+      return Array.isArray(data.sessions) ? data.sessions : [];
+    },
     takeover: async (podId) => (await post(`${base(podId)}/takeover`)).json(),
     handBack: async (podId) => (await post(`${base(podId)}/handback`)).json(),
     sendInput: async (podId, input) => {

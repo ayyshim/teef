@@ -148,7 +148,17 @@ body,
   animation: minimapSweep 1.6s ease-in-out infinite;
 }
 
+@keyframes pulseSoft {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(217, 119, 6, 0); }
+}
+
+.animate-pulse-soft {
+  animation: pulseSoft 1.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .animate-pulse-soft,
   .animate-wire-flow,
   .animate-heat-pulse,
   .node-focus-ring,
