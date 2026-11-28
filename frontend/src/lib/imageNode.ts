@@ -83,3 +83,20 @@ export function describeImageFailure(status: number, serverMessage?: string): st
       return status ? `Could not load image (${status})` : 'Could not load image';
   }
 }
+
+const CASCADE_STEP = 32;
+
+// cascadePosition moves a new node's top-left corner down and right until no existing node
+// starts at the same spot, so images added at the viewport centre do not hide each other.
+export function cascadePosition(
+  nodes: ReadonlyArray<{ x: number; y: number }>,
+  x: number,
+  y: number
+): { x: number; y: number } {
+  const taken = (px: number, py: number) => nodes.some((n) => Math.abs(n.x - px) < 4 && Math.abs(n.y - py) < 4);
+  for (let i = 0; i < 50 && taken(x, y); i++) {
+    x += CASCADE_STEP;
+    y += CASCADE_STEP;
+  }
+  return { x, y };
+}

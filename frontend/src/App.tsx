@@ -3,7 +3,7 @@ import { useBoardStore } from './store/useBoardStore';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { ImagePickerModal } from './components/ImagePickerModal';
-import { IMAGE_DEFAULT_SIZE, isOperatorEditableType } from './lib/imageNode';
+import { IMAGE_DEFAULT_SIZE, cascadePosition, isOperatorEditableType } from './lib/imageNode';
 import { CanvasViewport } from './components/CanvasViewport';
 import { DrawerTab, WorkspaceDrawer } from './components/WorkspaceDrawer';
 import { MinimapControls } from './components/MinimapControls';
@@ -547,8 +547,11 @@ export default function App() {
         onClose={() => setImagePickerOpen(false)}
         onPick={(deviceId, filePath) => {
           const vp = activeBoard.viewport;
-          const x = Math.round((canvasSize.width / 2 - vp.x) / vp.zoom - IMAGE_DEFAULT_SIZE.width / 2);
-          const y = Math.round((canvasSize.height / 2 - vp.y) / vp.zoom - IMAGE_DEFAULT_SIZE.height / 2);
+          const { x, y } = cascadePosition(
+            activeBoard.nodes,
+            Math.round((canvasSize.width / 2 - vp.x) / vp.zoom - IMAGE_DEFAULT_SIZE.width / 2),
+            Math.round((canvasSize.height / 2 - vp.y) / vp.zoom - IMAGE_DEFAULT_SIZE.height / 2)
+          );
           store.addImageNode(deviceId, filePath, x, y);
         }}
       />
