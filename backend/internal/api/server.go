@@ -1087,9 +1087,11 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 			if replyTo != "" {
 				opCat = "inquiry"
 			}
+			// File the message under a goal only when the Operator sent it from that goal
+			// (thread or filter), never under whichever goal is first on the board.
 			var ctxGoalID, ctxGoalTitle string
 			for _, n := range b.Nodes {
-				if n.Type == "goal" && (goalID == "" || n.ID == goalID) {
+				if goalID != "" && n.Type == "goal" && n.ID == goalID {
 					ctxGoalID = n.ID
 					ctxGoalTitle = n.Title
 					if opCat != "inquiry" {
@@ -1109,8 +1111,8 @@ func (s *Server) handleOrchestratorMessage(w http.ResponseWriter, r *http.Reques
 				ParentMessageID: replyTo,
 				AttachmentIDs:   attIDs,
 			}
-			// Link (and steer) only for an explicit goal_id. Otherwise ctxGoalID is just the first goal
-			// on the board; the orchestrator links the files when it creates the goal the message asks for.
+			// Link (and steer) only for an explicit goal_id; otherwise the orchestrator links
+			// the files when it creates the goal the message asks for.
 			if len(attIDs) > 0 && goalID != "" {
 				// Only attachments not already linked to a goal are new context for its running pods.
 				fresh := make(map[string]bool, len(attIDs))

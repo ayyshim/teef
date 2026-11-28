@@ -29,18 +29,7 @@ func ApplyAIDecision(
 			activeGoals = append(activeGoals, n)
 		}
 	}
-	var contextGoal *domain.CanvasNode
-	if opts.GoalID != "" {
-		for i := range activeGoals {
-			if activeGoals[i].ID == opts.GoalID {
-				contextGoal = &activeGoals[i]
-				break
-			}
-		}
-	}
-	if contextGoal == nil && len(activeGoals) > 0 {
-		contextGoal = &activeGoals[0]
-	}
+	contextGoal := goalByRef(activeGoals, opts.GoalID)
 
 	action := normalizeAIAction(decision.Action)
 	intentTag := decision.IntentTag
@@ -283,7 +272,10 @@ func ApplyAIDecision(
 		}
 
 	case "close_goal":
-		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
+		goalID := resolveGoalID(activeGoals, decision.TargetID, targetGoal(board, activeGoals, contextGoal, text))
+		if goalID == "" {
+			replyMsg.Text = whichGoalReply(activeGoals, "close")
+		}
 		if goalID != "" {
 			idx := findGoalIndex(&board, goalID)
 			if idx != -1 {
@@ -318,12 +310,13 @@ func ApplyAIDecision(
 		return Result{Board: board}
 
 	case "disband_goal":
-		goalID := resolveGoalID(activeGoals, decision.TargetID, contextGoal)
+		goalID := resolveGoalID(activeGoals, decision.TargetID, targetGoal(board, activeGoals, contextGoal, text))
 		if goalID != "" {
 			nextBoard, gTitle, disbandedPods, _, _ := DisbandGoal(board, goalID)
 			appendPair(&nextBoard, replyMsg)
 			return Result{Board: nextBoard, DisbandPods: disbandedPods, ToastTitle: "Goal disbanded", ToastDetail: gTitle, ToastTone: "warning"}
 		}
+		replyMsg.Text = whichGoalReply(activeGoals, "disband")
 		appendPair(&board, replyMsg)
 		return Result{Board: board}
 
@@ -498,17 +491,34 @@ func pendingPlanGoalIndex(b *domain.Board, refs ...string) int {
 	return -1
 }
 
-func resolveGoalID(goals []domain.CanvasNode, targetID string, contextGoal *domain.CanvasNode) string {
+// resolveGoalID maps the AI's targetId (id, short id, "@g:" ref or title) to a goal.
+// Without a targetId it uses fallback. A targetId that matches no goal, or a title
+// fragment that matches several, resolves to "" rather than to some other goal.
+func resolveGoalID(goals []domain.CanvasNode, targetID string, fallback *domain.CanvasNode) string {
 	want := strings.ToLower(strings.TrimSpace(targetID))
-	if want != "" {
+	if want == "" {
+		if fallback != nil {
+			return fallback.ID
+		}
+		return ""
+	}
+	// The context lists goals as "@g:<short> / <id>"; accept either half.
+	for _, ref := range strings.Split(want, " / ") {
+		ref = strings.TrimPrefix(strings.TrimSpace(ref), "@g:")
 		for _, g := range goals {
-			if strings.ToLower(g.ID) == want || strings.ToLower(g.Title) == want || strings.Contains(strings.ToLower(g.Title), want) {
+			if strings.ToLower(g.ID) == ref || (g.ShortID != "" && strings.ToLower(g.ShortID) == ref) || strings.ToLower(g.Title) == ref {
 				return g.ID
 			}
 		}
 	}
-	if contextGoal != nil {
-		return contextGoal.ID
+	var partial []string
+	for _, g := range goals {
+		if strings.Contains(strings.ToLower(g.Title), want) {
+			partial = append(partial, g.ID)
+		}
+	}
+	if len(partial) == 1 {
+		return partial[0]
 	}
 	return ""
 }

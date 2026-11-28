@@ -1122,18 +1122,7 @@ func processMessageInternal(
 			activeGoals = append(activeGoals, n)
 		}
 	}
-	var contextGoal *domain.CanvasNode
-	if opts.GoalID != "" {
-		for i := range activeGoals {
-			if activeGoals[i].ID == opts.GoalID {
-				contextGoal = &activeGoals[i]
-				break
-			}
-		}
-	}
-	if contextGoal == nil && len(activeGoals) > 0 {
-		contextGoal = &activeGoals[0]
-	}
+	contextGoal := goalByRef(activeGoals, opts.GoalID)
 
 	isThreadedInquiry := opts.ReplyToMessageID != "" || IsNonMutatingInquiry(lower)
 	opCat := "standalone"
@@ -1181,11 +1170,17 @@ func processMessageInternal(
 	}
 
 	// 1. CLOSE & ARCHIVE GOAL (gated on close-review approval unless explicitly approved)
-	if reCloseGoal.MatchString(lower) && contextGoal != nil {
+	if reCloseGoal.MatchString(lower) && len(activeGoals) > 0 {
+		tg := targetGoal(board, activeGoals, contextGoal, text)
+		if tg == nil {
+			board.ChatMessages = append(board.ChatMessages, opMsg, whichGoalMessage(activeGoals, "close"))
+			return Result{Board: board}
+		}
+		tagMessageWithGoal(&opMsg, tg)
 		explicitApprove := strings.Contains(lower, "approve")
-		if !explicitApprove && (contextGoal.CloseReview == nil || contextGoal.CloseReview.Status != "approved") {
-			rev, docNode := BuildCloseReview(&board, contextGoal.ID)
-			actions := []domain.ChatActionRef{{Label: "Goal Card", NodeID: contextGoal.ID}}
+		if !explicitApprove && (tg.CloseReview == nil || tg.CloseReview.Status != "approved") {
+			rev, docNode := BuildCloseReview(&board, tg.ID)
+			actions := []domain.ChatActionRef{{Label: "Goal Card", NodeID: tg.ID}}
 			if docNode != nil {
 				actions = append(actions, domain.ChatActionRef{Label: "Close Summary", NodeID: docNode.ID})
 			}
@@ -1197,34 +1192,34 @@ func processMessageInternal(
 				ID:        uid("chat"),
 				Sender:    "orchestrator",
 				Category:  "goal",
-				GoalID:    contextGoal.ID,
-				GoalTitle: contextGoal.Title,
+				GoalID:    tg.ID,
+				GoalTitle: tg.Title,
 				IntentTag: "Review",
 				Timestamp: "Just now",
-				Text:      fmt.Sprintf("Generated the **What Was Done** close-review summary (%s) for %q. Approve close review before closing & archiving.", filePath, contextGoal.Title),
+				Text:      fmt.Sprintf("Generated the **What Was Done** close-review summary (%s) for %q. Approve close review before closing & archiving.", filePath, tg.Title),
 				Actions:   actions,
 			}
 			board.ChatMessages = append(board.ChatMessages, opMsg, reply)
-			return Result{Board: board, FocusNodeID: contextGoal.ID, ToastTitle: "Close review required", ToastDetail: "Approve summary doc to close", ToastTone: "info"}
+			return Result{Board: board, FocusNodeID: tg.ID, ToastTitle: "Close review required", ToastDetail: "Approve summary doc to close", ToastTone: "info"}
 		}
 		teamName := "Active Team"
 		if activeTeam != nil {
 			teamName = activeTeam.Name
 		}
-		nextBoard, arch, err := ApproveCloseReview(board, contextGoal.ID, teamName)
+		nextBoard, arch, err := ApproveCloseReview(board, tg.ID, teamName)
 		if err == nil {
 			reply := domain.ChatMessage{
 				ID:        uid("chat"),
 				Sender:    "orchestrator",
 				Category:  "goal",
-				GoalID:    contextGoal.ID,
-				GoalTitle: contextGoal.Title,
+				GoalID:    tg.ID,
+				GoalTitle: tg.Title,
 				IntentTag: "Archive",
 				Timestamp: "Just now",
-				Text:      fmt.Sprintf("Approved close review and archived %q. Everything remains browsable in Workspace History.", contextGoal.Title),
+				Text:      fmt.Sprintf("Approved close review and archived %q. Everything remains browsable in Workspace History.", tg.Title),
 			}
 			nextBoard.ChatMessages = append(nextBoard.ChatMessages, opMsg, reply)
-			return Result{Board: nextBoard, ArchivedGoal: arch, ToastTitle: "Goal closed & archived", ToastDetail: contextGoal.Title, ToastTone: "success"}
+			return Result{Board: nextBoard, ArchivedGoal: arch, ToastTitle: "Goal closed & archived", ToastDetail: tg.Title, ToastTone: "success"}
 		}
 	}
 
@@ -1285,13 +1280,19 @@ func processMessageInternal(
 				}
 			}
 		}
-		if contextGoal != nil {
-			nextBoard, gTitle, disbandedPods, remOutputs, remFrames := DisbandGoal(board, contextGoal.ID)
+		if len(activeGoals) > 0 {
+			tg := targetGoal(board, activeGoals, contextGoal, text)
+			if tg == nil {
+				board.ChatMessages = append(board.ChatMessages, opMsg, whichGoalMessage(activeGoals, "disband"))
+				return Result{Board: board}
+			}
+			tagMessageWithGoal(&opMsg, tg)
+			nextBoard, gTitle, disbandedPods, remOutputs, remFrames := DisbandGoal(board, tg.ID)
 			reply := domain.ChatMessage{
 				ID:        uid("chat"),
 				Sender:    "orchestrator",
 				Category:  "goal",
-				GoalID:    contextGoal.ID,
+				GoalID:    tg.ID,
 				GoalTitle: gTitle,
 				IntentTag: "Disband",
 				Timestamp: "Just now",
