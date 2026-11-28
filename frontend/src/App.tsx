@@ -234,6 +234,8 @@ export default function App() {
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
+          target.tagName === 'VIDEO' ||
+          target.tagName === 'AUDIO' ||
           target.isContentEditable)
       ) {
         return;
@@ -552,7 +554,7 @@ export default function App() {
             Math.round((canvasSize.width / 2 - vp.x) / vp.zoom - IMAGE_DEFAULT_SIZE.width / 2),
             Math.round((canvasSize.height / 2 - vp.y) / vp.zoom - IMAGE_DEFAULT_SIZE.height / 2)
           );
-          store.addImageNode(deviceId, filePath, x, y);
+          store.addMediaNode(deviceId, filePath, x, y);
         }}
       />
 

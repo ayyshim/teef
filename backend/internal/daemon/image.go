@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
@@ -14,8 +12,6 @@ import (
 )
 
 const (
-	// MaxImageBytes is the largest image teefd will serve.
-	MaxImageBytes = 20 << 20
 	// maxImageChunk caps one READ_IMAGE_RES so it stays far below the hub's frame limit.
 	maxImageChunk = 1 << 20
 )
@@ -33,7 +29,8 @@ func imageFail(code, msg string) protocol.ReadImageResPayload {
 	return protocol.ReadImageResPayload{Code: code, Error: msg}
 }
 
-// ReadImage returns one chunk of an image that lives inside a shared folder.
+// ReadImage returns one chunk of a media file that lives inside a shared folder.
+// The READ_IMAGE frames keep their name but now carry every media kind.
 // It is stateless: every rule is re-checked on each call.
 func ReadImage(sb *Sandbox, req protocol.ReadImageReqPayload) protocol.ReadImageResPayload {
 	target := strings.TrimSpace(req.Path)
@@ -47,10 +44,7 @@ func ReadImage(sb *Sandbox, req protocol.ReadImageReqPayload) protocol.ReadImage
 		}
 		return imageFail(ImageReadFailed, err.Error())
 	}
-	mime, ok := domain.ImageMimeByExt[strings.ToLower(filepath.Ext(canonical))]
-	if !ok {
-		return imageFail(ImageUnsupported, "not a supported image type")
-	}
+	mt := domain.MediaTypeForPath(canonical)
 	info, err := os.Stat(canonical)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -61,8 +55,8 @@ func ReadImage(sb *Sandbox, req protocol.ReadImageReqPayload) protocol.ReadImage
 	if !info.Mode().IsRegular() {
 		return imageFail(ImageUnsupported, "not a regular file")
 	}
-	if info.Size() > MaxImageBytes {
-		return imageFail(ImageTooLarge, fmt.Sprintf("image is larger than %d MiB", MaxImageBytes>>20))
+	if info.Size() > mt.MaxBytes {
+		return imageFail(ImageTooLarge, fmt.Sprintf("file is larger than %d MiB", mt.MaxBytes>>20))
 	}
 	f, err := os.Open(canonical)
 	if err != nil {
@@ -87,15 +81,17 @@ func ReadImage(sb *Sandbox, req protocol.ReadImageReqPayload) protocol.ReadImage
 	if req.Offset == 0 {
 		// Content must match the extension, whatever chunk length was requested.
 		head := make([]byte, min(512, info.Size()))
-		if _, err := f.ReadAt(head, 0); err != nil && !errors.Is(err, io.EOF) {
+		n, err := f.ReadAt(head, 0)
+		if err != nil && !errors.Is(err, io.EOF) {
 			return imageFail(ImageReadFailed, err.Error())
 		}
-		if http.DetectContentType(head) != mime {
-			return imageFail(ImageUnsupported, "file content does not match its image extension")
+		head = head[:n]
+		if !mt.MatchesContent(head) {
+			return imageFail(ImageUnsupported, "file content does not match its extension")
 		}
 	}
 	return protocol.ReadImageResPayload{
-		MimeType: mime,
+		MimeType: mt.Mime,
 		Size:     info.Size(),
 		ModTime:  info.ModTime().UnixNano(),
 		Data:     buf,

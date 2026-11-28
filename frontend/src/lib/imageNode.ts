@@ -1,4 +1,4 @@
-import type { ImageNode, NodeType } from '../types/board';
+import type { MediaNode, NodeType } from '../types/board';
 
 export const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'] as const;
 
@@ -9,7 +9,7 @@ export const IMAGE_FOOTER_HEIGHT = 36;
 
 /** Node types the Operator may delete or duplicate. */
 export function isOperatorEditableType(type: NodeType): boolean {
-  return type === 'sticky' || type === 'frame' || type === 'memory' || type === 'image';
+  return type === 'sticky' || type === 'frame' || type === 'memory' || type === 'media';
 }
 
 export function isImagePath(path: string): boolean {
@@ -22,11 +22,12 @@ export function imageBaseName(path: string): string {
   return trimmed.split(/[\\/]/).pop() || trimmed;
 }
 
-export function imageRawUrl(deviceId: string, filePath: string): string {
-  return `/api/devices/${encodeURIComponent(deviceId)}/files/raw?path=${encodeURIComponent(filePath)}`;
+export function imageRawUrl(deviceId: string, filePath: string, download = false): string {
+  const base = `/api/devices/${encodeURIComponent(deviceId)}/files/raw?path=${encodeURIComponent(filePath)}`;
+  return download ? `${base}&download=1` : base;
 }
 
-export function imageCaption(node: Pick<ImageNode, 'title' | 'filePath'>): string {
+export function imageCaption(node: Pick<MediaNode, 'title' | 'filePath'>): string {
   return node.title?.trim() || imageBaseName(node.filePath);
 }
 
