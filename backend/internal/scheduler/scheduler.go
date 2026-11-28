@@ -348,8 +348,9 @@ func (s *Scheduler) SteerPod(workspaceID string, pod domain.CanvasNode, directiv
 	if pod.DeviceID == "" || !s.hub.IsDeviceConnected(pod.DeviceID) {
 		return
 	}
+	// The resume job keeps the pod's task: teefd sends only the directive into a resumed
+	// session, but needs the task to start a pod again that has no session.
 	resumeJob := s.buildDispatchPayload(workspaceID, pod)
-	resumeJob.Prompt = directive
 	frame, err := protocol.NewDeviceFrame(
 		protocol.FrameSteerPod, pod.DeviceID, "job-"+pod.ID, workspaceID, pod.ID,
 		protocol.SteerPodPayload{

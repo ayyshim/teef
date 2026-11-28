@@ -613,8 +613,14 @@ func (r *Runner) Steer(jobID string, payload protocol.SteerPodPayload) {
 		resumeJob.Prompt = directive
 	} else {
 		resumeJob.SessionID = ""
-		if hasCached && strings.TrimSpace(cachedJob.Prompt) != "" && !strings.Contains(cachedJob.Prompt, directive) {
-			resumeJob.Prompt = strings.TrimSpace(cachedJob.Prompt) + "\n\nOperator Steering / Revision Directive:\n" + directive
+		// A fresh run needs the task itself: the last run's prompt, or the task the hub sent
+		// (a pod that never started, or a daemon that restarted, has no cached run).
+		base := strings.TrimSpace(resumeJob.Prompt)
+		if hasCached && strings.TrimSpace(cachedJob.Prompt) != "" {
+			base = strings.TrimSpace(cachedJob.Prompt)
+		}
+		if base != "" && !strings.Contains(base, directive) {
+			resumeJob.Prompt = base + "\n\nOperator Steering / Revision Directive:\n" + directive
 		} else {
 			resumeJob.Prompt = directive
 		}

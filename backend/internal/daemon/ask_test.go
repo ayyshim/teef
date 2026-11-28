@@ -153,7 +153,8 @@ func TestAnswerToFinishedRunResumesThePod(t *testing.T) {
 	}
 	var log frameLog
 	r := NewRunner("dev-test", sb, []CLIAdapter{&rawShellAdapter{}}, log.add)
-	job := protocol.DispatchJobPayload{JobID: "job-q", WorkspaceID: "ws-1", NodeID: "pod-q", CliRuntime: "raw-shell", WorkingDir: dir, Prompt: "true"}
+	// A pod that never started: no session and no cached run, so the hub's task must be kept.
+	job := protocol.DispatchJobPayload{JobID: "job-q", WorkspaceID: "ws-1", NodeID: "pod-q", CliRuntime: "raw-shell", WorkingDir: dir, Prompt: "echo original-task"}
 
 	r.ResolveGate("job-q", protocol.GateResolvedPayload{GateID: "inbox-1", Action: "deny", Question: "Push?", ResumeJob: &job})
 	time.Sleep(200 * time.Millisecond)
@@ -172,7 +173,7 @@ func TestAnswerToFinishedRunResumesThePod(t *testing.T) {
 	r.mu.Lock()
 	prompt := r.lastJobs["job-q"].Prompt
 	r.mu.Unlock()
-	for _, want := range []string{"You asked the Operator: Which port?", "The Operator answered: Use port 8080", "Continue your task"} {
+	for _, want := range []string{"echo original-task", "You asked the Operator: Which port?", "The Operator answered: Use port 8080", "Continue your task"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("resume prompt missing %q:\n%s", want, prompt)
 		}
