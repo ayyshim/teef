@@ -1038,7 +1038,7 @@ export function useBoardStore() {
         setBoards((prevBoards) => {
           const target = prevBoards.find((b) => b.id === targetBoardId);
           if (!target) return prevBoards;
-          const scopedTeams = teams.filter((t) => t.workspaceId === target.id);
+          const scopedTeams = teamsForWorkspace(teams, target.id);
           const res = processOrchestratorMessage(target, trimmed, scopedTeams, personas, skills, devices, options);
           targetFocus = res.focusNodeId;
           nextTeams = res.updatedTeams;
