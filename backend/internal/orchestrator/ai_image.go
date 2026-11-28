@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	maxAIImages    = 12
+	maxAIMedia     = 12
 	imageGridCols  = 3
 	imageGridGap   = 24
 	frameHeaderGap = 64
@@ -48,9 +48,6 @@ func resolveImageRef(raw string, devices []domain.ClientDevice) (imageRef, strin
 		return imageRef{}, "not an absolute path"
 	}
 	p = path.Clean(p)
-	if !domain.IsImagePath(p) {
-		return imageRef{}, "not a png, jpg, gif or webp file"
-	}
 	inShared := func(d domain.ClientDevice) bool {
 		for _, dir := range d.Directories {
 			if dirContains(dir.Path, p) {
@@ -81,8 +78,8 @@ func resolveImageRef(raw string, devices []domain.ClientDevice) (imageRef, strin
 	}
 }
 
-// applyAICreateImage adds image nodes for decision.TargetIDs, optionally inside the frame titled decision.TargetID.
-func applyAICreateImage(
+// applyAICreateMedia adds media nodes for decision.TargetIDs, optionally inside the frame titled decision.TargetID.
+func applyAICreateMedia(
 	board domain.Board,
 	appendPair func(*domain.Board, domain.ChatMessage),
 	replyMsg domain.ChatMessage,
@@ -104,9 +101,9 @@ func applyAICreateImage(
 		seen[ref] = true
 		refs = append(refs, ref)
 	}
-	if len(refs) > maxAIImages {
-		notes = append(notes, fmt.Sprintf("dropped %d images over the limit of %d", len(refs)-maxAIImages, maxAIImages))
-		refs = refs[:maxAIImages]
+	if len(refs) > maxAIMedia {
+		notes = append(notes, fmt.Sprintf("dropped %d files over the limit of %d", len(refs)-maxAIMedia, maxAIMedia))
+		refs = refs[:maxAIMedia]
 	}
 
 	finish := func(actions []domain.ChatActionRef, res Result) Result {
@@ -120,7 +117,7 @@ func applyAICreateImage(
 	}
 	if len(refs) == 0 {
 		if len(notes) == 0 {
-			notes = append(notes, "no image files given")
+			notes = append(notes, "no files given")
 		}
 		return finish(nil, Result{})
 	}
@@ -129,7 +126,7 @@ func applyAICreateImage(
 	existing := map[imageRef]string{}
 	maxZ, maxRight := 10, 60.0
 	for _, n := range board.Nodes {
-		if n.Type == "image" {
+		if n.Type == "media" || n.Type == "image" {
 			existing[imageRef{n.DeviceID, n.FilePath}] = n.ID
 		}
 		if n.Type != "frame" && n.ZIndex > maxZ {
@@ -189,16 +186,16 @@ func applyAICreateImage(
 	var firstID string
 	cell := func(i int) (float64, float64) {
 		col, row := i%imageGridCols, i/imageGridCols
-		return startX + float64(col)*(domain.ImageNodeWidth+imageGridGap),
-			startY + float64(row)*(domain.ImageNodeHeight+imageGridGap)
+		return startX + float64(col)*(domain.MediaNodeWidth+imageGridGap),
+			startY + float64(row)*(domain.MediaNodeHeight+imageGridGap)
 	}
 	for i, ref := range fresh {
 		x, y := cell(i)
 		maxZ++
-		id := uid("image")
+		id := uid("media")
 		board.Nodes = append(board.Nodes, domain.CanvasNode{
-			ID: id, Type: "image", DeviceID: ref.deviceID, FilePath: ref.path, CreatedBy: "orchestrator",
-			X: x, Y: y, Width: domain.ImageNodeWidth, Height: domain.ImageNodeHeight, ZIndex: maxZ,
+			ID: id, Type: "media", MediaKind: domain.MediaTypeForPath(ref.path).Kind, DeviceID: ref.deviceID, FilePath: ref.path, CreatedBy: "orchestrator",
+			X: x, Y: y, Width: domain.MediaNodeWidth, Height: domain.MediaNodeHeight, ZIndex: maxZ,
 		})
 		actions = append(actions, domain.ChatActionRef{Label: path.Base(ref.path), NodeID: id})
 		if firstID == "" {
@@ -209,8 +206,8 @@ func applyAICreateImage(
 		f := &board.Nodes[frameIdx]
 		cols := min(len(fresh), imageGridCols)
 		_, lastY := cell(len(fresh) - 1)
-		f.Width = max(f.Width, float64(cols*(domain.ImageNodeWidth+imageGridGap)+imageGridGap))
-		f.Height = max(f.Height, lastY+domain.ImageNodeHeight+imageGridGap-f.Y)
+		f.Width = max(f.Width, float64(cols*(domain.MediaNodeWidth+imageGridGap)+imageGridGap))
+		f.Height = max(f.Height, lastY+domain.MediaNodeHeight+imageGridGap-f.Y)
 	}
 
 	focus := firstID
@@ -220,5 +217,5 @@ func applyAICreateImage(
 		focus = actions[0].NodeID
 	}
 	board.UpdatedAt = "Just now"
-	return finish(actions, Result{FocusNodeID: focus, ToastTitle: "Images added", ToastTone: "success"})
+	return finish(actions, Result{FocusNodeID: focus, ToastTitle: "Added to canvas", ToastTone: "success"})
 }

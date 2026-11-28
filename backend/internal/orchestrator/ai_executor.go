@@ -447,8 +447,8 @@ func ApplyAIDecision(
 		appendPair(&board, replyMsg)
 		return Result{Board: board, FocusNodeID: frameID, ToastTitle: "Frame created", ToastDetail: title, ToastTone: "success"}
 
-	case "create_image":
-		return applyAICreateImage(board, appendPair, replyMsg, decision, devices)
+	case "create_image", "create_media":
+		return applyAICreateMedia(board, appendPair, replyMsg, decision, devices)
 
 	case "create_sticky":
 		stickyText := strings.TrimSpace(decision.TargetID)
