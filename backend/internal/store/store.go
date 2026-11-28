@@ -118,7 +118,7 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			}
 			backfilledShortIDs := loaded.Snapshot.BackfillShortIDs()
 			loaded.Snapshot.Normalize()
-			scopedTeams, copiedTeams := migrateTeamsToWorkspacesStats(&loaded.Snapshot)
+			migratedTeams := migrateTeamsToAllowedWorkspaces(&loaded.Snapshot)
 			backfilledShortIDs += loaded.Snapshot.BackfillShortIDs()
 			ensureTeamAvatars(loaded.Snapshot.Teams)
 			for i := range loaded.Snapshot.Boards {
@@ -132,12 +132,12 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				}
 			}
 			s.snapshot = loaded.Snapshot
-			if scopedTeams > 0 || copiedTeams > 0 || backfilledShortIDs > 0 {
+			if migratedTeams > 0 || backfilledShortIDs > 0 {
 				if err := s.flushLocked(); err != nil {
 					log.Printf("[store] warning: failed to save migrated workspace state: %v", err)
 				}
-				if scopedTeams > 0 || copiedTeams > 0 {
-					log.Printf("[store] scoped %d teams to workspaces (%d copies)", scopedTeams, copiedTeams)
+				if migratedTeams > 0 {
+					log.Printf("[store] migrated %d teams to allowed workspaces", migratedTeams)
 				}
 				if backfilledShortIDs > 0 {
 					log.Printf("[store] backfilled %d short IDs", backfilledShortIDs)
@@ -950,14 +950,7 @@ func (s *Store) hasBoardLocked(workspaceID string) bool {
 func (s *Store) TeamsForWorkspace(workspaceID string) ([]domain.AgentTeam, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	found := false
-	for _, b := range s.snapshot.Boards {
-		if b.ID == workspaceID {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !s.snapshot.HasBoard(workspaceID) {
 		return nil, ErrNotFound
 	}
 	src := s.snapshot.TeamsForWorkspace(workspaceID)
@@ -968,88 +961,42 @@ func (s *Store) TeamsForWorkspace(workspaceID string) ([]domain.AgentTeam, error
 	return out, nil
 }
 
+// GetTeamForWorkspace returns the team only if it is allowed in workspaceID (or global).
 func (s *Store) GetTeamForWorkspace(workspaceID, teamID string) (domain.AgentTeam, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, t := range s.snapshot.Teams {
-		if t.ID == teamID && t.WorkspaceID == workspaceID {
+		if t.ID == teamID && t.AllowedIn(workspaceID) {
 			return domain.CloneTeam(t), true
 		}
 	}
 	return domain.AgentTeam{}, false
 }
 
+// SaveTeamForWorkspace creates or updates a team; see domain.WorkspaceSnapshot.UpsertTeam.
+// Missing workspace or team yields ErrNotFound.
 func (s *Store) SaveTeamForWorkspace(workspaceID string, team domain.AgentTeam) (domain.AgentTeam, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	foundWS := false
-	for _, b := range s.snapshot.Boards {
-		if b.ID == workspaceID {
-			foundWS = true
-			break
-		}
-	}
-	if !foundWS {
-		return domain.AgentTeam{}, ErrNotFound
-	}
 	if team.ID == "" {
 		team.ID = "team-" + uuid.NewString()[:8]
 	}
-	team.WorkspaceID = workspaceID
-	team = domain.CloneTeam(team)
-	for i := range s.snapshot.Teams {
-		if s.snapshot.Teams[i].ID == team.ID {
-			if s.snapshot.Teams[i].WorkspaceID != workspaceID {
-				return domain.AgentTeam{}, ErrNotFound
-			}
-			if team.ShortID == "" {
-				team.ShortID = s.snapshot.Teams[i].ShortID
-			}
-			s.snapshot.Teams[i] = team
-			s.snapshot.BackfillShortIDs()
-			_ = s.flushLocked()
-			return domain.CloneTeam(s.snapshot.Teams[i]), nil
+	saved, err := s.snapshot.UpsertTeam(workspaceID, team)
+	if err != nil {
+		if errors.Is(err, domain.ErrTeamNotFound) || errors.Is(err, domain.ErrWorkspaceNotFound) {
+			return domain.AgentTeam{}, ErrNotFound
 		}
+		return domain.AgentTeam{}, err
 	}
-	s.snapshot.Teams = append([]domain.AgentTeam{team}, s.snapshot.Teams...)
-	s.snapshot.BackfillShortIDs()
 	_ = s.flushLocked()
-	return domain.CloneTeam(s.snapshot.Teams[0]), nil
+	return saved, nil
 }
 
 func (s *Store) DeleteTeamForWorkspace(workspaceID, teamID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	foundWS := false
-	for _, b := range s.snapshot.Boards {
-		if b.ID == workspaceID {
-			foundWS = true
-			break
-		}
-	}
-	if !foundWS {
+	if err := s.snapshot.DeleteTeam(workspaceID, teamID); err != nil {
 		return ErrNotFound
-	}
-	found := false
-	next := make([]domain.AgentTeam, 0, len(s.snapshot.Teams))
-	for _, t := range s.snapshot.Teams {
-		if t.ID == teamID {
-			if t.WorkspaceID != workspaceID {
-				return ErrNotFound
-			}
-			found = true
-			continue
-		}
-		next = append(next, t)
-	}
-	if !found {
-		return ErrNotFound
-	}
-	s.snapshot.Teams = next
-	for i := range s.snapshot.Boards {
-		if s.snapshot.Boards[i].ID == workspaceID && s.snapshot.Boards[i].ActiveTeamID == teamID {
-			s.snapshot.Boards[i].ActiveTeamID = ""
-		}
 	}
 	return s.flushLocked()
 }
@@ -1063,7 +1010,7 @@ func (s *Store) GetBoard(id string) (domain.Board, bool) {
 			if cp.ActiveTeamID != "" {
 				owned := false
 				for _, t := range s.snapshot.Teams {
-					if t.ID == cp.ActiveTeamID && t.WorkspaceID == id {
+					if t.ID == cp.ActiveTeamID && t.AllowedIn(id) {
 						owned = true
 						break
 					}

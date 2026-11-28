@@ -43,7 +43,7 @@ func ComputeContextAwareSuggestions(
 	simMode bool,
 ) domain.SuggestionsResponse {
 	board.AssignShortIDs()
-	if activeTeam != nil && board.ID != "" && activeTeam.WorkspaceID != "" && activeTeam.WorkspaceID != board.ID {
+	if activeTeam != nil && board.ID != "" && !activeTeam.AllowedIn(board.ID) {
 		activeTeam = nil
 	}
 
