@@ -11,7 +11,9 @@ import {
   Terminal,
 } from 'lucide-react';
 import { AgentNode, AgentStatus, Skill } from '../../types/board';
+import { formatMentionTag, getShortId } from '../../lib/shortId';
 import { MemberAvatar } from '../MemberAvatar';
+import { ShortIdBadge } from '../ShortIdBadge';
 
 interface AgentNodeViewProps {
   node: AgentNode;
@@ -116,6 +118,7 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
   onOpenGate,
   onInspectPod,
 }) => {
+  const shortTag = formatMentionTag('t', getShortId(node, 'agent'));
   const statusInfo = getStatusInfo(node.status);
   const doneCount = node.steps.filter((s) => s.done).length;
   const totalSteps = node.steps.length;
@@ -183,11 +186,14 @@ export const AgentNodeView: React.FC<AgentNodeViewProps> = ({
             </div>
           </div>
 
-          <div
-            className={`inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap shrink-0 ${statusInfo.colorClass}`}
-          >
-            {statusInfo.icon}
-            <span>{statusInfo.label}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <ShortIdBadge tag={shortTag} />
+            <div
+              className={`inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap ${statusInfo.colorClass}`}
+            >
+              {statusInfo.icon}
+              <span>{statusInfo.label}</span>
+            </div>
           </div>
         </div>
 

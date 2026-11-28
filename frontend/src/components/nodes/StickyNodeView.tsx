@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StickyColor, StickyNode } from '../../types/board';
+import { formatMentionTag, getShortId } from '../../lib/shortId';
+import { ShortIdBadge } from '../ShortIdBadge';
 
 interface StickyNodeViewProps {
   node: StickyNode;
@@ -128,9 +130,12 @@ export const StickyNodeView: React.FC<StickyNodeViewProps> = ({
         </p>
       )}
 
-      <div className={`pt-2 flex items-center justify-between text-[11px] ${swatch.muted}`}>
+      <div className={`pt-2 flex items-center justify-between gap-2 text-[11px] ${swatch.muted}`}>
         <span className="truncate">{node.author}</span>
-        <span>Note</span>
+        <ShortIdBadge
+          tag={formatMentionTag('n', getShortId(node, 'sticky'))}
+          variant="sticky"
+        />
       </div>
     </div>
   );

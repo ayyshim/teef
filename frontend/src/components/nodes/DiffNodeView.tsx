@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import { DiffNode } from '../../types/board';
 import { outputKind, prefersDiff } from '../../lib/output/registry';
+import { formatMentionTag, getShortId } from '../../lib/shortId';
 import { OutputPreview } from '../output';
+import { ShortIdBadge } from '../ShortIdBadge';
 
 interface DiffNodeViewProps {
   node: DiffNode;
@@ -74,15 +76,18 @@ export const DiffNodeView: React.FC<DiffNodeViewProps> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={onExpandModal}
-            title="Expand full diff inspector"
-            className="p-1 rounded hover:bg-[#F2F0EB] dark:hover:bg-[#232A38] text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors shrink-0 cursor-pointer"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <ShortIdBadge tag={formatMentionTag('o', getShortId(node, 'diff'))} />
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onExpandModal}
+              title="Expand full diff inspector"
+              className="p-1 rounded hover:bg-[#F2F0EB] dark:hover:bg-[#232A38] text-[#5B6270] dark:text-[#94A0B8] hover:text-[#14171F] dark:hover:text-[#F1F4F9] transition-colors shrink-0 cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Unboxed Metadata Row */}

@@ -12,8 +12,10 @@ import {
   X,
 } from 'lucide-react';
 import { AgentNode, Skill } from '../types/board';
+import { formatMentionTag, getShortId } from '../lib/shortId';
 import { ChatMarkdown } from './ChatMarkdown';
 import { MemberAvatar } from './MemberAvatar';
+import { ShortIdBadge } from './ShortIdBadge';
 
 interface AgentInspectorModalProps {
   agent: AgentNode | null;
@@ -64,10 +66,13 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
               className="w-9 h-9 rounded-lg"
             />
             <div className="min-w-0">
-              <h3 className="font-display text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9] truncate">
-                {agent.persona}
-                {agent.roleLabel ? ` · ${agent.roleLabel}` : ''} — {agent.title}
-              </h3>
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 className="font-display text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9] truncate">
+                  {agent.persona}
+                  {agent.roleLabel ? ` · ${agent.roleLabel}` : ''} — {agent.title}
+                </h3>
+                <ShortIdBadge tag={formatMentionTag('t', getShortId(agent, 'agent'))} />
+              </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#5B6270] dark:text-[#94A0B8]">
                 <span className="inline-flex items-center gap-1">
                   <Laptop className="w-3 h-3" />

@@ -1,6 +1,8 @@
 import React from 'react';
 import { Archive, CheckCircle2, Clock, GitBranch, Layers, MessageSquare } from 'lucide-react';
 import { GoalNode } from '../../types/board';
+import { formatMentionTag, getShortId } from '../../lib/shortId';
+import { ShortIdBadge } from '../ShortIdBadge';
 
 interface GoalNodeViewProps {
   node: GoalNode;
@@ -23,6 +25,8 @@ export const GoalNodeView: React.FC<GoalNodeViewProps> = ({
           color: 'text-[#2563EB] dark:text-[#60A5FA]',
         };
 
+  const shortTag = formatMentionTag('g', getShortId(node, 'goal'));
+
   return (
     <div
       className={`h-full w-full rounded-xl bg-white dark:bg-[#171B24] border flex flex-col justify-between p-4 shadow-[0_2px_10px_rgba(15,18,24,0.05)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] transition-colors duration-150 ${
@@ -38,6 +42,7 @@ export const GoalNodeView: React.FC<GoalNodeViewProps> = ({
             <span className="font-medium text-[#14171F] dark:text-[#F1F4F9] whitespace-nowrap">
               Goal
             </span>
+            <ShortIdBadge tag={shortTag} />
             <span aria-hidden="true">·</span>
             <span className={`font-medium truncate ${statusMeta.color}`}>
               {statusMeta.label}

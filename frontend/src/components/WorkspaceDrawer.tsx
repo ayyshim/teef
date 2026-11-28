@@ -32,7 +32,13 @@ import {
 } from 'lucide-react';
 import { computeContextAwareSuggestions } from '../engine/simulator';
 import { DeviceFileEntry, hubApi } from '../lib/api';
+import {
+  formatMentionTag,
+  getAttachmentMentionTag,
+  getShortId,
+} from '../lib/shortId';
 import { ChatMarkdown } from './ChatMarkdown';
+import { ShortIdBadge } from './ShortIdBadge';
 import {
   ActivityItem,
   AgentNode,
@@ -761,6 +767,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                           {' '}· {pod.title}
                         </span>
                       </button>
+                      <ShortIdBadge tag={formatMentionTag('t', getShortId(pod, 'agent'))} />
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-[#6D7483] dark:text-[#8692A8]">
                       {stepsTotal > 0 && (
@@ -883,13 +890,16 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                       return (
                         <div key={g.id} className="space-y-1">
                           <div className="flex items-center justify-between gap-2 px-1 text-[10.5px]">
-                            <button
-                              type="button"
-                              onClick={() => onFocusNode(g.id)}
-                              className="font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline truncate cursor-pointer"
-                            >
-                              Goal: {g.title}
-                            </button>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => onFocusNode(g.id)}
+                                className="font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline truncate cursor-pointer"
+                              >
+                                Goal: {g.title}
+                              </button>
+                              <ShortIdBadge tag={formatMentionTag('g', getShortId(g, 'goal'))} />
+                            </div>
                             <span className="font-mono text-[#6D7483] dark:text-[#8692A8] shrink-0">
                               {gDone}/{pods.length}
                               {g.estimatedSeconds ? ` · ~${Math.max(1, Math.round(g.estimatedSeconds / 60))}m` : ''}
@@ -1044,6 +1054,34 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                           </div>
                         )}
                         <ChatMarkdown text={msg.text} isOperator={isOperator} />
+
+                        {msg.attachmentIds && msg.attachmentIds.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {msg.attachmentIds.map((attId) => {
+                              const att = (board.attachments ?? []).find(
+                                (a) => a.id === attId || a.shortId === attId
+                              );
+                              const tag = att
+                                ? getAttachmentMentionTag(att)
+                                : formatMentionTag('a', attId);
+                              return (
+                                <div
+                                  key={attId}
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] border ${
+                                    isOperator
+                                      ? 'bg-white/10 dark:bg-black/10 border-white/20 dark:border-black/15'
+                                      : 'bg-white dark:bg-[#141821] border-[#E5E2D9] dark:border-[#2C3547]'
+                                  }`}
+                                >
+                                  <span className="truncate max-w-[140px]">
+                                    {att?.fileName ?? attId}
+                                  </span>
+                                  <ShortIdBadge tag={tag} />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
                         {msg.actions && msg.actions.length > 0 && (
                           <div className="mt-2.5 pt-2 border-t border-[#E5E2D9] dark:border-[#2C3547] flex flex-wrap gap-2">
