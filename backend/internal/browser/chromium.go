@@ -59,6 +59,8 @@ type Installer struct {
 	ExpectedSHA256 string
 	// ExecPath bypasses the download and uses an existing Chromium binary.
 	ExecPath string
+	// Logf, when set, reports download start, progress and completion.
+	Logf func(format string, args ...any)
 
 	mu       sync.Mutex
 	verified string // binary path already verified in this process
@@ -116,6 +118,37 @@ func (i *Installer) Ensure(ctx context.Context) (string, error) {
 
 func (i *Installer) metaPath() string { return filepath.Join(i.Dir, "current.json") }
 
+func (i *Installer) logf(format string, args ...any) {
+	if i.Logf != nil {
+		i.Logf(format, args...)
+	}
+}
+
+// InstallInfo describes the Chromium the installer has cached.
+type InstallInfo struct {
+	Version     string
+	Platform    string
+	Binary      string // absolute path
+	InstalledAt time.Time
+}
+
+// Installed reports the cached Chromium without downloading it or re-hashing the binary.
+func (i *Installer) Installed() (InstallInfo, bool) {
+	raw, err := os.ReadFile(i.metaPath())
+	if err != nil {
+		return InstallInfo{}, false
+	}
+	var m installMeta
+	if json.Unmarshal(raw, &m) != nil || m.Binary == "" {
+		return InstallInfo{}, false
+	}
+	bin := filepath.Join(i.Dir, filepath.FromSlash(m.Binary))
+	if _, err := os.Stat(bin); err != nil {
+		return InstallInfo{}, false
+	}
+	return InstallInfo{Version: m.Version, Platform: m.Platform, Binary: bin, InstalledAt: m.InstalledAt}, true
+}
+
 // cached returns the installed binary if its checksum still matches the recorded one.
 func (i *Installer) cached(platform string) (string, bool) {
 	raw, err := os.ReadFile(i.metaPath())
@@ -146,6 +179,7 @@ func (i *Installer) install(ctx context.Context, platform string) (string, error
 	if err != nil {
 		return "", err
 	}
+	i.logf("downloading Chromium headless-shell %s for %s (about 100 MB)...", version, platform)
 	if err := os.MkdirAll(i.Dir, 0o755); err != nil {
 		return "", fmt.Errorf("create browser cache dir: %w", err)
 	}
@@ -192,6 +226,7 @@ func (i *Installer) install(ctx context.Context, platform string) (string, error
 	if err := os.Rename(tmp, i.metaPath()); err != nil {
 		return "", fmt.Errorf("write chromium metadata: %w", err)
 	}
+	i.logf("Chromium %s ready at %s", version, bin)
 	return bin, nil
 }
 
@@ -256,7 +291,11 @@ func (i *Installer) download(ctx context.Context, url string) (path, sum string,
 		return "", "", err
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxArchiveBytes+1))
+	var body io.Reader = io.LimitReader(resp.Body, maxArchiveBytes+1)
+	if i.Logf != nil && resp.ContentLength > 0 {
+		body = &progressReader{r: body, total: resp.ContentLength, logf: i.Logf}
+	}
+	n, err := io.Copy(io.MultiWriter(f, h), body)
 	cerr := f.Close()
 	if err == nil {
 		err = cerr
@@ -269,6 +308,28 @@ func (i *Installer) download(ctx context.Context, url string) (path, sum string,
 		return "", "", fmt.Errorf("download chromium: %w", err)
 	}
 	return f.Name(), hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// progressReader logs the download at 25%, 50% and 75%.
+type progressReader struct {
+	r     io.Reader
+	total int64
+	read  int64
+	next  int64 // next percentage to report
+	logf  func(format string, args ...any)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.read += int64(n)
+	if p.next == 0 {
+		p.next = 25
+	}
+	for p.next < 100 && p.read*100 >= p.total*p.next {
+		p.logf("Chromium download %d%% (%d of %d MB)", p.next, p.read>>20, p.total>>20)
+		p.next += 25
+	}
+	return n, err
 }
 
 func fileSHA256(path string) (string, error) {
