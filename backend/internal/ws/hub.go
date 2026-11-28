@@ -312,34 +312,6 @@ func (h *Hub) BroadcastScoped(eventType string, payloadForWorkspace func(workspa
 	}
 }
 
-func (h *Hub) BroadcastAll(eventType string, payload any) {
-	h.mu.RLock()
-	targets := make(map[string][]*safeConn, len(h.browsers))
-	for wsID, set := range h.browsers {
-		list := make([]*safeConn, 0, len(set))
-		for c := range set {
-			list = append(list, c)
-		}
-		targets[wsID] = list
-	}
-	h.mu.RUnlock()
-
-	now := time.Now().UTC()
-	for wsID, conns := range targets {
-		ev := protocol.BrowserEvent{
-			Type:        eventType,
-			WorkspaceID: wsID,
-			Timestamp:   now,
-			Payload:     payload,
-		}
-		for _, c := range conns {
-			if err := c.WriteJSON(ev); err != nil {
-				_ = c.Close()
-			}
-		}
-	}
-}
-
 func (h *Hub) IsDeviceConnected(deviceID string) bool {
 	h.mu.RLock()
 	_, ok := h.devices[deviceID]
