@@ -432,7 +432,7 @@ export function useBoardStore() {
         if (wall) {
           pushToast(
             'Browser needs you',
-            wall.reason || `Auth wall on ${wall.url || 'a page'} — take over to continue`,
+            wall.reason || `Take over ${wall.url || 'the page'} to continue`,
             'warning'
           );
         }
