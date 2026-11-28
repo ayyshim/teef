@@ -50,6 +50,7 @@ export const DOMAIN_TAGS: DomainTag[] = [
   'Research',
   'Product',
   'Engineering',
+  'Content & Marketing',
   'General',
 ];
 

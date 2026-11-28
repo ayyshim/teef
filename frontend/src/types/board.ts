@@ -22,6 +22,7 @@ export type DomainTag =
   | 'Research'
   | 'Product'
   | 'Engineering'
+  | 'Content & Marketing'
   | 'General';
 
 export type DeviceOS = 'macOS' | 'Linux' | 'Windows';
@@ -68,7 +69,8 @@ export type SkillCategory =
   | 'Engineering'
   | 'Design'
   | 'Security'
-  | 'Operations';
+  | 'Operations'
+  | 'Content & Marketing';
 
 export interface Skill {
   id: string;
@@ -91,6 +93,10 @@ export interface PersonaProfile {
   instructions: string;
   recommendedSkillIds: string[];
   defaultEffort: EffortLevel;
+  /** Optional CLI preselected for new members using this persona. */
+  defaultCliRuntime?: RuntimeEngine;
+  /** Model alias for defaultCliRuntime only. */
+  defaultModel?: string;
   isPreset?: boolean;
 }
 
