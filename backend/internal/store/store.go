@@ -120,6 +120,7 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 			loaded.Snapshot.Normalize()
 			migratedTeams := migrateTeamsToAllowedWorkspaces(&loaded.Snapshot)
 			backfilledShortIDs += loaded.Snapshot.BackfillShortIDs()
+			migratedMedia := migrateImageNodesToMedia(&loaded.Snapshot)
 			ensureTeamAvatars(loaded.Snapshot.Teams)
 			for i := range loaded.Snapshot.Boards {
 				loaded.Snapshot.Boards[i].OrchestratorThinking = false
@@ -132,12 +133,15 @@ func New(ctx context.Context, persist Persistence, seedSim bool) (*Store, error)
 				}
 			}
 			s.snapshot = loaded.Snapshot
-			if migratedTeams > 0 || backfilledShortIDs > 0 {
+			if migratedTeams > 0 || backfilledShortIDs > 0 || migratedMedia > 0 {
 				if err := s.flushLocked(); err != nil {
 					log.Printf("[store] warning: failed to save migrated workspace state: %v", err)
 				}
 				if migratedTeams > 0 {
 					log.Printf("[store] migrated %d teams to allowed workspaces", migratedTeams)
+				}
+				if migratedMedia > 0 {
+					log.Printf("[store] migrated %d media nodes", migratedMedia)
 				}
 				if backfilledShortIDs > 0 {
 					log.Printf("[store] backfilled %d short IDs", backfilledShortIDs)
