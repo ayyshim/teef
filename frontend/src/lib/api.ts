@@ -275,6 +275,8 @@ export const hubApi = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  deleteWorkspace: (id: string) =>
+    request<{ deleted: string }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   batchNodes: (id: string, nodes: CanvasNode[]) =>
     request<Board>(`/api/workspaces/${id}/nodes/batch`, {
       method: 'PATCH',

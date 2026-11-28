@@ -744,6 +744,48 @@ export function useBoardStore() {
     [activeBoardId, applySnapshot, hubConnected, pushToast, replaceBoard, resetWorkspaceTransientState, switchToBoard]
   );
 
+  // Permanently deletes a workspace and moves to another one. The hub refuses to delete
+  // the last workspace; its snapshot broadcast skips the deleted workspace's own socket,
+  // so this client drops the board itself and the next workspace's socket refreshes teams.
+  const deleteWorkspace = useCallback(
+    (workspaceId: string) => {
+      const doomed = boards.find((b) => b.id === workspaceId);
+      const fallback =
+        boards.find((b) => b.id !== workspaceId && !b.archived) ?? boards.find((b) => b.id !== workspaceId);
+      if (!fallback) {
+        pushToast('Cannot delete workspace', 'Your only workspace cannot be deleted', 'warning');
+        return;
+      }
+      const dropLocally = () => {
+        if (workspaceId === activeBoardIdRef.current) switchToBoard(fallback.id);
+        setBoards((prev) => prev.filter((b) => b.id !== workspaceId));
+        setTeams((prev) =>
+          prev.flatMap((t) => {
+            if (!t.allowedWorkspaceIds.includes(workspaceId)) return [t];
+            const kept = t.allowedWorkspaceIds.filter((id) => id !== workspaceId);
+            return kept.length > 0 ? [{ ...t, allowedWorkspaceIds: kept }] : [];
+          })
+        );
+        pushToast('Workspace deleted', doomed?.name, 'default');
+      };
+      if (!hubConnected) {
+        dropLocally();
+        return;
+      }
+      void hubApi
+        .deleteWorkspace(workspaceId)
+        .then(dropLocally)
+        .catch((err) => {
+          pushToast(
+            'Could not delete workspace',
+            err instanceof Error ? err.message : 'Request failed',
+            'warning'
+          );
+        });
+    },
+    [boards, hubConnected, pushToast, switchToBoard]
+  );
+
   const toggleSimulation = useCallback(() => {
     const nextVal = !activeBoard.simulationRunning;
     updateActiveBoard((b) => ({ ...b, simulationRunning: nextVal }), false);
@@ -1739,6 +1781,7 @@ export function useBoardStore() {
     selectBoard,
     createNewBoard,
     updateWorkspaceSettings,
+    deleteWorkspace,
     resetPresets,
     toggleSimulation,
     setViewport,
