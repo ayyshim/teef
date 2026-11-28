@@ -75,6 +75,7 @@ export interface HubSettingsMasked {
   instanceTitle: string;
   publicUrl: string;
   adminEmail: string;
+  allowedEmailDomains: string[];
   email: {
     provider: EmailProvider;
     fromEmail: string;
@@ -114,6 +115,8 @@ export interface SetupPayload {
   publicUrl: string;
   adminEmail: string;
   adminName?: string;
+  /** Omit to keep the current list; [] clears it. */
+  allowedEmailDomains?: string[];
   email: EmailConfigInput;
   discord: DiscordConfigInput;
   orchestrator?: OrchestratorConfigInput;
