@@ -19,6 +19,13 @@ Every `AgentTeam` carries `allowedWorkspaceIds: string[]`, the workspaces it is 
 - Creating a workspace with `starterTeamId` still clones that team into the new workspace (`allowedWorkspaceIds: [newId]`). Importing a workspace bundle scopes its teams to the imported workspace.
 - `GET /api/state?workspaceId={id}` — Returns a snapshot scoped to workspace `{id}` (defaults to the default workspace when omitted; `404` if unknown). `teams` contains only teams allowed in `{id}` plus global teams. `personas` and `skills` contain the global library (entries without a `workspaceId`) plus entries owned by `{id}`. `boards` holds the full board for `{id}` and a summary (no nodes, chat, inbox or attachments) for every other workspace.
 - Persona and skill lists (`/api/workspaces/{id}/personas|skills`) follow the same rule: global library plus entries owned by `{id}`.
+- Persona objects can carry `defaultCliRuntime` and `defaultModel`. This applies to `GET /api/state`, `GET /api/library/personas` and `GET /api/workspaces/{id}/personas[/{personaId}]`, and to `POST`/`PUT` on both route families.
+  - Both fields are optional and omitted when empty.
+  - A save replaces the whole persona, so a body without them clears them.
+  - When a member is added from chat or by the AI orchestrator, a matched persona supplies its recommended skills, and any CLI, model or effort the request left empty. The model applies only when the final CLI equals `defaultCliRuntime`.
+- `domain` and `category` accept `Content & Marketing`.
+- `GET /api/workspaces/{id}/suggestions`: `agentSuggestions[].cliRuntime` can come from the persona default.
+- On boot, the hub adds preset personas and skills from newer releases once, tracked by `presetVersion` in the persisted state. It never overwrites edits or re-adds deleted presets.
 - `POST /api/workspaces/{id}/reset-presets` — Clears workspace `{id}` (canvas, chat, inbox, attachments, and personas/skills it owns) while keeping its name, logo and teams. Other workspaces are untouched. The UI's "Reset workspace" uses this route outside sim mode. `POST /api/reset-presets` still resets the whole hub.
 
 ### WebSocket isolation
