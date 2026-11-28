@@ -18,7 +18,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const podStuckThreshold = 300 * time.Second
+const (
+	podStuckThreshold  = 300 * time.Second
+	orphanCancelRetry  = 30 * time.Second
+	orphanCancelMaxAge = 10 * time.Minute
+)
 
 type Scheduler struct {
 	store   *store.Store
@@ -27,6 +31,9 @@ type Scheduler struct {
 
 	actMu           sync.Mutex
 	podLastActivity map[string]time.Time
+
+	orphanMu      sync.Mutex
+	orphanCancels map[string]time.Time // jobID -> last cancel sent
 }
 
 func New(st *store.Store, hub *ws.Hub, simMode bool) *Scheduler {
@@ -35,6 +42,7 @@ func New(st *store.Store, hub *ws.Hub, simMode bool) *Scheduler {
 		hub:             hub,
 		simMode:         simMode,
 		podLastActivity: make(map[string]time.Time),
+		orphanCancels:   make(map[string]time.Time),
 	}
 	hub.SetDeviceHandlers(ws.DeviceHandlers{
 		OnFrame:      sc.HandleDeviceFrame,
@@ -393,7 +401,52 @@ func (s *Scheduler) RelayGateResolution(workspaceID string, nodeID, gateID, acti
 }
 
 // HandleDeviceFrame handles inbound frames from real connected teefd daemons.
+// cancelIfOrphaned stops a device job whose pod is no longer on its board (goal
+// closed, disbanded or cleared). Its frames would otherwise be dropped while the CLI
+// session keeps editing the shared worktree unseen. Cancels are sent at most once
+// per orphanCancelRetry, because teefd echoes each cancel back as a terminal line.
+func (s *Scheduler) cancelIfOrphaned(deviceID string, frame protocol.DeviceFrame) bool {
+	switch frame.Type {
+	case protocol.FrameJobStarted, protocol.FrameTerminalLine, protocol.FrameStepProgress,
+		protocol.FrameGateRequested, protocol.FrameDiffProduced:
+	default:
+		return false
+	}
+	if frame.WorkspaceID == "" || frame.NodeID == "" || frame.JobID == "" {
+		return false
+	}
+	if s.store.HasPod(frame.WorkspaceID, frame.NodeID) {
+		return false
+	}
+	now := time.Now()
+	s.orphanMu.Lock()
+	if last, ok := s.orphanCancels[frame.JobID]; ok && now.Sub(last) < orphanCancelRetry {
+		s.orphanMu.Unlock()
+		return true
+	}
+	for id, ts := range s.orphanCancels {
+		if now.Sub(ts) > orphanCancelMaxAge {
+			delete(s.orphanCancels, id)
+		}
+	}
+	s.orphanCancels[frame.JobID] = now
+	s.orphanMu.Unlock()
+
+	log.Printf("[scheduler] cancelling orphaned job %s: pod %s is no longer on workspace %s", frame.JobID, frame.NodeID, frame.WorkspaceID)
+	cancel, err := protocol.NewDeviceFrame(
+		protocol.FrameCancelExecution, deviceID, frame.JobID, frame.WorkspaceID, frame.NodeID,
+		protocol.CancelExecutionPayload{Reason: "Pod is no longer on the board"},
+	)
+	if err == nil {
+		s.hub.SendToDevice(deviceID, cancel)
+	}
+	return true
+}
+
 func (s *Scheduler) HandleDeviceFrame(deviceID string, frame protocol.DeviceFrame) {
+	if s.cancelIfOrphaned(deviceID, frame) {
+		return
+	}
 	switch frame.Type {
 	case protocol.FrameDeviceHello, protocol.FrameDeviceHeartbeat:
 		var hello protocol.DeviceHelloPayload

@@ -1001,6 +1001,25 @@ func (s *Store) DeleteTeamForWorkspace(workspaceID, teamID string) error {
 	return s.flushLocked()
 }
 
+// HasPod reports whether workspaceID's board holds agent node podID. Unlike
+// GetPodForWorkspace it does not clone the board, so it is cheap per device frame.
+func (s *Store) HasPod(workspaceID, podID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, b := range s.snapshot.Boards {
+		if b.ID != workspaceID {
+			continue
+		}
+		for _, n := range b.Nodes {
+			if n.Type == "agent" && n.ID == podID {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 func (s *Store) GetBoard(id string) (domain.Board, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
