@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ayyshim/teef/backend/internal/domain"
+	"github.com/ayyshim/teef/backend/internal/store"
 )
 
 func TestSuggestionsPrioritizePendingApprovalsAndLatestOrchestratorMessage(t *testing.T) {
@@ -102,5 +103,41 @@ func TestSuggestionsPrioritizePendingApprovalsAndLatestOrchestratorMessage(t *te
 	resProp := ComputeContextAwareSuggestions(proposalBoard, nil, nil, nil, nil, false)
 	if len(resProp.ActionSuggestions) < 2 || !strings.Contains(strings.ToLower(resProp.ActionSuggestions[0].Label), "go ahead") {
 		t.Fatalf("expected proceed decision suggestion on plan proposal, got %+v", resProp.ActionSuggestions)
+	}
+}
+
+func TestSuggestionsPreferPersonaDefaultCLI(t *testing.T) {
+	devices := []domain.ClientDevice{{ID: "d1", Status: "online", InstalledClis: []string{"Claude Code", "Gemini CLI"}}}
+	board := domain.Board{ID: "ws-1"}
+	suggest := func(team domain.AgentTeam) map[string]string {
+		res := ComputeContextAwareSuggestions(board, &team, store.DefaultPersonas(), store.DefaultSkills(), devices, false)
+		got := map[string]string{}
+		for _, a := range res.AgentSuggestions {
+			got[a.PersonaID] = a.CliRuntime
+		}
+		return got
+	}
+
+	content := suggest(domain.AgentTeam{ID: "t1", Domain: "Content & Marketing"})
+	if len(content) != 3 {
+		t.Fatalf("expected 3 content suggestions, got %v", content)
+	}
+	for id, cli := range content {
+		if cli != "Claude Code" {
+			t.Errorf("content persona %s suggested %q, want Claude Code", id, cli)
+		}
+	}
+
+	// A non-max Engineering persona has no default CLI and keeps today's Gemini preference.
+	eng := suggest(domain.AgentTeam{ID: "t2", Domain: "Engineering"})
+	for id, cli := range eng {
+		for _, p := range store.DefaultPersonas() {
+			if p.ID == id && p.DefaultEffort != "max" && cli != "Gemini CLI" {
+				t.Errorf("engineering persona %s suggested %q, want Gemini CLI", id, cli)
+			}
+		}
+	}
+	if len(eng) == 0 {
+		t.Fatal("expected engineering suggestions")
 	}
 }

@@ -43,7 +43,7 @@ func personaRuntimeDefaults(p *domain.PersonaProfile, cli, model, effort string,
 		if p != nil && p.DefaultCliRuntime != "" && cliAvailable(p.DefaultCliRuntime, devices) {
 			cli = p.DefaultCliRuntime
 		} else {
-			cli = firstOnlineCLI(devices)
+			cli = defaultOnlineCLI(devices)
 		}
 	}
 	if model == "" && p != nil && p.DefaultModel != "" && cli == p.DefaultCliRuntime {
@@ -77,8 +77,8 @@ func cliAvailable(cli string, devices []domain.ClientDevice) bool {
 	return !anyOnline
 }
 
-// firstOnlineCLI is the first CLI of the first online device, or "Claude Code".
-func firstOnlineCLI(devices []domain.ClientDevice) string {
+// defaultOnlineCLI is the first CLI of the first online device, or "Claude Code".
+func defaultOnlineCLI(devices []domain.ClientDevice) string {
 	for _, d := range devices {
 		if d.Status != "offline" && len(d.InstalledClis) > 0 {
 			return d.InstalledClis[0]

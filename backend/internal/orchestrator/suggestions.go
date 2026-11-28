@@ -192,7 +192,9 @@ func ComputeContextAwareSuggestions(
 
 		name := candidateNames[(memberCount+idx)%len(candidateNames)]
 		cli := firstOnlineCLI
-		if p.DefaultEffort == "max" {
+		if p.DefaultCliRuntime != "" && cliAvailable(p.DefaultCliRuntime, devices) {
+			cli = p.DefaultCliRuntime
+		} else if p.DefaultEffort == "max" {
 			if onlineCLIs["Claude Code"] {
 				cli = "Claude Code"
 			} else if onlineCLIs["Gemini CLI"] {
