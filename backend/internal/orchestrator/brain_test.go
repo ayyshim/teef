@@ -192,3 +192,12 @@ func TestParseAIDecisionAndApplyChatVsDispatch(t *testing.T) {
 		t.Fatalf("expected 2 finished pods removed, got %d", len(resDisbandDone.DisbandPods))
 	}
 }
+
+func TestOrchestratorSendsBrowserWorkToManagedBrowser(t *testing.T) {
+	sys, _ := BuildOrchestratorPrompts(domain.OrchestratorConfig{}, ThinkInput{Board: store.CreateBlankBoard("Main", "team-1")})
+	for _, want := range []string{"teef-browser tools", `Never write "use Playwright"`} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("orchestrator prompt missing %q", want)
+		}
+	}
+}
