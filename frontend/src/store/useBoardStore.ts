@@ -644,6 +644,7 @@ export function useBoardStore() {
           ...activeTeam,
           id: uid('team'),
           workspaceId: fresh.id,
+          allowedWorkspaceIds: [fresh.id],
           members: activeTeam.members.map((m) => ({
             ...m,
             id: uid('mem'),
@@ -1651,7 +1652,7 @@ export function useBoardStore() {
             const importedTeams: AgentTeam[] = (parsed.teams as AgentTeam[]).map((t) => {
               const newId = uid('team');
               idMap.set(t.id, newId);
-              return normalizeTeam({ ...t, id: newId, workspaceId: importedId });
+              return normalizeTeam({ ...t, id: newId, workspaceId: importedId, allowedWorkspaceIds: [importedId] });
             });
             nextActiveTeamId = idMap.get(boardData.activeTeamId) ?? '';
             setTeams((prev) => [...prev, ...importedTeams]);
