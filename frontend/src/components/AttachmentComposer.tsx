@@ -25,8 +25,6 @@ let keySeq = 0;
 // Uploads each file as soon as it is added so the ids are ready when the message is sent.
 export function useAttachments({ workspaceId, source, goalId, podId, enabled }: UseAttachmentsOptions) {
   const [items, setItems] = useState<PendingAttachment[]>([]);
-  const workspaceRef = useRef(workspaceId);
-  workspaceRef.current = workspaceId;
 
   const patch = useCallback((key: string, next: Partial<PendingAttachment>) => {
     setItems((prev) => prev.map((it) => (it.key === key ? { ...it, ...next } : it)));
