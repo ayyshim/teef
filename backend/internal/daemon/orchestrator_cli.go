@@ -136,6 +136,7 @@ func execOrchestratorCLI(
 			"--disable-slash-commands",
 			"--no-chrome",
 			"--tools", "",
+			"--settings", claudeRefuseInbound,
 			"--model", usedModel,
 		)
 		if effort != "" {
