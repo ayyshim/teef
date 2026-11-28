@@ -78,6 +78,20 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// requireAdmin lets only the hub admin through, so other users can't change hub settings.
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.AuthRequired {
+			user, _ := r.Context().Value(ctxUserKey).(domain.User)
+			if !strings.EqualFold(user.Email, s.store.GetSettings().AdminEmail) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "only the hub admin can change settings"})
+				return
+			}
+		}
+		next(w, r)
+	})
+}
+
 func (s *Server) requireSessionAllowPendingTOTP(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := s.currentSessionToken(r)
