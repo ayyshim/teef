@@ -60,6 +60,7 @@ type Runner struct {
 
 	mu         sync.Mutex
 	jobs       map[string]*activeJob                  // jobID -> activeJob
+	starting   map[string]bool                        // jobIDs being launched, not yet in jobs
 	lastJobs   map[string]protocol.DispatchJobPayload // jobID -> most recent payload (for resume/steer)
 	sessions   map[string]string                      // jobID -> captured CLI session/conversation ID
 	pinned     map[string]string                      // jobID -> system prompt of the session's first run
@@ -75,6 +76,7 @@ func NewRunner(deviceID string, sb *Sandbox, adapters []CLIAdapter, emit func(pr
 		adapters:   adapters,
 		emit:       emit,
 		jobs:       make(map[string]*activeJob),
+		starting:   make(map[string]bool),
 		lastJobs:   make(map[string]protocol.DispatchJobPayload),
 		sessions:   make(map[string]string),
 		pinned:     make(map[string]string),
@@ -175,6 +177,24 @@ func (r *Runner) shouldEmitDiff(jobID, workDir string, diff protocol.DiffProduce
 }
 
 func (r *Runner) StartJob(job protocol.DispatchJobPayload) error {
+	// The hub re-dispatches paused pods when the tunnel reconnects, but their CLI kept running
+	// here: report the live job instead of starting a second copy of it.
+	r.mu.Lock()
+	if r.jobs[job.JobID] != nil || r.starting[job.JobID] {
+		r.mu.Unlock()
+		r.send(protocol.FrameJobStarted, job.JobID, job.WorkspaceID, job.NodeID, protocol.JobStatusPayload{
+			Message: "already running on this device; duplicate dispatch ignored",
+		})
+		return nil
+	}
+	r.starting[job.JobID] = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.starting, job.JobID)
+		r.mu.Unlock()
+	}()
+
 	workDir, err := r.sandbox.Validate(job.WorkingDir)
 	if err != nil {
 		msg := fmt.Sprintf("sandbox rejected directory: %v — run `teefd share %s` on this device to authorize access", err, job.WorkingDir)
