@@ -592,6 +592,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [board.nodes]);
 
   const dotStep = Math.max(14, 24 * board.viewport.zoom);
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const snappedX = Math.round(board.viewport.x * dpr) / dpr;
+  const snappedY = Math.round(board.viewport.y * dpr) / dpr;
+  const worldTransform =
+    Math.abs(board.viewport.zoom - 1) < 0.0005
+      ? `translate(${snappedX}px, ${snappedY}px)`
+      : `translate(${snappedX}px, ${snappedY}px) scale(${board.viewport.zoom})`;
   const cursorClass = isPanMode
     ? panStateRef.current
       ? 'cursor-grabbing'
@@ -610,7 +617,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       style={{
         backgroundImage: 'radial-gradient(var(--canvas-dot) 1.25px, transparent 1.25px)',
         backgroundSize: `${dotStep}px ${dotStep}px`,
-        backgroundPosition: `${board.viewport.x}px ${board.viewport.y}px`,
+        backgroundPosition: `${snappedX}px ${snappedY}px`,
       }}
       className={`relative flex-1 h-full overflow-hidden bg-[#F7F6F3] dark:bg-[#0F1218] select-none touch-none ${cursorClass}`}
     >
@@ -694,10 +701,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       {/* World Transform Layer */}
       <div
         style={{
-          transform: `translate3d(${board.viewport.x}px, ${board.viewport.y}px, 0) scale(${board.viewport.zoom})`,
+          transform: worldTransform,
           transformOrigin: '0 0',
         }}
-        className="absolute inset-0 will-change-transform"
+        className="absolute top-0 left-0"
       >
         {/* Spatial Flow Heatmap Overlay (World Coordinates, behind cards & above frames) */}
         {showHeatmap && (
