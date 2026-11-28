@@ -1412,6 +1412,7 @@ func (s *Server) applyOrchestratorSideEffects(id string, updated domain.Board, r
 	for _, pod := range result.DisbandPods {
 		s.scheduler.CancelPod(id, pod, "Operator disbanded mid-flight")
 	}
+	s.cancelClosedGoalPods(id, result.ArchivedGoal)
 	var undispatched []string
 	for _, pod := range result.SpawnedPods {
 		if ok := s.scheduler.DispatchPod(id, pod); !ok && !s.cfg.SimMode {
@@ -1731,6 +1732,7 @@ func (s *Server) handleApproveCloseGoal(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
+	s.cancelClosedGoalPods(id, archived)
 	s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
 	writeJSON(w, http.StatusOK, map[string]any{"board": updated, "archived": archived})
 }
@@ -1818,6 +1820,7 @@ func (s *Server) handleCloseGoal(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.cancelClosedGoalPods(id, archived)
 	s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
 	writeJSON(w, http.StatusOK, map[string]any{"board": updated, "archived": archived})
 }
@@ -1904,6 +1907,17 @@ func (s *Server) handleReopenArchive(w http.ResponseWriter, r *http.Request) {
 
 // --- Inbox Gates & Output Diffs ---
 
+// cancelClosedGoalPods stops the device jobs of pods archived with a closed goal,
+// so no CLI session keeps editing the worktree after its pod leaves the canvas.
+func (s *Server) cancelClosedGoalPods(id string, arch *domain.ArchivedGoal) {
+	if arch == nil {
+		return
+	}
+	for _, pod := range orchestrator.ActivePods(arch.Tasks) {
+		s.scheduler.CancelPod(id, pod, "Goal closed")
+	}
+}
+
 func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 	id, itemID := r.PathValue("id"), r.PathValue("itemId")
 	var body struct {
@@ -1920,6 +1934,7 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 	var resolvedItem *domain.InboxItem
 	var planApproveResult *orchestrator.Result
 	var closeApproved bool
+	var closedGoal *domain.ArchivedGoal
 	updated, err := s.store.MutateBoard(id, func(b *domain.Board, snap *domain.WorkspaceSnapshot) error {
 		for i := range b.InboxItems {
 			if b.InboxItems[i].ID == itemID {
@@ -1959,9 +1974,10 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 						break
 					}
 				}
-				if next, _, aErr := orchestrator.ApproveCloseReview(*b, resolvedItem.NodeID, teamName); aErr == nil {
+				if next, arch, aErr := orchestrator.ApproveCloseReview(*b, resolvedItem.NodeID, teamName); aErr == nil {
 					*b = next
 					closeApproved = true
+					closedGoal = arch
 				}
 			}
 			return nil
@@ -2024,6 +2040,7 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 		updated = s.applyOrchestratorSideEffects(id, updated, *planApproveResult)
 	}
 	if closeApproved {
+		s.cancelClosedGoalPods(id, closedGoal)
 		s.hub.Broadcast(id, protocol.EventGoalArchived, updated)
 		writeJSON(w, http.StatusOK, updated)
 		return

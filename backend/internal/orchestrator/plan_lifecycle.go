@@ -16,6 +16,25 @@ var (
 	ErrCloseNotApproved  = errors.New("close review requires operator approval")
 )
 
+// ActivePods returns the agent nodes that may still have a live job on a device.
+func ActivePods(nodes []domain.CanvasNode) []domain.CanvasNode {
+	var out []domain.CanvasNode
+	for _, n := range nodes {
+		if n.Type == "agent" && isActivePod(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func isActivePod(n domain.CanvasNode) bool {
+	switch n.Status {
+	case "done", "approved", "error":
+		return false
+	}
+	return true
+}
+
 func findGoalIndex(b *domain.Board, goalID string) int {
 	q := strings.ToLower(strings.TrimSpace(goalID))
 	for i := range b.Nodes {
