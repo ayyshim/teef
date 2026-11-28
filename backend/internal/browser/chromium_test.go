@@ -6,16 +6,25 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-func fakeArchive(t *testing.T, platform string, entries map[string]string) []byte {
+func binName() string {
+	if runtime.GOOS == "windows" {
+		return headlessShellKey + ".exe"
+	}
+	return headlessShellKey
+}
+
+func buildZip(t *testing.T, entries map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -34,117 +43,124 @@ func fakeArchive(t *testing.T, platform string, entries map[string]string) []byt
 	return buf.Bytes()
 }
 
-func newTestManager(t *testing.T, archive []byte, sum string) (*Manager, *atomic.Int32) {
+// fakeCfT serves a manifest and a zip; it never touches the real network.
+func fakeCfT(t *testing.T, archive []byte, downloads *atomic.Int32) *httptest.Server {
 	t.Helper()
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		_, _ = w.Write(archive)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			fmt.Fprintf(w, `{"channels":{"Stable":{"version":"1.2.3.4","downloads":{"chrome-headless-shell":[{"platform":"linux64","url":%q},{"platform":"mac-arm64","url":%q}]}}}}`,
+				srv.URL+"/hs.zip", srv.URL+"/hs.zip")
+		case "/hs.zip":
+			downloads.Add(1)
+			_, _ = w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(srv.Close)
-	platform, err := Platform()
-	if err != nil {
-		t.Skip("unsupported platform")
-	}
-	m := &Manager{
-		Dir:     t.TempDir(),
-		Version: "1.2.3",
-		Downloads: map[string]Download{
-			platform: {URL: srv.URL + "/chrome.zip", SHA256: sum},
-		},
-		Client: srv.Client(),
-	}
-	return m, &hits
+	return srv
 }
 
-func TestEnsureDownloadsVerifiesAndCaches(t *testing.T) {
-	platform, err := Platform()
-	if err != nil {
-		t.Skip("unsupported platform")
-	}
-	bin := "chrome-headless-shell-" + platform + "/" + execName()
-	archive := fakeArchive(t, platform, map[string]string{bin: "#!/bin/sh\n"})
-	sum := sha256.Sum256(archive)
-	m, hits := newTestManager(t, archive, hex.EncodeToString(sum[:]))
-
-	path, err := m.Ensure(context.Background())
-	if err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("binary missing: %v", err)
-	}
-	if !strings.HasPrefix(path, m.Dir) {
-		t.Fatalf("binary %q not under cache dir %q", path, m.Dir)
-	}
-	if _, err := m.Ensure(context.Background()); err != nil {
-		t.Fatalf("second Ensure: %v", err)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("expected one download, got %d", hits.Load())
-	}
+func newTestInstaller(dir string, srv *httptest.Server) *Installer {
+	return &Installer{Dir: dir, ManifestURL: srv.URL + "/manifest.json", Platform: "linux64", Client: srv.Client()}
 }
 
-func TestEnsureRejectsChecksumMismatch(t *testing.T) {
-	platform, err := Platform()
+func TestInstallerDownloadsVerifiesAndCaches(t *testing.T) {
+	archive := buildZip(t, map[string]string{"chrome-headless-shell-linux64/" + binName(): "#!/bin/sh\necho fake\n"})
+	var downloads atomic.Int32
+	srv := fakeCfT(t, archive, &downloads)
+	dir := t.TempDir()
+
+	inst := newTestInstaller(dir, srv)
+	bin, err := inst.Ensure(context.Background())
 	if err != nil {
-		t.Skip("unsupported platform")
-	}
-	archive := fakeArchive(t, platform, map[string]string{"x/" + execName(): "x"})
-	m, _ := newTestManager(t, archive, strings.Repeat("0", 64))
-	m.retries = 1
-
-	if _, err := m.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "checksum") {
-		t.Fatalf("expected checksum error, got %v", err)
-	}
-	entries, _ := os.ReadDir(filepath.Join(m.Dir, "chromium"))
-	for _, e := range entries {
-		t.Fatalf("mismatched download left artifact %q", e.Name())
-	}
-}
-
-func TestEnsureRejectsZipSlip(t *testing.T) {
-	platform, err := Platform()
-	if err != nil {
-		t.Skip("unsupported platform")
-	}
-	archive := fakeArchive(t, platform, map[string]string{"../evil": "x"})
-	sum := sha256.Sum256(archive)
-	m, _ := newTestManager(t, archive, hex.EncodeToString(sum[:]))
-	m.retries = 1
-
-	if _, err := m.Ensure(context.Background()); err == nil {
-		t.Fatal("expected error for path traversal entry")
-	}
-	if _, err := os.Stat(filepath.Join(m.Dir, "chromium", "evil")); err == nil {
-		t.Fatal("traversal entry was extracted")
-	}
-}
-
-func TestEnsureHonorsPathOverride(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "my-chrome")
-	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TEEF_CHROMIUM_PATH", bin)
-	m := &Manager{Dir: t.TempDir()}
-	got, err := m.Ensure(context.Background())
-	if err != nil || got != bin {
-		t.Fatalf("got %q, %v", got, err)
+	if filepath.Base(bin) != binName() {
+		t.Fatalf("unexpected binary %s", bin)
+	}
+	if info, err := os.Stat(bin); err != nil || (runtime.GOOS != "windows" && info.Mode()&0o111 == 0) {
+		t.Fatalf("binary missing or not executable: %v", err)
+	}
+
+	// A fresh installer (new process) reuses the cache without downloading again.
+	bin2, err := newTestInstaller(dir, srv).Ensure(context.Background())
+	if err != nil || bin2 != bin {
+		t.Fatalf("cache miss: %v %s", err, bin2)
+	}
+	if n := downloads.Load(); n != 1 {
+		t.Fatalf("downloads = %d, want 1", n)
 	}
 }
 
-// TestEnsureRealDownload fetches the pinned build from Google. Opt-in only.
-func TestEnsureRealDownload(t *testing.T) {
-	if os.Getenv("TEEF_BROWSER_E2E") == "" {
-		t.Skip("set TEEF_BROWSER_E2E=1 to download the real Chromium build")
-	}
-	m := NewManager(t.TempDir())
-	path, err := m.Ensure(context.Background())
+func TestInstallerRedownloadsWhenBinaryTampered(t *testing.T) {
+	archive := buildZip(t, map[string]string{"chrome-headless-shell-linux64/" + binName(): "original"})
+	var downloads atomic.Int32
+	srv := fakeCfT(t, archive, &downloads)
+	dir := t.TempDir()
+
+	bin, err := newTestInstaller(dir, srv).Ensure(context.Background())
 	if err != nil {
-		t.Fatalf("Ensure: %v", err)
+		t.Fatal(err)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode()&0o111 == 0 {
-		t.Fatalf("binary not executable: %v", err)
+	if err := os.WriteFile(bin, []byte("tampered"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newTestInstaller(dir, srv).Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := downloads.Load(); n != 2 {
+		t.Fatalf("downloads = %d, want 2 (tamper must force re-download)", n)
+	}
+	got, _ := os.ReadFile(bin)
+	if string(got) != "original" {
+		t.Fatalf("binary not restored: %q", got)
+	}
+}
+
+func TestInstallerPinnedChecksum(t *testing.T) {
+	archive := buildZip(t, map[string]string{"chrome-headless-shell-linux64/" + binName(): "x"})
+	var downloads atomic.Int32
+	srv := fakeCfT(t, archive, &downloads)
+
+	bad := newTestInstaller(t.TempDir(), srv)
+	bad.ExpectedSHA256 = strings.Repeat("0", 64)
+	if _, err := bad.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("want checksum mismatch, got %v", err)
+	}
+
+	sum := sha256.Sum256(archive)
+	good := newTestInstaller(t.TempDir(), srv)
+	good.ExpectedSHA256 = strings.ToUpper(hex.EncodeToString(sum[:]))
+	if _, err := good.Ensure(context.Background()); err != nil {
+		t.Fatalf("pinned checksum should pass: %v", err)
+	}
+}
+
+func TestInstallerRejectsZipSlipAndMissingPlatform(t *testing.T) {
+	var downloads atomic.Int32
+	evil := buildZip(t, map[string]string{"../escape.txt": "x"})
+	srv := fakeCfT(t, evil, &downloads)
+	dir := t.TempDir()
+	if _, err := newTestInstaller(filepath.Join(dir, "cache"), srv).Ensure(context.Background()); err == nil {
+		t.Fatal("zip-slip archive must be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escape.txt")); err == nil {
+		t.Fatal("zip-slip wrote outside the cache")
+	}
+
+	inst := newTestInstaller(t.TempDir(), srv)
+	inst.Platform = "win64"
+	if _, err := inst.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "win64") {
+		t.Fatalf("want missing platform error, got %v", err)
+	}
+}
+
+func TestInstallerExecPathOverride(t *testing.T) {
+	inst := &Installer{ExecPath: "/opt/chromium"}
+	if got, err := inst.Ensure(context.Background()); err != nil || got != "/opt/chromium" {
+		t.Fatalf("got %q %v", got, err)
 	}
 }
