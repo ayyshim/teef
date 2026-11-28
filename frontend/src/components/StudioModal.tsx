@@ -36,6 +36,7 @@ import {
   RuntimeEngine,
   Skill,
   SkillCategory,
+  TeamInput,
   TeamMember,
 } from '../types/board';
 
@@ -44,6 +45,8 @@ export type StudioTab = 'teams' | 'library' | 'devices';
 interface StudioModalProps {
   open: boolean;
   initialTab: StudioTab;
+  workspaceId: string;
+  workspaceName: string;
   activeTeamId: string;
   mountedDirectories: MountedDirectory[];
   devices: ClientDevice[];
@@ -57,7 +60,7 @@ interface StudioModalProps {
   onAddDeviceDirectory: (deviceId: string, dir: Omit<DeviceDirectory, 'id'>) => void;
   onRemoveDevice: (deviceId: string) => void;
   onToggleMountDir: (deviceId: string, directoryId: string) => void;
-  onSaveTeam: (team: Omit<AgentTeam, 'id'> & { id?: string }, activate?: boolean) => void;
+  onSaveTeam: (team: TeamInput, activate?: boolean) => void;
   onActivateTeam: (teamId: string) => void;
   onDeleteTeam: (teamId: string) => void;
   onSavePersona: (persona: Omit<PersonaProfile, 'id'> & { id?: string }) => void;
@@ -87,6 +90,8 @@ function uid(prefix: string) {
 export const StudioModal: React.FC<StudioModalProps> = ({
   open,
   initialTab,
+  workspaceId,
+  workspaceName,
   activeTeamId,
   mountedDirectories,
   devices,
@@ -120,6 +125,11 @@ export const StudioModal: React.FC<StudioModalProps> = ({
   useEffect(() => {
     if (open) setTab(initialTab);
   }, [open, initialTab]);
+
+  useEffect(() => {
+    setEditingTeamId(null);
+    setEditingMemberId(null);
+  }, [workspaceId]);
 
   // --- TEAMS & MEMBERS STATE ---
   const [editingTeamId, setEditingTeamId] = useState<string | 'new' | null>(null);
@@ -526,14 +536,17 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] gap-6">
               {/* Left: Teams List */}
               <div className="space-y-3 min-w-0">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-display text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9]">
-                    Your Teams
+                <div className="flex items-center justify-between gap-2">
+                  <h3
+                    title={`Teams in ${workspaceName}`}
+                    className="font-display text-sm font-semibold text-[#14171F] dark:text-[#F1F4F9] truncate min-w-0"
+                  >
+                    Teams in {workspaceName}
                   </h3>
                   <button
                     type="button"
                     onClick={() => startEditTeam()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E05A47] hover:bg-[#C94937] text-white text-xs font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E05A47] hover:bg-[#C94937] text-white text-xs font-medium cursor-pointer shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     New Team
@@ -542,8 +555,22 @@ export const StudioModal: React.FC<StudioModalProps> = ({
 
                 <div className="space-y-2.5">
                   {teams.length === 0 && (
-                    <div className="p-4 rounded-xl border border-dashed border-[#D8D4C9] dark:border-[#2D3648] text-xs text-[#5B6270] dark:text-[#94A0B8] text-center">
-                      No teams yet. Click <span className="font-medium text-[#14171F] dark:text-[#F1F4F9]">New Team</span> to create your first team.
+                    <div className="p-4 rounded-xl border border-dashed border-[#D8D4C9] dark:border-[#2D3648] text-xs text-[#5B6270] dark:text-[#94A0B8] text-center space-y-2.5">
+                      <p>
+                        No teams in{' '}
+                        <span className="font-medium text-[#14171F] dark:text-[#F1F4F9]">
+                          {workspaceName}
+                        </span>{' '}
+                        yet. Create a team to assign agents to this workspace.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => startEditTeam()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E05A47] hover:bg-[#C94937] text-white text-xs font-medium cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Create First Team
+                      </button>
                     </div>
                   )}
                   {teams.map((team) => {
@@ -630,8 +657,10 @@ export const StudioModal: React.FC<StudioModalProps> = ({
                             <button
                               type="button"
                               onClick={() => onDeleteTeam(team.id)}
+                              disabled={teams.length <= 1}
+                              title={teams.length <= 1 ? 'A workspace must keep at least one team' : 'Delete team'}
                               aria-label="Delete team"
-                              className="p-1 rounded text-[#8D93A0] hover:text-[#DC2626] cursor-pointer"
+                              className="p-1 rounded text-[#8D93A0] hover:text-[#DC2626] disabled:opacity-35 disabled:hover:text-[#8D93A0] disabled:cursor-not-allowed cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1384,37 +1413,42 @@ export const StudioModal: React.FC<StudioModalProps> = ({
             <div className="space-y-5">
               {/* Library Sub-Navigation & Domain Filter */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="inline-flex rounded-xl p-1 bg-[#F2F0EB] dark:bg-[#1B212E]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLibrarySubTab('personas');
-                      setLibraryDomainFilter('All');
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      librarySubTab === 'personas'
-                        ? 'bg-white dark:bg-[#141821] text-[#14171F] dark:text-[#F1F4F9] shadow-xs'
-                        : 'text-[#5B6270] dark:text-[#94A0B8]'
-                    }`}
-                  >
-                    <Bot className="w-3.5 h-3.5" />
-                    Personas Library ({personas.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLibrarySubTab('skills');
-                      setLibraryDomainFilter('All');
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      librarySubTab === 'skills'
-                        ? 'bg-white dark:bg-[#141821] text-[#14171F] dark:text-[#F1F4F9] shadow-xs'
-                        : 'text-[#5B6270] dark:text-[#94A0B8]'
-                    }`}
-                  >
-                    <Wrench className="w-3.5 h-3.5" />
-                    Skills Library ({skills.length})
-                  </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="inline-flex rounded-xl p-1 bg-[#F2F0EB] dark:bg-[#1B212E]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLibrarySubTab('personas');
+                        setLibraryDomainFilter('All');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        librarySubTab === 'personas'
+                          ? 'bg-white dark:bg-[#141821] text-[#14171F] dark:text-[#F1F4F9] shadow-xs'
+                          : 'text-[#5B6270] dark:text-[#94A0B8]'
+                      }`}
+                    >
+                      <Bot className="w-3.5 h-3.5" />
+                      Personas Library ({personas.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLibrarySubTab('skills');
+                        setLibraryDomainFilter('All');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        librarySubTab === 'skills'
+                          ? 'bg-white dark:bg-[#141821] text-[#14171F] dark:text-[#F1F4F9] shadow-xs'
+                          : 'text-[#5B6270] dark:text-[#94A0B8]'
+                      }`}
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Skills Library ({skills.length})
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-[#5B6270] dark:text-[#94A0B8]">
+                    Shared across all workspaces
+                  </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">

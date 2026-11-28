@@ -7,6 +7,7 @@ import {
   MemoryEntry,
   PersonaProfile,
   Skill,
+  TeamInput,
   ViewportState,
 } from '../types/board';
 
@@ -233,10 +234,10 @@ export const hubApi = {
   // Full state & workspaces
   getState: () => request<WorkspaceSnapshot>('/api/state'),
   resetPresets: () => request<WorkspaceSnapshot>('/api/reset-presets', { method: 'POST' }),
-  createWorkspace: (name: string, activeTeamId?: string) =>
+  createWorkspace: (name: string, starterTeamId?: string) =>
     request<Board>('/api/workspaces', {
       method: 'POST',
-      body: JSON.stringify({ name, activeTeamId }),
+      body: JSON.stringify({ name, starterTeamId }),
     }),
   patchWorkspace: (
     id: string,
@@ -344,12 +345,23 @@ export const hubApi = {
     }),
 
   // Teams, Library, Devices
-  saveTeam: (team: Omit<AgentTeam, 'id'> & { id?: string }) =>
-    request<AgentTeam>(team.id ? `/api/teams/${team.id}` : '/api/teams', {
-      method: team.id ? 'PUT' : 'POST',
-      body: JSON.stringify(team),
-    }),
-  deleteTeam: (teamId: string) => request<{ deleted: string }>(`/api/teams/${teamId}`, { method: 'DELETE' }),
+  listWorkspaceTeams: (workspaceId: string) =>
+    request<AgentTeam[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/teams`),
+  saveTeam: (workspaceId: string, team: TeamInput) =>
+    request<AgentTeam>(
+      team.id
+        ? `/api/workspaces/${encodeURIComponent(workspaceId)}/teams/${encodeURIComponent(team.id)}`
+        : `/api/workspaces/${encodeURIComponent(workspaceId)}/teams`,
+      {
+        method: team.id ? 'PUT' : 'POST',
+        body: JSON.stringify(team),
+      }
+    ),
+  deleteTeam: (workspaceId: string, teamId: string) =>
+    request<{ deleted: string }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/teams/${encodeURIComponent(teamId)}`,
+      { method: 'DELETE' }
+    ),
   setActiveTeam: (workspaceId: string, teamId: string) =>
     request<Board>(`/api/workspaces/${workspaceId}/active-team`, {
       method: 'POST',
