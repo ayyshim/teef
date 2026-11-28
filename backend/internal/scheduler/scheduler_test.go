@@ -30,9 +30,10 @@ func newTestStore(t *testing.T, snap domain.WorkspaceSnapshot) *store.Store {
 func TestBuildDispatchPayloadIncludesGoalSiblingsGuardrailsAndHandoffs(t *testing.T) {
 	st := newTestStore(t, domain.WorkspaceSnapshot{
 		Teams: []domain.AgentTeam{{
-			ID:         "team-1",
-			Name:       "Core",
-			Guardrails: []string{"Always run go test before finishing"},
+			ID:          "team-1",
+			WorkspaceID: "ws-1",
+			Name:        "Core",
+			Guardrails:  []string{"Always run go test before finishing"},
 			Members: []domain.TeamMember{
 				{ID: "m-1", Name: "Ada", Role: "Backend", Autonomy: "full_auto", CustomInstructions: "Prefer stdlib."},
 				{ID: "m-2", Name: "Mateo", Role: "Tech Lead", Autonomy: "ask_risky"},
@@ -235,5 +236,54 @@ func TestDiffProducedOnlyShowsArtifactsDocsPlansAndReviewsOnCanvas(t *testing.T)
 	}
 	if board.Nodes[0].FilesTouched != 2 {
 		t.Fatalf("expected pod.FilesTouched=2 unique files, got %d", board.Nodes[0].FilesTouched)
+	}
+}
+
+func TestBuildDispatchPayloadUsesOwnWorkspaceTeam(t *testing.T) {
+	st := newTestStore(t, domain.WorkspaceSnapshot{
+		Teams: []domain.AgentTeam{
+			{
+				ID:          "team-shared",
+				WorkspaceID: "ws-a",
+				Name:        "Team A",
+				Guardrails:  []string{"Guardrail A only"},
+				Members: []domain.TeamMember{
+					{ID: "mem-dup", Name: "Ada", Role: "Backend", Autonomy: "ask_always", CustomInstructions: "WS A instructions"},
+				},
+			},
+			{
+				ID:          "team-shared--ws-b",
+				WorkspaceID: "ws-b",
+				Name:        "Team B",
+				Guardrails:  []string{"Guardrail B only"},
+				Members: []domain.TeamMember{
+					{ID: "mem-dup", Name: "Ada", Role: "Backend", Autonomy: "full_auto", CustomInstructions: "WS B instructions"},
+				},
+			},
+		},
+		Boards: []domain.Board{
+			{ID: "ws-a", Name: "A", ActiveTeamID: "team-shared"},
+			{
+				ID:           "ws-b",
+				Name:         "B",
+				ActiveTeamID: "team-shared--ws-b",
+				Nodes: []domain.CanvasNode{
+					{ID: "pod-b", Type: "agent", MemberID: "mem-dup", Persona: "Ada", RoleLabel: "Backend", Title: "Build B"},
+				},
+			},
+		},
+	})
+	sc := New(st, ws.NewHub(), false)
+	pod := st.Snapshot().Boards[1].Nodes[0]
+
+	p := sc.buildDispatchPayload("ws-b", pod)
+	if p.Autonomy != "full_auto" {
+		t.Fatalf("expected ws-b autonomy full_auto, got %q", p.Autonomy)
+	}
+	if len(p.TeamGuardrails) != 1 || p.TeamGuardrails[0] != "Guardrail B only" {
+		t.Fatalf("expected ws-b guardrails, got %+v", p.TeamGuardrails)
+	}
+	if !strings.Contains(p.PersonaInstructions, "WS B instructions") || strings.Contains(p.PersonaInstructions, "WS A instructions") {
+		t.Fatalf("expected only ws-b custom instructions, got %q", p.PersonaInstructions)
 	}
 }
