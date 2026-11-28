@@ -90,3 +90,53 @@ func TestStoreNewMigratesLegacyFileAndFlushes(t *testing.T) {
 		t.Fatalf("second New changed snapshot:\n1=%s\n2=%s", b1, b2)
 	}
 }
+
+func TestStoreNewMigrationPreservesTeamsAndResetsForeignActiveTeam(t *testing.T) {
+	fp := NewFilePersistence(filepath.Join(t.TempDir(), "state.json"))
+	legacy := &persistedState{
+		Settings: defaultHubSettings(),
+		Snapshot: domain.WorkspaceSnapshot{
+			Boards: []domain.Board{
+				{ID: "W1", Name: "One", ActiveTeamID: "T1"},
+				{ID: "W2", Name: "Two", ActiveTeamID: "T1"}, // T1 is owned by W1
+				{ID: "W3", Name: "Three", ActiveTeamID: "T3"},
+			},
+			Teams: []domain.AgentTeam{
+				{ID: "T1", WorkspaceID: "W1", Name: "One team", Mission: "m1", Guardrails: []string{"g1"}},
+				{ID: "T2", WorkspaceID: "W2", Name: "Two team"},
+				{ID: "T3", Name: "Global team"},
+			},
+		},
+	}
+	if err := fp.Save(context.Background(), legacy); err != nil {
+		t.Fatalf("seed legacy file: %v", err)
+	}
+	st, err := New(context.Background(), fp, false)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	snap := st.Snapshot()
+
+	byID := map[string]domain.AgentTeam{}
+	for _, tm := range snap.Teams {
+		byID[tm.ID] = tm
+	}
+	if len(byID) != 3 {
+		t.Fatalf("migration changed team count: %+v", snap.Teams)
+	}
+	if tm := byID["T1"]; tm.Name != "One team" || tm.Mission != "m1" || !reflect.DeepEqual(tm.Guardrails, []string{"g1"}) {
+		t.Fatalf("T1 fields not preserved: %+v", tm)
+	}
+	for id, want := range map[string][]string{"T1": {"W1"}, "T2": {"W2"}, "T3": {}} {
+		if got := byID[id].AllowedWorkspaceIDs; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s allowed = %v, want %v", id, got, want)
+		}
+	}
+	active := map[string]string{}
+	for _, b := range snap.Boards {
+		active[b.ID] = b.ActiveTeamID
+	}
+	if active["W1"] != "T1" || active["W2"] != "" || active["W3"] != "T3" {
+		t.Fatalf("active teams after migration: %v", active)
+	}
+}
