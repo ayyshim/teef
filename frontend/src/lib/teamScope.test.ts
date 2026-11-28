@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isTeamAllowed, resolveActiveTeamId, teamsForWorkspace } from './teamScope';
+import { isTeamAllowed, mergeWorkspaceTeams, resolveActiveTeamId, teamsForWorkspace } from './teamScope';
 
 // Run with: node --import jiti/register --test src/lib/teamScope.test.ts
 
@@ -22,6 +22,16 @@ describe('team workspace scoping', () => {
     const teams = [team('all', []), team('one', ['ws-1']), team('two', ['ws-2'])];
     assert.deepEqual(teamsForWorkspace(teams, 'ws-1').map((t) => t.id), ['all', 'one']);
     assert.deepEqual(teamsForWorkspace(teams, 'ws-3').map((t) => t.id), ['all']);
+  });
+
+  it('merges a fresh workspace list without dropping teams moved elsewhere', () => {
+    const moved = team('moved', ['ws-2']);
+    const fresh = team('all', []);
+    const merged = mergeWorkspaceTeams([team('gone', ['ws-1']), moved, team('all', [])], 'ws-1', [fresh]);
+    assert.deepEqual(merged.map((t) => t.id), ['moved', 'all']);
+    assert.equal(merged[1], fresh);
+    const widened = team('moved', ['ws-1', 'ws-2']);
+    assert.deepEqual(mergeWorkspaceTeams([moved], 'ws-1', [widened]), [widened]);
   });
 
   it('keeps the active team when it is allowed', () => {
