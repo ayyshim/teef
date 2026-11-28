@@ -126,6 +126,21 @@ function normalizeNode(n: CanvasNode): CanvasNode {
   return n;
 }
 
+function stripBoardToSummary(b: Board): Board {
+  return {
+    ...b,
+    nodes: [],
+    edges: [],
+    inboxItems: [],
+    activities: [],
+    chatMessages: [],
+    attachments: [],
+    archivedGoals: [],
+    orchestratorThinking: false,
+    orchestratorThinkingSteps: [],
+  };
+}
+
 function normalizeBoard(b: Board): Board {
   return {
     ...b,
@@ -539,29 +554,50 @@ export function useBoardStore() {
 
   const selectBoard = useCallback(
     (boardId: string) => {
+      if (hubConnected) {
+        // Scrub prior workspace data from memory immediately so nothing from the old workspace can render or leak.
+        setBoards((prev) =>
+          prev.map((b) => (b.id === boardId ? b : stripBoardToSummary(b)))
+        );
+        setTeams((prev) => prev.filter((t) => t.workspaceId === boardId));
+      }
       switchToBoard(boardId);
       const switchSeq = workspaceSwitchSeqRef.current;
       if (hubConnected) {
-        void Promise.all([
-          hubApi.getWorkspace(boardId).catch(() => null),
-          hubApi.listWorkspaceTeams(boardId).catch(() => null),
-        ]).then(([freshBoard, scopedTeams]) => {
-          if (
-            workspaceSwitchSeqRef.current !== switchSeq ||
-            activeBoardIdRef.current !== boardId
-          ) {
-            return;
-          }
-          if (freshBoard && freshBoard.id === boardId) {
-            replaceBoard(freshBoard);
-          }
-          if (Array.isArray(scopedTeams)) {
-            setTeams((prev) => mergeWorkspaceTeams(prev, boardId, scopedTeams));
-          }
-        });
+        void hubApi
+          .getState(boardId)
+          .then((snap) => {
+            if (
+              workspaceSwitchSeqRef.current !== switchSeq ||
+              activeBoardIdRef.current !== boardId
+            ) {
+              return;
+            }
+            applySnapshot(snap);
+          })
+          .catch(() => {
+            // Fallback to direct board + teams fetch if scoped state endpoint is unavailable
+            void Promise.all([
+              hubApi.getWorkspace(boardId).catch(() => null),
+              hubApi.listWorkspaceTeams(boardId).catch(() => null),
+            ]).then(([freshBoard, scopedTeams]) => {
+              if (
+                workspaceSwitchSeqRef.current !== switchSeq ||
+                activeBoardIdRef.current !== boardId
+              ) {
+                return;
+              }
+              if (freshBoard && freshBoard.id === boardId) {
+                replaceBoard(freshBoard);
+              }
+              if (Array.isArray(scopedTeams)) {
+                setTeams((prev) => mergeWorkspaceTeams(prev, boardId, scopedTeams));
+              }
+            });
+          });
       }
     },
-    [hubConnected, replaceBoard, switchToBoard]
+    [applySnapshot, hubConnected, replaceBoard, switchToBoard]
   );
 
   const createNewBoard = useCallback(
