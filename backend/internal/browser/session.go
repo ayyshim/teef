@@ -163,7 +163,7 @@ func (s *session) ensureDriver(ctx context.Context) (Driver, error) {
 	s.driver = d
 	s.lifecycle, s.errMsg = "", ""
 	s.mu.Unlock()
-	if err := d.StartScreencast(s.onFrame); err != nil {
+	if err := d.StartScreencast(s.onFrame, func() { s.refreshPage(context.Background(), d) }); err != nil {
 		// The page still works without a live view.
 		s.mu.Lock()
 		s.errMsg = "live view unavailable: " + err.Error()
