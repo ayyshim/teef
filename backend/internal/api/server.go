@@ -1907,6 +1907,29 @@ func (s *Server) handleReopenArchive(w http.ResponseWriter, r *http.Request) {
 
 // --- Inbox Gates & Output Diffs ---
 
+// gateApproved reports whether an inbox answer approves a plan or close gate. Only
+// an explicit approval counts: the UI sends option labels such as "Reject plan" or
+// "Request follow-up" as action "answer", and those must hold the gate.
+func gateApproved(action, resolution string) bool {
+	switch action {
+	case "approve":
+		return true
+	case "deny":
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(resolution)), "approve")
+}
+
+// gateNote returns operator feedback for a held gate, dropping bare option labels.
+func gateNote(item domain.InboxItem, resolution string) string {
+	for _, opt := range item.Options {
+		if strings.EqualFold(strings.TrimSpace(resolution), opt) {
+			return ""
+		}
+	}
+	return resolution
+}
+
 // cancelClosedGoalPods stops the device jobs of pods archived with a closed goal,
 // so no CLI session keeps editing the worktree after its pod leaves the canvas.
 func (s *Server) cancelClosedGoalPods(id string, arch *domain.ArchivedGoal) {
@@ -1949,21 +1972,33 @@ func (s *Server) handleResolveInbox(w http.ResponseWriter, r *http.Request) {
 			return store.ErrNotFound
 		}
 		if resolvedItem.Kind == "plan_approval" {
-			if body.Action == "deny" {
-				if next, rErr := orchestrator.RejectGoalPlan(*b, resolvedItem.NodeID, body.Resolution, false); rErr == nil {
+			if !gateApproved(body.Action, body.Resolution) {
+				if next, rErr := orchestrator.RejectGoalPlan(*b, resolvedItem.NodeID, gateNote(*resolvedItem, body.Resolution), false); rErr == nil {
 					*b = next
 				}
-			} else {
-				if res, aErr := orchestrator.ApproveGoalPlan(*b, resolvedItem.NodeID, nil, snap.TeamsForWorkspace(id), snap.PersonasForWorkspace(id), snap.SkillsForWorkspace(id), snap.Devices, s.cfg.SimMode); aErr == nil {
-					*b = res.Board
-					planApproveResult = &res
+				return nil
+			}
+			res, aErr := orchestrator.ApproveGoalPlan(*b, resolvedItem.NodeID, nil, snap.TeamsForWorkspace(id), snap.PersonasForWorkspace(id), snap.SkillsForWorkspace(id), snap.Devices, s.cfg.SimMode)
+			if errors.Is(aErr, orchestrator.ErrWorkstreamBusy) {
+				for i := range b.InboxItems {
+					if b.InboxItems[i].ID == itemID {
+						b.InboxItems[i].Status = "open"
+						b.InboxItems[i].Resolution = ""
+					}
 				}
+				b.ChatMessages = append(b.ChatMessages, domain.ChatMessage{
+					ID: uid("chat"), Sender: "orchestrator", Category: "goal", GoalID: resolvedItem.NodeID,
+					IntentTag: "Plan", Timestamp: "Just now", Text: "Plan not started: " + aErr.Error() + ".",
+				})
+			} else if aErr == nil {
+				*b = res.Board
+				planApproveResult = &res
 			}
 			return nil
 		}
 		if resolvedItem.Kind == "close_review" {
-			if body.Action == "deny" {
-				if next, rErr := orchestrator.RequestCloseChanges(*b, resolvedItem.NodeID, body.Resolution); rErr == nil {
+			if !gateApproved(body.Action, body.Resolution) {
+				if next, rErr := orchestrator.RequestCloseChanges(*b, resolvedItem.NodeID, gateNote(*resolvedItem, body.Resolution)); rErr == nil {
 					*b = next
 				}
 			} else {
