@@ -17,6 +17,16 @@ func (t AgentTeam) AllowedIn(workspaceID string) bool {
 	return false
 }
 
+// TeamAllowedIn reports whether teamID exists and is allowed in workspaceID.
+func (s WorkspaceSnapshot) TeamAllowedIn(teamID, workspaceID string) bool {
+	for _, t := range s.Teams {
+		if t.ID == teamID {
+			return t.AllowedIn(workspaceID)
+		}
+	}
+	return false
+}
+
 // TeamsForWorkspace returns a new slice of the teams allowed in workspaceID (including global
 // teams), in snapshot order. It never returns every team: an empty workspaceID yields none.
 // Nested slices are shared with the snapshot, so callers must treat the returned elements as read-only.

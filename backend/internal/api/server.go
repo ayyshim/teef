@@ -393,8 +393,8 @@ func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 						b.ArchivedGoals[gi].Attachments[ai].WorkspaceID = id
 					}
 				}
-				if b.ActiveTeamID != "" && !teamAllowed(snap, b.ActiveTeamID, id) {
-					if teamAllowed(snap, prevActiveTeamID, id) {
+				if b.ActiveTeamID != "" && !snap.TeamAllowedIn(b.ActiveTeamID, id) {
+					if snap.TeamAllowedIn(prevActiveTeamID, id) {
 						b.ActiveTeamID = prevActiveTeamID
 					} else {
 						b.ActiveTeamID = ""
@@ -2220,16 +2220,6 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.msg }
 
-// teamAllowed reports whether teamID exists and is allowed in workspace wsID.
-func teamAllowed(snap *domain.WorkspaceSnapshot, teamID, wsID string) bool {
-	for _, t := range snap.Teams {
-		if t.ID == teamID {
-			return t.AllowedIn(wsID)
-		}
-	}
-	return false
-}
-
 func teamExists(snap *domain.WorkspaceSnapshot, teamID string) bool {
 	for _, t := range snap.Teams {
 		if t.ID == teamID {
@@ -2291,7 +2281,7 @@ func (s *Server) handleSaveTeam(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace not found"})
 				return
 			}
-			if pathTeamID != "" && !teamAllowed(&snap, pathTeamID, pathWS) && teamExists(&snap, pathTeamID) {
+			if pathTeamID != "" && !snap.TeamAllowedIn(pathTeamID, pathWS) && teamExists(&snap, pathTeamID) {
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": "team not found"})
 				return
 			}
