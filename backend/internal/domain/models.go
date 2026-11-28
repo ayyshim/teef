@@ -311,6 +311,7 @@ type CanvasEdge struct {
 
 type InboxItem struct {
 	ID             string   `json:"id"`
+	ShortID        string   `json:"shortId,omitempty"`
 	NodeID         string   `json:"nodeId"`
 	AgentName      string   `json:"agentName"`
 	Kind           string   `json:"kind"`
@@ -340,6 +341,7 @@ type ChatActionRef struct {
 
 type ChatMessage struct {
 	ID              string          `json:"id"`
+	ShortID         string          `json:"shortId,omitempty"`
 	Sender          string          `json:"sender"`
 	Text            string          `json:"text"`
 	Timestamp       string          `json:"timestamp"`
@@ -377,6 +379,7 @@ type ViewportState struct {
 
 type Board struct {
 	ID                 string             `json:"id"`
+	ShortID            string             `json:"shortId,omitempty"`
 	Name               string             `json:"name"`
 	Subtitle           string             `json:"subtitle"`
 	Logo               string             `json:"logo,omitempty"`

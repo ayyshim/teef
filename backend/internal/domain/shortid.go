@@ -61,6 +61,19 @@ func (b *Board) BackfillShortIDs() int {
 	attShort := make(map[string]string, len(b.Attachments))
 
 	// First pass: register existing short IDs so nothing ever drifts.
+	if b.ShortID != "" {
+		used[strings.ToLower(b.ShortID)] = true
+	}
+	for _, it := range b.InboxItems {
+		if it.ShortID != "" {
+			used[strings.ToLower(it.ShortID)] = true
+		}
+	}
+	for _, m := range b.ChatMessages {
+		if m.ShortID != "" {
+			used[strings.ToLower(m.ShortID)] = true
+		}
+	}
 	for _, a := range b.Attachments {
 		if a.ShortID != "" {
 			used[strings.ToLower(a.ShortID)] = true
@@ -99,6 +112,11 @@ func (b *Board) BackfillShortIDs() int {
 		for _, o := range ag.Outputs {
 			if o.ShortID != "" {
 				used[strings.ToLower(o.ShortID)] = true
+			}
+		}
+		for _, m := range ag.Messages {
+			if m.ShortID != "" {
+				used[strings.ToLower(m.ShortID)] = true
 			}
 		}
 		for _, a := range ag.Attachments {
@@ -156,8 +174,21 @@ func (b *Board) BackfillShortIDs() int {
 		}
 	}
 
+	if b.ShortID == "" && b.ID != "" {
+		b.ShortID = DeriveShortID("board:"+b.ID, used)
+		updated++
+	}
+	for i := range b.InboxItems {
+		if b.InboxItems[i].ShortID == "" {
+			b.InboxItems[i].ShortID = DeriveShortID("inbox:"+b.InboxItems[i].ID, used)
+			updated++
+		}
+	}
+	updated += assignMessageShortIDs(b.ChatMessages, used)
+
 	for i := range b.ArchivedGoals {
 		ag := &b.ArchivedGoals[i]
+		updated += assignMessageShortIDs(ag.Messages, used)
 		if ag.Goal.ShortID == "" && ag.Goal.ID != "" {
 			ag.Goal.ShortID = DeriveShortID("goal:"+ag.Goal.ID, used)
 			updated++
@@ -188,6 +219,17 @@ func (b *Board) BackfillShortIDs() int {
 				}
 				updated++
 			}
+		}
+	}
+	return updated
+}
+
+func assignMessageShortIDs(msgs []ChatMessage, used map[string]bool) int {
+	updated := 0
+	for i := range msgs {
+		if msgs[i].ShortID == "" {
+			msgs[i].ShortID = DeriveShortID("msg:"+msgs[i].ID, used)
+			updated++
 		}
 	}
 	return updated
