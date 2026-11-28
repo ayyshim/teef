@@ -23,6 +23,8 @@ const (
 	EventGoalDisbanded   = "GOAL_DISBANDED"
 	EventHeatmapTick     = "HEATMAP_TICK"
 	EventAttachmentAdded = "ATTACHMENT_ADDED"
+	EventBrowserState    = "BROWSER_STATE"
+	EventBrowserFrame    = "BROWSER_FRAME"
 )
 
 // Device Daemon WebSocket frame types.
@@ -47,6 +49,11 @@ const (
 	FrameReadFileRes        = "READ_FILE_RES"
 	FrameOrchestratorAskReq = "ORCHESTRATOR_ASK_REQ"
 	FrameOrchestratorAskRes = "ORCHESTRATOR_ASK_RES"
+	FrameBrowserState       = "BROWSER_STATE"       // device -> hub: session state changed
+	FrameBrowserFrame       = "BROWSER_FRAME"       // device -> hub: screencast frame
+	FrameBrowserControl     = "BROWSER_CONTROL"     // hub -> device: status|takeover|handback|watch|unwatch (request/reply)
+	FrameBrowserControlRes  = "BROWSER_CONTROL_RES" // device -> hub reply
+	FrameBrowserInput       = "BROWSER_INPUT"       // hub -> device: operator mouse/keyboard event
 	FramePing               = "PING"
 	FramePong               = "PONG"
 )
@@ -236,4 +243,60 @@ type OrchestratorAskResPayload struct {
 	CliRuntime string `json:"cliRuntime,omitempty"`
 	Model      string `json:"model,omitempty"`
 	Error      string `json:"error,omitempty"`
+}
+
+// Browser session states (see browser.State).
+const (
+	BrowserStateAgent            = "agent"
+	BrowserStateAwaitingOperator = "awaiting_operator"
+	BrowserStateOperator         = "operator"
+	BrowserStateClosed           = "closed"
+)
+
+// BrowserStatus describes one managed-browser session (one per pod).
+type BrowserStatus struct {
+	SessionID   string    `json:"sessionId"` // equals the pod nodeId
+	WorkspaceID string    `json:"workspaceId"`
+	NodeID      string    `json:"nodeId"`
+	State       string    `json:"state"`
+	Reason      string    `json:"reason,omitempty"` // why the agent asked for help
+	URL         string    `json:"url,omitempty"`
+	Title       string    `json:"title,omitempty"`
+	Watching    bool      `json:"watching"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// BrowserControlPayload is a hub -> device control request.
+type BrowserControlPayload struct {
+	Action string `json:"action"` // status | takeover | handback | watch | unwatch
+}
+
+// BrowserControlResPayload answers a BrowserControlPayload.
+type BrowserControlResPayload struct {
+	Status *BrowserStatus `json:"status,omitempty"`
+	Error  string         `json:"error,omitempty"`
+}
+
+// BrowserFramePayload is one screencast frame (base64 JPEG) in page viewport pixels.
+type BrowserFramePayload struct {
+	SessionID string `json:"sessionId"`
+	Data      string `json:"data"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Seq       int64  `json:"seq"`
+}
+
+// BrowserInput is one operator input event relayed to the page (CDP Input.* names).
+type BrowserInput struct {
+	Type       string  `json:"type"` // mouseMoved | mousePressed | mouseReleased | mouseWheel | keyDown | keyUp | char | insertText
+	X          float64 `json:"x,omitempty"`
+	Y          float64 `json:"y,omitempty"`
+	Button     string  `json:"button,omitempty"` // left | middle | right
+	ClickCount int     `json:"clickCount,omitempty"`
+	DeltaX     float64 `json:"deltaX,omitempty"`
+	DeltaY     float64 `json:"deltaY,omitempty"`
+	Key        string  `json:"key,omitempty"`
+	Code       string  `json:"code,omitempty"`
+	Text       string  `json:"text,omitempty"`
+	Modifiers  int     `json:"modifiers,omitempty"` // bitmask: 1 alt, 2 ctrl, 4 meta, 8 shift
 }
