@@ -16,6 +16,8 @@ import {
   stepBoardSimulation,
 } from '../engine/simulator';
 import { handoffLabel } from '../lib/browser';
+import { applyBrowserEvent, browserStore, parseSession } from '../lib/browser/store';
+import { createBrowserClient } from '../lib/browser/client';
 import { AuthStatus, connectWorkspaceWS, hubApi, WorkspaceSnapshot } from '../lib/api';
 import { mergeWorkspaceTeams, teamsForWorkspace } from '../lib/teamScope';
 import {
@@ -394,14 +396,48 @@ export function useBoardStore() {
     void refreshAuthAndState();
   }, [refreshAuthAndState]);
 
+  const pushToast = useCallback(
+    (title: string, detail?: string, tone: ToastMessage['tone'] = 'default', ttlMs = 3400) => {
+      const id = uid('toast');
+      setToasts((prev) => [...prev.slice(-3), { id, title, detail, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, ttlMs);
+    },
+    []
+  );
+
   // Live WebSocket subscription to the Go Hub for the active workspace
   const canConnectWS = hubConnected && (!authStatus.authRequired || authStatus.authenticated);
   useEffect(() => {
     if (!canConnectWS || !activeBoardId) return;
     const subscribedBoardId = activeBoardId;
+    browserStore.reset();
+    // Sessions that started before this socket connected.
+    void createBrowserClient(subscribedBoardId)
+      .list()
+      .then((list) => {
+        if (activeBoardIdRef.current !== subscribedBoardId) return;
+        list.forEach((raw) => {
+          const s = parseSession(raw);
+          if (s) browserStore.upsertSession(s);
+        });
+      })
+      .catch(() => undefined);
     return connectWorkspaceWS(subscribedBoardId, (ev) => {
       if (activeBoardIdRef.current !== subscribedBoardId) return;
       if (ev.workspaceId && ev.workspaceId !== subscribedBoardId) return;
+      if (ev.type === 'BROWSER_SESSION' || ev.type === 'BROWSER_FRAME') {
+        const wall = applyBrowserEvent(ev.type, ev.payload);
+        if (wall) {
+          pushToast(
+            'Browser needs you',
+            wall.reason || `Auth wall on ${wall.url || 'a page'} — take over to continue`,
+            'warning'
+          );
+        }
+        return;
+      }
       if (ev.type === 'SNAPSHOT' || ev.type === 'DEVICE_STATUS') {
         applySnapshot(ev.payload as WorkspaceSnapshot);
         return;
@@ -423,7 +459,7 @@ export function useBoardStore() {
         replaceBoard(maybeBoard);
       }
     });
-  }, [canConnectWS, activeBoardId, applySnapshot, replaceBoard]);
+  }, [canConnectWS, activeBoardId, applySnapshot, replaceBoard, pushToast]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -435,17 +471,6 @@ export function useBoardStore() {
       // ignore
     }
   }, [theme]);
-
-  const pushToast = useCallback(
-    (title: string, detail?: string, tone: ToastMessage['tone'] = 'default', ttlMs = 3400) => {
-      const id = uid('toast');
-      setToasts((prev) => [...prev.slice(-3), { id, title, detail, tone }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, ttlMs);
-    },
-    []
-  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
