@@ -106,6 +106,7 @@ type TeamMember struct {
 
 type AgentTeam struct {
 	ID                string       `json:"id"`
+	WorkspaceID       string       `json:"workspaceId"`
 	Name              string       `json:"name"`
 	Domain            string       `json:"domain"`
 	Mission           string       `json:"mission"`
