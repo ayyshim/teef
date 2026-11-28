@@ -462,6 +462,7 @@ func (s *Server) handlePatchWorkspace(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var livePods []domain.CanvasNode
 	err := s.store.Mutate(func(snap *domain.WorkspaceSnapshot) error {
 		if len(snap.Boards) <= 1 {
 			return &apiError{status: http.StatusBadRequest, msg: "cannot delete last workspace"}
@@ -471,6 +472,7 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		for _, b := range snap.Boards {
 			if b.ID == id {
 				removed = true
+				livePods = orchestrator.ActivePods(b.Nodes)
 				continue
 			}
 			next = append(next, b)
@@ -504,6 +506,10 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	// Stop pods that were still working in the deleted workspace.
+	for _, pod := range livePods {
+		s.scheduler.CancelPod(id, pod, "Workspace deleted")
 	}
 	s.broadcastAllScoped(protocol.EventSnapshot)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
