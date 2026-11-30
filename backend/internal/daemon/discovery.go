@@ -112,12 +112,21 @@ func (a *genericCLIAdapter) resolveBinary() (binName, binPath string, ok bool) {
 	return "", "", false
 }
 
+// versionProbeTimeout bounds `<cli> --version` so a binary that never exits (a GUI app, a
+// login prompt) cannot block pairing, status or the hub handshake.
+var versionProbeTimeout = 5 * time.Second
+
 func (a *genericCLIAdapter) Detect() (string, bool) {
 	_, path, ok := a.resolveBinary()
 	if !ok {
 		return "", false
 	}
-	out, err := exec.Command(path, "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), versionProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	// Children that inherit stdout would keep Output() waiting after the kill; stop waiting on them.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return "installed", true
 	}
