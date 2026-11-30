@@ -270,7 +270,8 @@ func (a *genericCLIAdapter) ParseStreamLine(line string) (StreamEvent, bool) {
 func BuiltinAdapters(custom []CustomAdapterSpec) []CLIAdapter {
 	adapters := []CLIAdapter{
 		&genericCLIAdapter{displayName: "Claude Code", binary: "claude"},
-		&genericCLIAdapter{displayName: "Antigravity CLI", binary: "agy", aliases: []string{"antigravity"}},
+		// Only agy: `antigravity` is the desktop app's launcher, which opens the IDE instead of running a prompt.
+		&genericCLIAdapter{displayName: "Antigravity CLI", binary: "agy"},
 		&genericCLIAdapter{displayName: "Gemini CLI", binary: "gemini"},
 		&genericCLIAdapter{displayName: "Codex CLI", binary: "codex"},
 		&genericCLIAdapter{displayName: "OpenCode", binary: "opencode"},
