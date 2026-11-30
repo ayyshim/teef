@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ayyshim/teef/backend/internal/protocol"
 )
@@ -89,5 +91,34 @@ func TestAntigravityDesktopLauncherIsNotDetectedAsCLI(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatalf("detection launched the antigravity desktop app")
+	}
+}
+
+func TestDetectGivesUpOnVersionProbeThatNeverExits(t *testing.T) {
+	sleepBin, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep not available")
+	}
+	tmpBin := t.TempDir()
+	// Like a GUI app: never exits, and a child keeps stdout open after the parent is killed.
+	script := "#!/bin/sh\n" + sleepBin + " 10 &\n" + sleepBin + " 10\n"
+	if err := os.WriteFile(filepath.Join(tmpBin, "hangcli"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake hanging cli: %v", err)
+	}
+	t.Setenv("PATH", tmpBin)
+	t.Setenv("HOME", t.TempDir())
+
+	prev := versionProbeTimeout
+	versionProbeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { versionProbeTimeout = prev })
+
+	adapter := &genericCLIAdapter{displayName: "Hang CLI", binary: "hangcli"}
+	start := time.Now()
+	ver, ok := adapter.Detect()
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("Detect blocked for %s on a version probe that never exits", elapsed)
+	}
+	if !ok || ver != "installed" {
+		t.Fatalf("expected the cli to still be detected as installed, got ver=%q ok=%v", ver, ok)
 	}
 }
