@@ -66,3 +66,28 @@ func TestParseAgyModelsOutput(t *testing.T) {
 		t.Fatalf("parseAgyModelsOutput = %v, want %v", got, want)
 	}
 }
+
+func TestAntigravityDesktopLauncherIsNotDetectedAsCLI(t *testing.T) {
+	tmpBin := t.TempDir()
+	marker := filepath.Join(tmpBin, "launched")
+	// The desktop app's `antigravity` launcher opens the IDE; detection must never run it.
+	script := "#!/bin/sh\ntouch " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(tmpBin, "antigravity"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake antigravity: %v", err)
+	}
+	t.Setenv("PATH", tmpBin)
+	t.Setenv("HOME", t.TempDir())
+
+	adapters := BuiltinAdapters(nil)
+	if detected := DetectInstalledCLIs(adapters); slices.Contains(detected, "Antigravity CLI") {
+		t.Fatalf("expected the antigravity desktop launcher not to count as Antigravity CLI, got %v", detected)
+	}
+	for _, cand := range resolveOrchestratorCandidates(adapters, "Antigravity CLI") {
+		if cand.displayName == "Antigravity CLI" {
+			t.Fatalf("expected no Antigravity CLI orchestrator candidate, got %+v", cand)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("detection launched the antigravity desktop app")
+	}
+}
